@@ -7,6 +7,7 @@ pub mod import;
 pub mod logging;
 pub mod routes;
 pub mod schema;
+pub mod settings;
 pub mod state;
 pub mod visibility;
 

@@ -13,11 +13,13 @@ use manax_library::ErrorCode;
 use manax_library::dto::chapter::{ChapterDto, PageSizeDto};
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::SerieDto;
+use manax_library::dto::setting::{ImageFormat, SettingsDataDto};
 use manax_library::dto::user::{UserLoginResultDto, UserRole};
 use manax_server::auth::password;
 use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
 use manax_server::schema::{age_ratings, chapters, save_points, series, user_permissions, users};
+use manax_server::settings::Settings;
 use manax_server::{AppState, import, router};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -28,7 +30,7 @@ struct Server {
     db: Database,
     save_point: PathBuf,
     save_point_id: i64,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 struct Answer {
@@ -79,14 +81,14 @@ impl Server {
             })
             .await
             .unwrap();
-        let app =
-            router(AppState::new(db.clone(), config)).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+        let app = router(AppState::new(db.clone(), config.clone(), settings_of(&config)))
+            .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
         Self {
             app,
             db,
             save_point,
             save_point_id,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -242,6 +244,10 @@ impl Server {
             .await
             .unwrap()
     }
+}
+
+fn settings_of(config: &Config) -> Settings {
+    Settings::load(&config.data_dir).unwrap()
 }
 
 /// The start of a PNG: enough for its size to be read.
@@ -465,6 +471,74 @@ async fn actions_need_their_permission() {
 }
 
 #[tokio::test]
+async fn settings_are_read_and_replaced() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", "secret").await;
+    let token = Some(owner.access_token.as_str());
+
+    let current: SettingsDataDto = server.call(Method::GET, "/api/settings", token, None).await.json();
+    assert_eq!(current, SettingsDataDto::default());
+
+    let wanted = SettingsDataDto {
+        poster_quality: 42,
+        image_format: ImageFormat::Png,
+        ..SettingsDataDto::default()
+    };
+    let answer = server
+        .call(
+            Method::PUT,
+            "/api/settings",
+            token,
+            Some(serde_json::to_value(wanted).unwrap()),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let current: SettingsDataDto = server.call(Method::GET, "/api/settings", token, None).await.json();
+    assert_eq!(current, wanted);
+    let stored: SettingsDataDto =
+        serde_json::from_slice(&std::fs::read(server.dir.path().join("settings.json")).unwrap()).unwrap();
+    assert_eq!(stored, wanted);
+}
+
+#[tokio::test]
+async fn invalid_settings_are_refused() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", "secret").await;
+    let token = Some(owner.access_token.as_str());
+
+    for invalid in [
+        json!({ "posterQuality": 0 }),
+        json!({ "bannerQuality": 101 }),
+        json!({ "maxChapterWidth": 100, "minChapterWidth": 200 }),
+    ] {
+        server
+            .call(Method::PUT, "/api/settings", token, Some(invalid))
+            .await
+            .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidSettings);
+    }
+    let current: SettingsDataDto = server.call(Method::GET, "/api/settings", token, None).await.json();
+    assert_eq!(current, SettingsDataDto::default());
+}
+
+#[tokio::test]
+async fn settings_need_their_permission() {
+    let server = Server::start().await;
+    server.sign_in("owner", "secret").await;
+    server
+        .add_user("reader", "secret", "Adult", &[Permission::ReadServerSettings])
+        .await;
+    let reader = server.sign_in("reader", "secret").await;
+    let token = Some(reader.access_token.as_str());
+
+    let answer = server.call(Method::GET, "/api/settings", token, None).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    server
+        .call(Method::PUT, "/api/settings", token, Some(json!({})))
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+}
+
+#[tokio::test]
 async fn chapters_serve_their_pages_in_natural_order() {
     let server = Server::start().await;
     let owner = server.sign_in("owner", "secret").await;
@@ -635,13 +709,14 @@ async fn import_takes_over_the_csharp_database_and_its_files() {
         "imports only into an empty database"
     );
 
-    let app = router(AppState::new(db.clone(), config)).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
+    let app = router(AppState::new(db.clone(), config.clone(), settings_of(&config)))
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
     let server = Server {
         app,
         db,
         save_point,
         save_point_id: 5,
-        _dir: dir,
+        dir,
     };
     let user = server.sign_in("stan", "secret").await;
     assert_eq!((user.user.id, user.user.role), (8, UserRole::Owner));

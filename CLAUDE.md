@@ -1,0 +1,11 @@
+# manax-server
+
+Axum API on SQLite through Diesel. Config by env: see [src/config.rs](src/config.rs). `manax-server import <database.db>` copies the C# server's database ([src/import.rs](src/import.rs)).
+
+- Database: [src/db.rs](src/db.rs). Request code does its queries inside `Database::run`, on a blocking thread.
+- Schema: [migrations/](migrations/) and [src/schema.rs](src/schema.rs). Keep them in step; ids are `BigInt`.
+- Auth: [src/auth/](src/auth/). The `Caller` extractor validates the token and carries permissions and age-rating `Visibility`. Every action calls `caller.require(Permission::X)`.
+- Age rating: read series through `visible_series`, filter what hangs off a serie with `visible_serie_ids` ([src/visibility.rs](src/visibility.rs)). Never query `series::table` directly in request code.
+- Errors: [src/error.rs](src/error.rs). Status plus the `ErrorCode` number as body.
+- Files on disk: [src/files.rs](src/files.rs).
+- Tests: [tests/api.rs](tests/api.rs), through the router on a temp database with real cbz files.

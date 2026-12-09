@@ -9,10 +9,12 @@ use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::user::{TokenRefreshRequestDto, UserDto, UserLoginDto, UserLoginResultDto, UserRole};
+use manax_library::logging::LogName;
 
 use crate::auth::tokens::TokenPair;
 use crate::auth::{Caller, lockout, password};
 use crate::error::{ApiError, ApiResult};
+use crate::logging::sanitize;
 use crate::schema::{age_ratings, user_permissions, users};
 use crate::state::AppState;
 
@@ -70,7 +72,12 @@ async fn login(
                 return Ok(None);
             }
             if let Some(wait) = lockout::check(connection, &username, &origin)? {
-                tracing::warn!(origin, "sign-in refused: locked out");
+                tracing::warn!(
+                    "{} from {} refused: locked out for {}s",
+                    LogName::typed_user(sanitize(&username)),
+                    LogName::address(&origin),
+                    wait.as_secs()
+                );
                 return Err(
                     ApiError::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyLoginAttempts).retry_after(wait),
                 );
@@ -84,7 +91,7 @@ async fn login(
         })
         .await?;
     let Some(user) = found else {
-        return claim(&state, request).await;
+        return claim(&state, request, address.ip().to_string()).await;
     };
 
     let stored = user
@@ -102,9 +109,13 @@ async fn login(
         .run(move |connection| -> ApiResult<(TokenPair, User)> {
             let mut user = match user {
                 Some(user) if valid => user,
-                _ => {
+                user => {
                     lockout::record(connection, &username, &origin, false)?;
-                    tracing::warn!(origin, "failed sign-in");
+                    let name = match user {
+                        Some(user) => LogName::user(user.id, sanitize(&user.username)),
+                        None => LogName::typed_user(sanitize(&username)),
+                    };
+                    tracing::warn!("Failed login attempt for {} from {}", name, LogName::address(&origin));
                     return Err(ApiError::unauthorized(ErrorCode::BadCredentials));
                 }
             };
@@ -114,14 +125,18 @@ async fn login(
                 .set(users::last_login.eq(now))
                 .execute(connection)?;
             user.last_login = Some(now);
-            tracing::info!(user = user.id, "signed in");
+            tracing::info!(
+                "User {} logged in successfully from {}",
+                LogName::user(user.id, sanitize(&user.username)),
+                LogName::address(&origin)
+            );
             Ok((tokens.sign_in(connection, user.id)?, user))
         })
         .await?;
     Ok(Json(result(tokens, user.into_dto())))
 }
 
-async fn claim(state: &AppState, request: UserLoginDto) -> ApiResult<Json<UserLoginResultDto>> {
+async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiResult<Json<UserLoginResultDto>> {
     let username = request.username.trim().to_owned();
     if username.is_empty() || username.chars().count() > MAX_USERNAME_LENGTH || request.password.is_empty() {
         return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
@@ -136,6 +151,11 @@ async fn claim(state: &AppState, request: UserLoginDto) -> ApiResult<Json<UserLo
             let user = connection.immediate_transaction(|connection| -> ApiResult<User> {
                 let users: i64 = users::table.count().get_result(connection)?;
                 if users != 0 {
+                    tracing::warn!(
+                        "{} from {} tried to claim the server, already claimed",
+                        LogName::typed_user(sanitize(&username)),
+                        LogName::address(&origin)
+                    );
                     return Err(ApiError::new(StatusCode::CONFLICT, ErrorCode::ServerAlreadyClaimed));
                 }
                 let rating: i64 = age_ratings::table
@@ -168,7 +188,11 @@ async fn claim(state: &AppState, request: UserLoginDto) -> ApiResult<Json<UserLo
                     .execute(connection)?;
                 Ok(user)
             })?;
-            tracing::info!(user = user.id, "server claimed");
+            tracing::info!(
+                "Server claimed by {} from {}",
+                LogName::user(user.id, sanitize(&user.username)),
+                LogName::address(&origin)
+            );
             Ok((tokens.sign_in(connection, user.id)?, user))
         })
         .await?;
@@ -199,13 +223,22 @@ async fn refresh(
     Ok(Json(result(tokens, user.into_dto())))
 }
 
-async fn logout(State(state): State<AppState>, caller: Caller) -> ApiResult<StatusCode> {
+async fn logout(
+    State(state): State<AppState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    caller: Caller,
+) -> ApiResult<StatusCode> {
     let tokens = state.tokens.clone();
     let session = caller.token.session_id;
     state
         .db
         .run(move |connection| tokens.sign_out(connection, session).map_err(ApiError::from))
         .await?;
+    tracing::info!(
+        "User {} logged out from {} (everywhere: false)",
+        caller.log_name(),
+        LogName::address(address.ip().to_string())
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 

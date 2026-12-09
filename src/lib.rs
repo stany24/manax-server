@@ -4,6 +4,7 @@ pub mod db;
 pub mod error;
 pub mod files;
 pub mod import;
+pub mod logging;
 pub mod routes;
 pub mod schema;
 pub mod state;

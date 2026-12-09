@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Holds the database; series files live in the save points.
+    /// Holds the database and the log files; series files live in the save points.
     pub data_dir: PathBuf,
     pub listen: SocketAddr,
     /// Hides the series rated above a user's age rating.
@@ -31,5 +31,9 @@ impl Config {
 
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join("manax.db")
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
     }
 }

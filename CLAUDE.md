@@ -6,6 +6,7 @@ Axum API on SQLite through Diesel. Config by env: see [src/config.rs](src/config
 - Schema: [migrations/](migrations/) and [src/schema.rs](src/schema.rs). Keep them in step; ids are `BigInt`.
 - Auth: [src/auth/](src/auth/). The `Caller` extractor validates the token and carries permissions and age-rating `Visibility`. Every action calls `caller.require(Permission::X)`.
 - Age rating: read series through `visible_series`, filter what hangs off a serie with `visible_serie_ids` ([src/visibility.rs](src/visibility.rs)). Never query `series::table` directly in request code.
+- Logging: [src/logging.rs](src/logging.rs). Console plus the library's log files in `MANAX_DATA_DIR/logs` (30 days); panics logged by a hook. Audit lines name the caller with `caller.log_name()` (`name (id)`), other users and addresses as `LogName`s; client text goes through `sanitize` (control characters stripped) so it cannot forge lines.
 - Errors: [src/error.rs](src/error.rs). Status plus the `ErrorCode` number as body.
 - Files on disk: [src/files.rs](src/files.rs).
-- Tests: [tests/api.rs](tests/api.rs), through the router on a temp database with real cbz files.
+- Tests: [tests/api.rs](tests/api.rs), through the router on a temp database with real cbz files. [tests/logs.rs](tests/logs.rs) sets the process-wide log, so it stays in its own test binary.

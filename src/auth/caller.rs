@@ -4,9 +4,11 @@ use axum::http::request::Parts;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::permission::Permission;
+use manax_library::logging::LogName;
 
 use super::tokens::AccessToken;
 use crate::error::{ApiError, ApiResult};
+use crate::logging::sanitize;
 use crate::schema::{age_ratings, users};
 use crate::state::AppState;
 use crate::visibility::Visibility;
@@ -21,6 +23,12 @@ pub struct Caller {
 impl Caller {
     pub fn user_id(&self) -> i64 {
         self.token.user_id
+    }
+
+    /// The caller in an audit line: `name (id)`, `user12` in the anonymized file.
+    pub fn log_name(&self) -> LogName {
+        let id = self.token.user_id;
+        LogName::user(id, format!("{} ({id})", sanitize(&self.token.username)))
     }
 
     pub fn require(&self, permission: Permission) -> ApiResult<()> {

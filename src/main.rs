@@ -5,26 +5,23 @@ use std::time::Duration;
 
 use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
-use manax_server::{AppState, import, router};
+use manax_server::{AppState, import, logging, router};
 
 const SWEEP_PERIOD: Duration = Duration::from_secs(5 * 60);
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,tower_http=info")),
-        )
-        .init();
-
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(error) => {
-            tracing::error!(error, "invalid configuration");
+            eprintln!("invalid configuration: {error}");
             return ExitCode::FAILURE;
         }
     };
+    if let Err(error) = logging::init(&config) {
+        eprintln!("cannot write the log files in {}: {error}", config.logs_dir().display());
+        return ExitCode::FAILURE;
+    }
     let database = match Database::open(&config.database_path()) {
         Ok(database) => database,
         Err(error) => {

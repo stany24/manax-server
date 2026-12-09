@@ -1,4 +1,5 @@
-//! Access tokens are opaque random strings held in memory, with the caller's permissions snapshotted in them.
+//! Access tokens are opaque random strings held in memory, with the caller's name and permissions snapshotted in
+//! them.
 //! Sessions (refresh tokens, stored hashed and rotated on use) are in the database and survive a restart.
 
 use std::collections::{HashMap, HashSet};
@@ -11,7 +12,7 @@ use diesel::prelude::*;
 use manax_library::dto::permission::Permission;
 use sha2::{Digest, Sha256};
 
-use crate::schema::{sessions, user_permissions};
+use crate::schema::{sessions, user_permissions, users};
 
 const ACCESS_TOKEN_LIFETIME: Duration = Duration::minutes(30);
 const REFRESH_TOKEN_LIFETIME: Duration = Duration::days(30);
@@ -22,6 +23,8 @@ const SESSION_LIFETIME: Duration = Duration::days(90);
 pub struct AccessToken {
     pub user_id: i64,
     pub session_id: i64,
+    /// As at sign-in or the last refresh, for log lines.
+    pub username: String,
     pub permissions: Arc<HashSet<Permission>>,
     pub expiry: DateTime<Utc>,
 }
@@ -150,12 +153,14 @@ impl TokenStore {
             .select(user_permissions::permission)
             .load(connection)?;
         let permissions = codes.into_iter().filter_map(Permission::from_code).collect();
+        let username = users::table.find(user_id).select(users::username).first(connection)?;
         let token = random_token(32);
         self.access.write().unwrap().insert(
             token.clone(),
             AccessToken {
                 user_id,
                 session_id,
+                username,
                 permissions: Arc::new(permissions),
                 expiry: Utc::now() + ACCESS_TOKEN_LIFETIME,
             },

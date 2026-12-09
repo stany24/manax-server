@@ -111,7 +111,12 @@ async fn chapter_file(state: &AppState, caller: &Caller, id: i64) -> ApiResult<P
                 .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
         })
         .await?;
-    Ok(files::chapter(&save_point, serie_id, number))
+    Ok(files::chapter(
+        &save_point,
+        serie_id,
+        number,
+        state.settings.current().archive_format,
+    ))
 }
 
 fn page_error(chapter: i64, error: PageError) -> ApiError {

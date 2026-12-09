@@ -1,4 +1,5 @@
-//! Serie folders: `{save point}/{serie id}/` holds `poster`, `banner` (no extension) and `{chapter number}.cbz`.
+//! Serie folders: `{save point}/{serie id}/` holds `poster`, `banner` (no extension) and `{chapter number}.{archive
+//! extension}` (`.cbz`), whose pages are `{index}.{image extension}`.
 
 use std::cmp::Ordering;
 use std::fs::File;
@@ -10,6 +11,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use manax_library::dto::chapter::PageSizeDto;
+use manax_library::dto::setting::{ArchiveFormat, ImageFormat};
 use zip::ZipArchive;
 
 pub fn serie_folder(save_point: &str, serie_id: i64) -> PathBuf {
@@ -20,8 +22,14 @@ pub fn poster(save_point: &str, serie_id: i64) -> PathBuf {
     serie_folder(save_point, serie_id).join("poster")
 }
 
-pub fn chapter(save_point: &str, serie_id: i64, number: i64) -> PathBuf {
-    serie_folder(save_point, serie_id).join(format!("{number}.cbz"))
+/// The extension comes from the archive format of the settings.
+pub fn chapter(save_point: &str, serie_id: i64, number: i64, format: ArchiveFormat) -> PathBuf {
+    serie_folder(save_point, serie_id).join(format!("{number}.{}", format.extension()))
+}
+
+/// The name of a page inside its chapter archive, numbered from 0, which gives its image format to whoever serves it.
+pub fn chapter_page(index: usize, format: ImageFormat) -> String {
+    format!("{index}.{}", format.extension())
 }
 
 #[derive(Debug)]
@@ -237,6 +245,16 @@ mod tests {
             names,
             ["1.webp", "001.webp", "2.webp", "10.webp", "page 1.png", "page 02.png"]
         );
+    }
+
+    #[test]
+    fn paths_take_their_extension_from_the_settings() {
+        assert_eq!(
+            chapter("/save", 3, 12, ArchiveFormat::Cbz),
+            Path::new("/save").join("3").join("12.cbz")
+        );
+        assert_eq!(chapter_page(4, ImageFormat::Webp), "4.webp");
+        assert_eq!(chapter_page(0, ImageFormat::Jpeg), "0.jpeg");
     }
 
     #[test]

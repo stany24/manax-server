@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
+use manax_server::settings::Settings;
 use manax_server::{AppState, import, logging, router};
 
 const SWEEP_PERIOD: Duration = Duration::from_secs(5 * 60);
@@ -57,7 +58,14 @@ async fn main() -> ExitCode {
 
 async fn serve(database: Database, config: Config) -> ExitCode {
     let listen = config.listen;
-    let state = AppState::new(database, config);
+    let settings = match Settings::load(&config.data_dir) {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::error!(%error, "cannot read the settings");
+            return ExitCode::FAILURE;
+        }
+    };
+    let state = AppState::new(database, config, settings);
 
     let sweeper = state.clone();
     tokio::spawn(async move {

@@ -1,0 +1,117 @@
+// The tables of migrations/, as `diesel print-schema` writes them (INTEGER ids declared BigInt, for i64).
+
+diesel::table! {
+    age_ratings (id) {
+        id -> BigInt,
+        name -> Text,
+        value -> BigInt,
+    }
+}
+
+diesel::table! {
+    save_points (id) {
+        id -> BigInt,
+        path -> Text,
+        creation -> TimestamptzSqlite,
+    }
+}
+
+diesel::table! {
+    libraries (id) {
+        id -> BigInt,
+        name -> Text,
+        creation -> TimestamptzSqlite,
+        age_rating_id -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    users (id) {
+        id -> BigInt,
+        username -> Text,
+        password_hash -> Text,
+        role -> Integer,
+        creation -> TimestamptzSqlite,
+        last_login -> Nullable<TimestamptzSqlite>,
+        age_rating_id -> BigInt,
+    }
+}
+
+diesel::table! {
+    user_permissions (user_id, permission) {
+        user_id -> BigInt,
+        permission -> Integer,
+    }
+}
+
+diesel::table! {
+    sessions (id) {
+        id -> BigInt,
+        user_id -> BigInt,
+        token_hash -> Text,
+        previous_token_hash -> Nullable<Text>,
+        created -> TimestamptzSqlite,
+        expiry -> TimestamptzSqlite,
+    }
+}
+
+diesel::table! {
+    login_attempts (id) {
+        id -> BigInt,
+        username -> Text,
+        origin -> Text,
+        timestamp -> TimestamptzSqlite,
+        success -> Bool,
+    }
+}
+
+diesel::table! {
+    series (id) {
+        id -> BigInt,
+        save_point_id -> BigInt,
+        library_id -> Nullable<BigInt>,
+        age_rating_id -> Nullable<BigInt>,
+        is_age_rating_manual -> Bool,
+        title -> Text,
+        description -> Text,
+        status -> Integer,
+        creation -> TimestamptzSqlite,
+        last_modification -> TimestamptzSqlite,
+    }
+}
+
+diesel::table! {
+    chapters (id) {
+        id -> BigInt,
+        serie_id -> BigInt,
+        uploader_id -> Nullable<BigInt>,
+        number -> BigInt,
+        title -> Nullable<Text>,
+        number_of_pages -> BigInt,
+        min_page_width -> BigInt,
+        creation -> TimestamptzSqlite,
+        last_modification -> TimestamptzSqlite,
+    }
+}
+
+diesel::joinable!(chapters -> series (serie_id));
+diesel::joinable!(chapters -> users (uploader_id));
+diesel::joinable!(libraries -> age_ratings (age_rating_id));
+diesel::joinable!(series -> age_ratings (age_rating_id));
+diesel::joinable!(series -> libraries (library_id));
+diesel::joinable!(series -> save_points (save_point_id));
+diesel::joinable!(sessions -> users (user_id));
+diesel::joinable!(user_permissions -> users (user_id));
+diesel::joinable!(users -> age_ratings (age_rating_id));
+
+diesel::allow_tables_to_appear_in_same_query!(
+    age_ratings,
+    chapters,
+    libraries,
+    login_attempts,
+    save_points,
+    series,
+    sessions,
+    user_permissions,
+    users,
+);

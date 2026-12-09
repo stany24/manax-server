@@ -1,0 +1,9 @@
+DROP TABLE chapters;
+DROP TABLE series;
+DROP TABLE login_attempts;
+DROP TABLE sessions;
+DROP TABLE user_permissions;
+DROP TABLE users;
+DROP TABLE libraries;
+DROP TABLE save_points;
+DROP TABLE age_ratings;

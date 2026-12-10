@@ -4342,3 +4342,422 @@ async fn person_events_cut_credits_per_reader() {
     let deleted = vec![format!("PersonDeleted {person}")];
     assert_eq!(step(&mut kid, &mut adult).await, (deleted.clone(), deleted));
 }
+
+impl Server {
+    /// A chapter of `pages` pages.
+    async fn add_pages(&self, serie_id: i64, number: i64, pages: usize) -> i64 {
+        let names: Vec<String> = (0..pages).map(|page| format!("{page:03}.png")).collect();
+        let pages: Vec<(&str, Vec<u8>)> = names.iter().map(|name| (name.as_str(), png(1, 1))).collect();
+        self.add_chapter(serie_id, number, &pages).await
+    }
+
+    async fn add_read_at(&self, chapter_id: i64, user_id: i64, page: i64, date: &str) {
+        let date = chrono::DateTime::parse_from_rfc3339(date).unwrap().to_utc();
+        self.db
+            .run(move |c| {
+                diesel::insert_into(reads::table)
+                    .values((
+                        reads::chapter_id.eq(chapter_id),
+                        reads::user_id.eq(user_id),
+                        reads::page.eq(page),
+                        reads::date.eq(date),
+                    ))
+                    .execute(c)
+                    .map_err(DbError::from)
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn stored_read(&self, chapter_id: i64, user_id: i64) -> Option<(i64, chrono::DateTime<chrono::Utc>)> {
+        self.db
+            .run(move |c| {
+                reads::table
+                    .find((chapter_id, user_id))
+                    .select((reads::page, reads::date))
+                    .first(c)
+                    .optional()
+                    .map_err(DbError::from)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn mark_read(&self, token: &str, body: Value) -> Answer {
+        self.call(Method::POST, "/api/me/reads", Some(token), Some(body)).await
+    }
+
+    /// The chapter ids and pages read of `continue-reading`.
+    async fn continue_reading(&self, token: &str, count: &str) -> Vec<(i64, Option<u32>)> {
+        let answer = self
+            .call(
+                Method::GET,
+                &format!("/api/me/continue-reading{count}"),
+                Some(token),
+                None,
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        answer
+            .json::<Vec<Value>>()
+            .into_iter()
+            .map(|item| {
+                (
+                    item["chapter"]["id"].as_i64().unwrap(),
+                    item["read"]["page"].as_u64().map(|page| page as u32),
+                )
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn reads_record_the_page_reached_and_a_finished_chapter_stays_finished() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = &owner.access_token;
+    let me = owner.user.id;
+    let serie = server.add_serie("One", None).await;
+    let chapter = server.add_pages(serie, 1, 5).await;
+    let other = server.add_pages(serie, 2, 3).await;
+
+    let answer = server
+        .mark_read(token, json!({ "chapterId": chapter, "page": 0 }))
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(server.stored_read(chapter, me).await.unwrap().0, 0);
+    server
+        .mark_read(token, json!({ "chapterId": chapter, "page": 2 }))
+        .await;
+    assert_eq!(server.stored_read(chapter, me).await.unwrap().0, 2);
+
+    // Past the last page is the last page; finished, it is kept with its date.
+    server
+        .mark_read(token, json!({ "chapterId": chapter, "page": 99 }))
+        .await;
+    let finished = server.stored_read(chapter, me).await.unwrap();
+    assert_eq!(finished.0, 4);
+    server
+        .mark_read(
+            token,
+            json!({ "chapterId": chapter, "page": 1, "date": "2020-01-01T00:00:00Z" }),
+        )
+        .await;
+    assert_eq!(server.stored_read(chapter, me).await.unwrap(), finished);
+
+    // A past date is taken, a future one is now.
+    server
+        .mark_read(
+            token,
+            json!({ "chapterId": other, "page": 0, "date": "2020-01-02T03:04:05" }),
+        )
+        .await;
+    assert_eq!(
+        server.stored_read(other, me).await.unwrap().1,
+        chrono::DateTime::parse_from_rfc3339("2020-01-02T03:04:05Z").unwrap()
+    );
+    let before = chrono::Utc::now();
+    server
+        .mark_read(
+            token,
+            json!({ "chapterId": other, "page": 1, "date": "2999-01-01T00:00:00Z" }),
+        )
+        .await;
+    let (page, date) = server.stored_read(other, me).await.unwrap();
+    assert_eq!(page, 1);
+    assert!(date >= before && date <= chrono::Utc::now());
+
+    // Other users' reads are their own.
+    let kid = server
+        .add_user(
+            "kid",
+            PASSWORD,
+            "Everyone",
+            &[Permission::WriteChapterRead, Permission::ReadChapterRead],
+        )
+        .await;
+    let kid_session = server.sign_in("kid", PASSWORD).await;
+    server
+        .mark_read(&kid_session.access_token, json!({ "chapterId": chapter, "page": 1 }))
+        .await;
+    assert_eq!(server.stored_read(chapter, kid).await.unwrap().0, 1);
+    assert_eq!(server.stored_read(chapter, me).await.unwrap(), finished);
+
+    server
+        .mark_read(token, json!({ "chapterId": 9999, "page": 0 }))
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
+    let adult = server.add_serie("Adult", Some("Adult")).await;
+    let hidden = server.add_pages(adult, 1, 2).await;
+    server
+        .mark_read(&kid_session.access_token, json!({ "chapterId": hidden, "page": 0 }))
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
+    assert_eq!(server.stored_read(hidden, kid).await, None);
+}
+
+#[tokio::test]
+async fn reading_before_a_chapter_finishes_the_earlier_ones_and_unread_forgets_one() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = &owner.access_token;
+    let me = owner.user.id;
+    let serie = server.add_serie("One", None).await;
+    let first = server.add_pages(serie, 1, 3).await;
+    let second = server.add_pages(serie, 2, 4).await;
+    let third = server.add_pages(serie, 3, 2).await;
+    let fourth = server.add_pages(serie, 4, 2).await;
+    let elsewhere = server.add_pages(server.add_serie("Two", None).await, 1, 2).await;
+    server.add_read_at(first, me, 2, "2020-01-01T00:00:00Z").await;
+    server.add_read_at(second, me, 1, "2020-01-01T00:00:00Z").await;
+
+    let before = chrono::Utc::now();
+    let answer = server
+        .call(
+            Method::POST,
+            &format!("/api/me/reads/before/{fourth}"),
+            Some(token),
+            None,
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let finished_first = server.stored_read(first, me).await.unwrap();
+    assert_eq!(finished_first.0, 2);
+    assert_eq!(
+        finished_first.1,
+        chrono::DateTime::parse_from_rfc3339("2020-01-01T00:00:00Z").unwrap()
+    );
+    let (page, date) = server.stored_read(second, me).await.unwrap();
+    assert_eq!(page, 3);
+    assert!(date >= before);
+    assert_eq!(server.stored_read(third, me).await.unwrap().0, 1);
+    assert_eq!(server.stored_read(fourth, me).await, None);
+    assert_eq!(server.stored_read(elsewhere, me).await, None);
+    server
+        .call(Method::POST, "/api/me/reads/before/9999", Some(token), None)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
+
+    let answer = server
+        .call(Method::DELETE, &format!("/api/me/reads/{second}"), Some(token), None)
+        .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(server.stored_read(second, me).await, None);
+    let answer = server
+        .call(Method::DELETE, &format!("/api/me/reads/{second}"), Some(token), None)
+        .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+
+    // A read of a chapter hidden from the caller is left alone.
+    let adult = server.add_serie("Adult", Some("Adult")).await;
+    let hidden = server.add_pages(adult, 1, 2).await;
+    let kid = server
+        .add_user("kid", PASSWORD, "Everyone", &[Permission::WriteChapterRead])
+        .await;
+    server.add_read(hidden, kid, 0).await;
+    let kid_session = server.sign_in("kid", PASSWORD).await;
+    let answer = server
+        .call(
+            Method::DELETE,
+            &format!("/api/me/reads/{hidden}"),
+            Some(&kid_session.access_token),
+            None,
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(server.stored_read(hidden, kid).await.unwrap().0, 0);
+    server
+        .call(
+            Method::POST,
+            &format!("/api/me/reads/before/{hidden}"),
+            Some(&kid_session.access_token),
+            None,
+        )
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
+}
+
+#[tokio::test]
+async fn read_events_reach_the_reader_only() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = &owner.access_token;
+    let me = owner.user.id;
+    let other = server
+        .add_user("other", PASSWORD, "Adult", &[Permission::ReadChapterRead])
+        .await;
+    let address = server.listen().await;
+    let mut socket = connect(address, token).await;
+    let other_session = server.sign_in("other", PASSWORD).await;
+    let mut other_socket = connect(address, &other_session.access_token).await;
+    let serie = server.add_serie("One", None).await;
+    let first = server.add_pages(serie, 1, 3).await;
+    let second = server.add_pages(serie, 2, 3).await;
+    let third = server.add_pages(serie, 3, 3).await;
+
+    server
+        .mark_read(
+            token,
+            json!({ "chapterId": first, "page": 1, "date": "2020-01-01T00:00:00Z" }),
+        )
+        .await;
+    server
+        .call(
+            Method::POST,
+            &format!("/api/me/reads/before/{third}"),
+            Some(token),
+            None,
+        )
+        .await;
+    server
+        .call(Method::DELETE, &format!("/api/me/reads/{first}"), Some(token), None)
+        .await;
+    server
+        .call(Method::DELETE, &format!("/api/me/reads/{first}"), Some(token), None)
+        .await;
+    for user in [me, other] {
+        server.hub.notify(Audience::User(user), Notification::PersonDeleted(0));
+    }
+
+    let received = events(&mut socket).await;
+    let summary: Vec<(Value, Value)> = received
+        .iter()
+        .map(|event| {
+            let payload = &event["payload"];
+            let target = if payload.is_object() {
+                json!([payload["chapterId"], payload["page"], payload["userId"]])
+            } else {
+                payload.clone()
+            };
+            (event["type"].clone(), target)
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (json!("ReadCreated"), json!([first, 1, me])),
+            (json!("ReadCreated"), json!([first, 2, me])),
+            (json!("ReadCreated"), json!([second, 2, me])),
+            (json!("ReadDeleted"), json!(first)),
+        ]
+    );
+    assert_eq!(received[0]["payload"]["date"], json!("2020-01-01T00:00:00Z"));
+    assert_eq!(events(&mut other_socket).await, Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn continue_reading_lists_series_in_progress_with_their_next_chapter() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = &owner.access_token;
+    let me = owner.user.id;
+    assert_eq!(server.continue_reading(token, "").await, []);
+
+    // Partly read: continued where the user stopped.
+    let partly = server.add_serie("Partly", None).await;
+    let partly_one = server.add_pages(partly, 1, 5).await;
+    server.add_read_at(partly_one, me, 2, "2020-01-01T00:00:00Z").await;
+    // Finished chapter: the next one, never opened.
+    let next = server.add_serie("Next", None).await;
+    let next_one = server.add_pages(next, 1, 2).await;
+    let next_two = server.add_pages(next, 2, 2).await;
+    server.add_read_at(next_one, me, 1, "2020-01-02T00:00:00Z").await;
+    // Finished serie: not in progress.
+    let done = server.add_serie("Done", None).await;
+    let done_one = server.add_pages(done, 1, 2).await;
+    server.add_read_at(done_one, me, 1, "2020-01-05T00:00:00Z").await;
+    // An earlier chapter read again is where the user is; finished chapters after it are skipped.
+    let again = server.add_serie("Again", None).await;
+    let again_one = server.add_pages(again, 1, 2).await;
+    let again_two = server.add_pages(again, 2, 2).await;
+    let again_three = server.add_pages(again, 3, 2).await;
+    let again_four = server.add_pages(again, 4, 2).await;
+    server.add_read_at(again_three, me, 1, "2020-01-03T00:00:00Z").await;
+    server.add_read_at(again_four, me, 0, "2020-01-03T00:00:00Z").await;
+    server.add_read_at(again_one, me, 0, "2020-01-04T00:00:00Z").await;
+    server.add_read_at(again_two, me, 1, "2020-01-01T00:00:00Z").await;
+    // Of chapters read together, the furthest is where the user is.
+    let together = server.add_serie("Together", None).await;
+    let together_one = server.add_pages(together, 1, 2).await;
+    let together_two = server.add_pages(together, 2, 2).await;
+    let together_three = server.add_pages(together, 3, 2).await;
+    server.add_read_at(together_one, me, 1, "2019-06-01T00:00:00Z").await;
+    server.add_read_at(together_two, me, 1, "2019-06-01T00:00:00Z").await;
+    // Another user's reads are ignored.
+    let theirs = server.add_serie("Theirs", None).await;
+    let theirs_one = server.add_pages(theirs, 1, 2).await;
+    let other = server.add_user("other", PASSWORD, "Adult", &[]).await;
+    server.add_read_at(theirs_one, other, 0, "2021-01-01T00:00:00Z").await;
+    // Hidden from a kid.
+    let adult = server.add_serie("Adult", Some("Adult")).await;
+    let adult_one = server.add_pages(adult, 1, 2).await;
+
+    assert_eq!(
+        server.continue_reading(token, "").await,
+        [
+            (again_one, Some(0)),
+            (next_two, None),
+            (partly_one, Some(2)),
+            (together_three, None),
+        ]
+    );
+    assert_eq!(
+        server.continue_reading(token, "?count=2").await,
+        [(again_one, Some(0)), (next_two, None)]
+    );
+    for count in ["?count=0", "?count=-5"] {
+        assert_eq!(server.continue_reading(token, count).await, [(again_one, Some(0))]);
+    }
+    server
+        .call(Method::GET, "/api/me/continue-reading?count=many", Some(token), None)
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
+
+    let kid = server
+        .add_user(
+            "kid",
+            PASSWORD,
+            "Everyone",
+            &[Permission::ReadChapterRead, Permission::ReadChapters],
+        )
+        .await;
+    server.add_read_at(adult_one, kid, 0, "2020-01-01T00:00:00Z").await;
+    server.add_read_at(partly_one, kid, 0, "2019-01-01T00:00:00Z").await;
+    let kid_session = server.sign_in("kid", PASSWORD).await;
+    assert_eq!(
+        server.continue_reading(&kid_session.access_token, "").await,
+        [(partly_one, Some(0))]
+    );
+}
+
+#[tokio::test]
+async fn reading_progress_needs_its_permissions() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let serie = server.add_serie("One", None).await;
+    let chapter = server.add_pages(serie, 1, 2).await;
+    server
+        .add_user(
+            "reader",
+            PASSWORD,
+            "Adult",
+            &[Permission::ReadChapterRead, Permission::ReadSeries],
+        )
+        .await;
+    let token = server.sign_in("reader", PASSWORD).await.access_token;
+    for (method, uri, body) in [
+        (
+            Method::POST,
+            "/api/me/reads".to_owned(),
+            Some(json!({ "chapterId": chapter, "page": 0 })),
+        ),
+        (Method::POST, format!("/api/me/reads/before/{chapter}"), None),
+        (Method::DELETE, format!("/api/me/reads/{chapter}"), None),
+        (Method::GET, "/api/me/continue-reading".to_owned(), None),
+    ] {
+        server
+            .call(method, &uri, Some(&token), body)
+            .await
+            .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    }
+}

@@ -1,3 +1,4 @@
+mod age_ratings;
 mod auth;
 mod chapters;
 mod features;
@@ -32,6 +33,7 @@ pub fn router(state: AppState) -> Router {
             .merge(notifications::routes())
             .merge(save_points::routes())
             .merge(libraries::routes())
+            .merge(age_ratings::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),
     )

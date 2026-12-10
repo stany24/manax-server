@@ -1,5 +1,5 @@
 //! Libraries (the C# `LibraryController`). A library is age-rated itself: one hidden from the caller is not found.
-//! Names are unique across the hidden ones too. Its series are not rerated from it yet (manax-server#12).
+//! Names are unique across the hidden ones too. Its series not rated by hand follow its rating.
 
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
@@ -15,6 +15,7 @@ use manax_library::dto::permission::Permission;
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
+use super::age_ratings::{SeriesToRate, refresh_series};
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
@@ -191,9 +192,11 @@ async fn update(
                     .returning(Library::as_returning())
                     .get_result(connection)
                     .map_err(duplicate_name)?;
-                // A new rating shows or hides the library in each of its series.
+                // Only once the library's rating is stored can the series be rated from it.
+                let rerated = refresh_series(connection, SeriesToRate::InLibrary(id))?;
+                // A new rating shows or hides the library in each of its series, rerated or not.
                 let series_ids: Vec<i64> = if rating == previous.age_rating_id {
-                    Vec::new()
+                    rerated
                 } else {
                     // Hidden ones included: their readers may see the library.
                     visible_series(Visibility::Everything)
@@ -237,6 +240,8 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
                     .returning(series::id)
                     .get_results(connection)?;
                 diesel::delete(libraries::table.find(id)).execute(connection)?;
+                // They may have taken their age rating from the library.
+                refresh_series(connection, SeriesToRate::Ids(&orphans))?;
                 Ok((library, orphans))
             })
         })

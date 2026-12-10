@@ -1,5 +1,7 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+
+use crate::address::Network;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -8,6 +10,9 @@ pub struct Config {
     pub listen: SocketAddr,
     /// Hides the series rated above a user's age rating.
     pub age_rating: bool,
+    /// The reverse proxies whose `X-Forwarded-For` is trusted, loopback aside: `MANAX_KNOWN_PROXIES` (addresses) and
+    /// `MANAX_KNOWN_NETWORKS` (CIDR), comma-separated. Only list your own: a trusted address can claim to be any client.
+    pub trusted_proxies: Vec<Network>,
 }
 
 impl Config {
@@ -22,10 +27,18 @@ impl Config {
             Ok("0" | "false") => false,
             Ok(other) => return Err(format!("MANAX_AGE_RATING: expected true or false, got {other}")),
         };
+        let mut trusted_proxies = list("MANAX_KNOWN_PROXIES", |proxy| {
+            proxy
+                .parse::<IpAddr>()
+                .map(Network::host)
+                .map_err(|e| format!("{proxy}: {e}"))
+        })?;
+        trusted_proxies.extend(list("MANAX_KNOWN_NETWORKS", str::parse::<Network>)?);
         Ok(Self {
             data_dir,
             listen,
             age_rating,
+            trusted_proxies,
         })
     }
 
@@ -36,4 +49,14 @@ impl Config {
     pub fn logs_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
     }
+}
+
+fn list<T>(variable: &str, parse: impl Fn(&str) -> Result<T, String>) -> Result<Vec<T>, String> {
+    std::env::var(variable)
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(|item| parse(item).map_err(|e| format!("{variable}: {e}")))
+        .collect()
 }

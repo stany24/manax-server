@@ -15,6 +15,7 @@ use super::MAX_LOOKUP;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files::{self, PageError};
+use crate::rate_limit::PagesPermit;
 use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
 use crate::visibility::visible_serie_ids;
@@ -144,8 +145,9 @@ async fn page_sizes(
     Ok(Json(sizes))
 }
 
-/// Pages are numbered from 0, in the natural order of their file names.
+/// Pages are numbered from 0, in the natural order of their file names. Rate limited per address.
 async fn page(
+    _: PagesPermit,
     State(state): State<AppState>,
     caller: Caller,
     Path((id, number)): Path<(i64, usize)>,

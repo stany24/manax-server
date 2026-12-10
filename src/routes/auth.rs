@@ -1,6 +1,4 @@
-use std::net::SocketAddr;
-
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -11,6 +9,7 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::user::{TokenRefreshRequestDto, UserDto, UserLoginDto, UserLoginResultDto, UserRole};
 use manax_library::logging::LogName;
 
+use crate::address::ClientAddress;
 use crate::auth::tokens::TokenPair;
 use crate::auth::{Caller, lockout, password};
 use crate::error::{ApiError, ApiResult};
@@ -59,10 +58,10 @@ impl User {
 /// Signs in. On a server with no user yet, the first sign-in claims it: that user becomes its owner.
 async fn login(
     State(state): State<AppState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    ClientAddress(address): ClientAddress,
     Json(request): Json<UserLoginDto>,
 ) -> ApiResult<Json<UserLoginResultDto>> {
-    let origin = address.ip().to_string();
+    let origin = address.to_string();
     let username = request.username.clone();
     let found = state
         .db
@@ -91,7 +90,7 @@ async fn login(
         })
         .await?;
     let Some(user) = found else {
-        return claim(&state, request, address.ip().to_string()).await;
+        return claim(&state, request, address.to_string()).await;
     };
 
     let stored = user
@@ -101,7 +100,7 @@ async fn login(
     let password = request.password;
     let valid = tokio::task::spawn_blocking(move || password::verify(&password, &stored)).await?;
 
-    let origin = address.ip().to_string();
+    let origin = address.to_string();
     let username = request.username;
     let tokens = state.tokens.clone();
     let (tokens, user) = state
@@ -225,7 +224,7 @@ async fn refresh(
 
 async fn logout(
     State(state): State<AppState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    ClientAddress(address): ClientAddress,
     caller: Caller,
 ) -> ApiResult<StatusCode> {
     let tokens = state.tokens.clone();
@@ -237,7 +236,7 @@ async fn logout(
     tracing::info!(
         "User {} logged out from {} (everywhere: false)",
         caller.log_name(),
-        LogName::address(address.ip().to_string())
+        LogName::address(address.to_string())
     );
     Ok(StatusCode::NO_CONTENT)
 }

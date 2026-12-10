@@ -879,6 +879,129 @@ async fn chapters_serve_their_pages_in_natural_order() {
         .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterFileDoesNotExist);
 }
 
+fn headers(pairs: &[(header::HeaderName, &str)]) -> HeaderMap {
+    pairs
+        .iter()
+        .map(|(name, value)| (name.clone(), value.parse().unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn chapter_archives_are_served_with_ranges_and_revalidation() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = Some(owner.access_token.as_str());
+    let serie = server.add_serie("Serie", None).await;
+    let chapter = server.add_chapter(serie, 1, &[("0.png", png(1, 1))]).await;
+    let file = server.save_point.join(serie.to_string()).join("1.cbz");
+    let bytes = std::fs::read(&file).unwrap();
+    let length = bytes.len();
+    let uri = format!("/api/chapters/{chapter}/archive");
+    let get = async |pairs: &[(header::HeaderName, &str)]| {
+        server.call_with(Method::GET, &uri, token, None, headers(pairs)).await
+    };
+
+    let whole = get(&[]).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(whole.body.as_ref(), bytes.as_slice());
+    assert_eq!(whole.headers[header::CONTENT_TYPE], "application/x-cbz");
+    assert_eq!(whole.headers[header::CONTENT_LENGTH], length.to_string().as_str());
+    assert_eq!(whole.headers[header::ACCEPT_RANGES], "bytes");
+    let etag = whole.headers[header::ETAG].to_str().unwrap().to_owned();
+    let modified = whole.headers[header::LAST_MODIFIED].to_str().unwrap().to_owned();
+
+    let part = get(&[(header::RANGE, "bytes=4-9")]).await;
+    assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.body.as_ref(), &bytes[4..10]);
+    assert_eq!(part.headers[header::CONTENT_LENGTH], "6");
+    assert_eq!(
+        part.headers[header::CONTENT_RANGE],
+        format!("bytes 4-9/{length}").as_str()
+    );
+    let resumed = get(&[(header::RANGE, "bytes=10-"), (header::IF_RANGE, &etag)]).await;
+    assert_eq!(resumed.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(resumed.body.as_ref(), &bytes[10..]);
+    // The part the client has is of another file: all of this one.
+    let replaced = get(&[(header::RANGE, "bytes=10-"), (header::IF_RANGE, "\"other\"")]).await;
+    assert_eq!(replaced.status, StatusCode::OK);
+    assert_eq!(replaced.body.len(), length);
+
+    let past = get(&[(header::RANGE, &format!("bytes={length}-"))]).await;
+    past.assert_refused(StatusCode::RANGE_NOT_SATISFIABLE, ErrorCode::InvalidRequest);
+    assert_eq!(
+        past.headers[header::CONTENT_RANGE],
+        format!("bytes */{length}").as_str()
+    );
+
+    for pairs in [
+        [(header::IF_NONE_MATCH, etag.as_str())],
+        [(header::IF_MODIFIED_SINCE, modified.as_str())],
+    ] {
+        let current = get(&pairs).await;
+        assert_eq!(current.status, StatusCode::NOT_MODIFIED);
+        assert!(current.body.is_empty());
+    }
+    assert_eq!(
+        get(&[(header::IF_NONE_MATCH, "\"other\"")]).await.status,
+        StatusCode::OK
+    );
+
+    std::fs::remove_file(&file).unwrap();
+    get(&[])
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterFileDoesNotExist);
+}
+
+#[tokio::test]
+async fn chapters_are_deleted_with_their_file() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = Some(owner.access_token.as_str());
+    let reader_id = server
+        .add_user("reader", PASSWORD, "Adult", &[Permission::ReadChapters])
+        .await;
+    let reader = server.sign_in("reader", PASSWORD).await;
+    let serie = server.add_serie("Serie", None).await;
+    let chapter = server.add_chapter(serie, 1, &[("0.png", png(1, 1))]).await;
+    let file = server.save_point.join(serie.to_string()).join("1.cbz");
+    let uri = format!("/api/chapters/{chapter}");
+    let address = server.listen().await;
+    let mut socket = connect(address, &reader.access_token).await;
+
+    server
+        .call(Method::DELETE, &uri, Some(&reader.access_token), None)
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    let held = server.folders.hold(serie).await.unwrap();
+    server
+        .call(Method::DELETE, &uri, token, None)
+        .await
+        .assert_refused(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::ServerBusy);
+    drop(held);
+    assert!(file.exists());
+
+    let deleted = server.call(Method::DELETE, &uri, token, None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    assert!(!file.exists());
+    server
+        .call(Method::GET, &uri, token, None)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
+    server
+        .call(Method::DELETE, &uri, token, None)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
+
+    server
+        .hub
+        .notify(Audience::User(reader_id), Notification::PersonDeleted(0));
+    // The reader cannot read series: no `SerieUpdated` for it.
+    assert_eq!(
+        events(&mut socket).await,
+        [serde_json::to_value(Notification::ChapterRemoved(chapter)).unwrap()]
+    );
+}
+
 #[tokio::test]
 async fn posters_are_revalidated_with_their_etag() {
     let server = Server::start().await;

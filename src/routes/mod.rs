@@ -1,6 +1,7 @@
 mod auth;
 mod chapters;
-mod series;
+mod notifications;
+pub(crate) mod series;
 mod settings;
 
 use axum::Router;
@@ -20,6 +21,7 @@ pub fn router(state: AppState) -> Router {
             .merge(series::routes())
             .merge(chapters::routes())
             .merge(settings::routes())
+            .merge(notifications::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),
     )

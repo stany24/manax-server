@@ -10,6 +10,7 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
+use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use manax_library::ErrorCode;
 use manax_library::dto::chapter::{ChapterDto, PageSizeDto};
@@ -17,12 +18,16 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::SerieDto;
 use manax_library::dto::setting::{ImageFormat, SettingsDataDto};
 use manax_library::dto::user::{UserLoginResultDto, UserRole};
+use manax_library::notification::{self, Notification, NotificationType};
 use manax_server::address::Network;
 use manax_server::auth::password;
 use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
+use manax_server::hub::{Audience, Hub, Rated};
 use manax_server::rate_limit::RateLimiter;
-use manax_server::schema::{age_ratings, chapters, login_attempts, save_points, series, user_permissions, users};
+use manax_server::schema::{
+    age_ratings, chapters, libraries, login_attempts, save_points, series, user_permissions, users,
+};
 use manax_server::settings::Settings;
 use manax_server::{AppState, import, pipeline, router};
 use serde_json::{Value, json};
@@ -34,6 +39,7 @@ const PASSWORD: &str = "Correct-horse-1";
 
 struct Server {
     app: Router,
+    hub: Hub,
     db: Database,
     save_point: PathBuf,
     save_point_id: i64,
@@ -114,9 +120,11 @@ impl Server {
         if let Some(pages) = setup.pages {
             state.pages = Arc::new(pages);
         }
+        let hub = state.hub.clone();
         let app = router(state).layer(MockConnectInfo(setup.peer));
         Self {
             app,
+            hub,
             db,
             save_point,
             save_point_id,
@@ -961,10 +969,12 @@ async fn import_takes_over_the_csharp_database_and_its_files() {
         "imports only into an empty database"
     );
 
-    let app = router(AppState::new(db.clone(), config.clone(), settings_of(&config)))
-        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
+    let state = AppState::new(db.clone(), config.clone(), settings_of(&config));
+    let hub = state.hub.clone();
+    let app = router(state).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
     let server = Server {
         app,
+        hub,
         db,
         save_point,
         save_point_id: 5,
@@ -1212,4 +1222,210 @@ async fn pages_are_rate_limited_per_address() {
         .call(Method::GET, &format!("/api/chapters/{chapter}"), token, None)
         .await;
     assert_eq!(chapter.status, StatusCode::OK);
+}
+
+/// A client of the push channel.
+type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+impl Server {
+    /// Serves the router on a loopback port, for the clients that need a real connection.
+    async fn listen(&self) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, self.app.clone()).into_future());
+        address
+    }
+
+    async fn add_library(&self, rating: &str) -> i64 {
+        let rating = self.rating(rating).await;
+        self.db
+            .run(move |c| {
+                diesel::insert_into(libraries::table)
+                    .values((
+                        libraries::name.eq("Library"),
+                        libraries::creation.eq(chrono::Utc::now()),
+                        libraries::age_rating_id.eq(rating),
+                    ))
+                    .returning(libraries::id)
+                    .get_result(c)
+                    .map_err(DbError::from)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+async fn connect(address: SocketAddr, token: &str) -> Socket {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = format!("ws://{address}{}", notification::PATH)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(
+        next(&mut socket).await.map(|n| n.kind()),
+        Some(NotificationType::Connected)
+    );
+    socket
+}
+
+/// The next event, `None` once the server closed the connection.
+async fn next(socket: &mut Socket) -> Option<Notification> {
+    use tokio_tungstenite::tungstenite::Message;
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("no message within 5 s");
+        match message {
+            Some(Ok(Message::Text(text))) => return Some(serde_json::from_str(&text).unwrap()),
+            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
+            Some(Ok(_)) => {}
+        }
+    }
+}
+
+/// The events up to `PersonDeleted(0)`, the marker each test ends with, as JSON for comparing.
+async fn events(socket: &mut Socket) -> Vec<Value> {
+    let mut events = Vec::new();
+    loop {
+        let event = next(socket).await.expect("closed before the marker");
+        if matches!(event, Notification::PersonDeleted(0)) {
+            return events;
+        }
+        events.push(serde_json::to_value(event).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn events_reach_exactly_the_readers_allowed_to_see_them() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let adult_library = server.add_library("Adult").await;
+    let unrated = server.add_serie("Unrated", None).await;
+    let teen = server.add_serie("Teen", Some("Teen")).await;
+    let teen_chapter = server.add_chapter(teen, 1, &[("0.png", png(1, 1))]).await;
+    server
+        .db
+        .run(move |c| {
+            diesel::update(series::table.find(unrated))
+                .set(series::library_id.eq(adult_library))
+                .execute(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+    let everyone = [
+        Permission::ReadSeries,
+        Permission::ReadChapters,
+        Permission::ReadPersons,
+    ];
+    let kid_id = server.add_user("kid", PASSWORD, "Everyone", &everyone).await;
+    let adult_id = server
+        .add_user(
+            "adult",
+            PASSWORD,
+            "Adult",
+            &[everyone.as_slice(), &[Permission::ReadUsers]].concat(),
+        )
+        .await;
+    let other_id = server.add_user("other", PASSWORD, "Adult", &[]).await;
+    let address = server.listen().await;
+    let mut kid = connect(address, &server.sign_in("kid", PASSWORD).await.access_token).await;
+    let mut adult = connect(address, &server.sign_in("adult", PASSWORD).await.access_token).await;
+    let mut other = connect(address, &server.sign_in("other", PASSWORD).await.access_token).await;
+
+    server.hub.notify(
+        Audience::Permission(Permission::ReadUsers),
+        Notification::UserDeleted(99),
+    );
+    server.hub.notify(
+        Audience::Rated {
+            permission: Permission::ReadSeries,
+            content: Rated::Serie(teen),
+            hidden: None,
+        },
+        Notification::PosterUpdated(teen),
+    );
+    server.hub.notify(
+        Audience::Rated {
+            permission: Permission::ReadChapters,
+            content: Rated::Chapter(teen_chapter),
+            hidden: None,
+        },
+        Notification::ChapterRemoved(teen_chapter),
+    );
+    // Gone: nothing goes out.
+    server.hub.notify(
+        Audience::Rated {
+            permission: Permission::ReadSeries,
+            content: Rated::Serie(9999),
+            hidden: None,
+        },
+        Notification::BannerUpdated(9999),
+    );
+    server.hub.series_updated(vec![teen, unrated]);
+    server.hub.notify(Audience::User(kid_id), Notification::ReadDeleted(1));
+    for user in [kid_id, adult_id, other_id] {
+        server.hub.notify(Audience::User(user), Notification::PersonDeleted(0));
+    }
+
+    // The series of one update go out in id order.
+    let kid_events = events(&mut kid).await;
+    let adult_events = events(&mut adult).await;
+    let types = |events: &[Value]| events.iter().map(|e| e["type"].clone()).collect::<Vec<_>>();
+    assert_eq!(types(&kid_events), ["SerieUpdated", "SerieDeleted", "ReadDeleted"]);
+    assert_eq!(kid_events[0]["payload"]["id"], json!(unrated));
+    assert_eq!(kid_events[0]["payload"]["libraryId"], json!(null));
+    assert_eq!(kid_events[1]["payload"], json!(teen));
+    assert_eq!(
+        types(&adult_events),
+        [
+            "UserDeleted",
+            "PosterUpdated",
+            "ChapterRemoved",
+            "SerieUpdated",
+            "SerieUpdated"
+        ]
+    );
+    assert_eq!(adult_events[3]["payload"]["id"], json!(unrated));
+    assert_eq!(adult_events[3]["payload"]["libraryId"], json!(adult_library));
+    assert_eq!(adult_events[4]["payload"]["id"], json!(teen));
+    assert!(events(&mut other).await.is_empty());
+}
+
+#[tokio::test]
+async fn signing_out_closes_the_push_connections_of_the_session() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    server.add_user("reader", PASSWORD, "Adult", &[]).await;
+    let address = server.listen().await;
+    let first = server.sign_in("reader", PASSWORD).await;
+    let second = server.sign_in("reader", PASSWORD).await;
+    let mut first_socket = connect(address, &first.access_token).await;
+    let mut second_socket = connect(address, &second.access_token).await;
+
+    let answer = server
+        .call(Method::POST, "/api/auth/logout", Some(&first.access_token), None)
+        .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert!(next(&mut first_socket).await.is_none());
+
+    server
+        .hub
+        .notify(Audience::User(first.user.id), Notification::PersonDeleted(0));
+    assert!(events(&mut second_socket).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_push_channel_needs_a_valid_token() {
+    let server = Server::start().await;
+    let address = server.listen().await;
+    let request = format!("ws://{address}{}", notification::PATH);
+    let error = tokio_tungstenite::connect_async(request).await.unwrap_err();
+    let tokio_tungstenite::tungstenite::Error::Http(response) = error else {
+        panic!("{error}")
+    };
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

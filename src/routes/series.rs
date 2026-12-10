@@ -72,7 +72,11 @@ impl Serie {
 }
 
 /// The visible series of these ids, with their chapter counts. Unknown and hidden ids are left out.
-fn load_series(connection: &mut Connection, visibility: Visibility, ids: &[i64]) -> QueryResult<Vec<SerieDto>> {
+pub(crate) fn load_series(
+    connection: &mut Connection,
+    visibility: Visibility,
+    ids: &[i64],
+) -> QueryResult<Vec<SerieDto>> {
     let found: Vec<Serie> = visible_series(visibility)
         .filter(series::id.eq_any(ids))
         .select(Serie::as_select())

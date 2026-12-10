@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 argon2 = "0.6.0"
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
 chrono = "0.4.45"
 diesel = { version = "2.4.1", features = ["sqlite", "chrono", "r2d2", "returning_clauses_for_sqlite_3_35"] }
@@ -25,9 +25,11 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+futures-util = "0.3"
 http-body-util = "0.1.5"
 serde = "1.0.230"
 tempfile = "3.27.0"
+tokio-tungstenite = "0.29.0"
 tower = { version = "0.5.3", features = ["util"] }
 
 # Argon2 and image header reads are slow unoptimized: dependencies are built optimized even in debug.

@@ -7,6 +7,7 @@ use manax_library::dto::setting::SettingsDataDto;
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
+use crate::fix;
 use crate::settings::SettingsError;
 use crate::state::AppState;
 
@@ -22,15 +23,16 @@ async fn read(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<S
 async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json<SettingsDataDto>) -> ApiResult<()> {
     caller.require(Permission::WriteServerSettings)?;
     let settings = state.settings.clone();
-    match tokio::task::spawn_blocking(move || settings.overwrite(wanted)).await? {
-        Ok(()) => {}
+    let previous = match tokio::task::spawn_blocking(move || settings.overwrite(wanted)).await? {
+        Ok(previous) => previous,
         Err(SettingsError::Invalid(_)) => return Err(ApiError::bad_request(ErrorCode::InvalidSettings)),
         Err(SettingsError::Io(error)) => {
             tracing::error!(%error, "cannot write the settings");
             return Err(ApiError::internal());
         }
-    }
+    };
     let json = serde_json::to_string(&wanted).unwrap_or_default();
     tracing::info!("{} changed the server settings to {json}", caller.log_name());
+    fix::settings_changed(&state, previous, wanted).await;
     Ok(())
 }

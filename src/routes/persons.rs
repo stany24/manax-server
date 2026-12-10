@@ -278,6 +278,8 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
         })
         .await?;
     let poster = poster_path(&state.config.data_dir, id);
+    // So that a conversion under way does not put it back.
+    let _held = state.person_posters.acquire(id).await;
     match tokio::fs::remove_file(&poster).await {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

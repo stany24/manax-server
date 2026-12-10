@@ -26,6 +26,8 @@ pub struct AppState {
     pub tasks: Tasks,
     /// Held by anything writing in the folder of a serie.
     pub serie_folders: SerieFolders,
+    /// Held while the poster of a person is written or deleted, by person: they have no serie folder.
+    pub person_posters: SerieFolders,
 }
 
 impl AppState {
@@ -43,6 +45,7 @@ impl AppState {
             settings: Arc::new(settings),
             pages: Arc::new(RateLimiter::pages()),
             serie_folders: SerieFolders::default(),
+            person_posters: SerieFolders::default(),
         }
     }
 }

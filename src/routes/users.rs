@@ -1,0 +1,392 @@
+//! The users and their permissions. A caller manages only the users of a role below theirs, never themselves.
+
+use axum::extract::{Path, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use diesel::prelude::*;
+use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
+use manax_library::dto::permission::Permission;
+use manax_library::dto::user::{UserCreateDto, UserDto, UserRole, UserUpdateDto};
+use manax_library::logging::LogName;
+use manax_library::notification::Notification;
+
+use super::auth::{User, role_of};
+use crate::auth::{Caller, password, permissions};
+use crate::error::{ApiError, ApiResult};
+use crate::hub::Audience;
+use crate::logging::sanitize;
+use crate::schema::{age_ratings, users};
+use crate::state::AppState;
+
+const MAX_USERNAME_LENGTH: usize = 50;
+const MAX_PASSWORD_LENGTH: usize = 128;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/users", get(user_ids).post(create))
+        .route("/api/users/{id}", get(user).put(update).delete(delete))
+        .route("/api/users/{id}/password-reset", post(reset_password))
+        .route(
+            "/api/users/{id}/permissions",
+            get(user_permissions).put(set_permissions),
+        )
+        .route("/api/me/permissions", get(my_permissions))
+}
+
+/// Whether the caller may manage a user of the role `current`, giving them the role `future`: only one below theirs,
+/// and never themselves. `target` is None for a user being created.
+fn can_manage(
+    connection: &mut SqliteConnection,
+    caller: i64,
+    target: Option<i64>,
+    current: UserRole,
+    future: UserRole,
+) -> QueryResult<bool> {
+    if target == Some(caller) {
+        return Ok(false);
+    }
+    let role: Option<i32> = users::table
+        .find(caller)
+        .select(users::role)
+        .first(connection)
+        .optional()?;
+    Ok(role.map(role_of).is_some_and(|role| role > current && role > future))
+}
+
+fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<User> {
+    users::table
+        .find(id)
+        .select(User::as_select())
+        .first(connection)
+        .optional()?
+        .ok_or_else(|| ApiError::not_found(ErrorCode::UserDoesNotExist))
+}
+
+fn valid_username(username: &str) -> ApiResult<()> {
+    if username.trim().is_empty() || username.chars().count() > MAX_USERNAME_LENGTH {
+        return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
+    }
+    Ok(())
+}
+
+fn username_taken(connection: &mut SqliteConnection, username: &str, other_than: Option<i64>) -> ApiResult<()> {
+    let taken: i64 = users::table
+        .filter(users::username.eq(username))
+        .filter(users::id.ne(other_than.unwrap_or(0)))
+        .count()
+        .get_result(connection)?;
+    if taken > 0 {
+        return Err(ApiError::new(StatusCode::CONFLICT, ErrorCode::UserAlreadyExists));
+    }
+    Ok(())
+}
+
+fn rating_exists(connection: &mut SqliteConnection, id: i64) -> ApiResult<()> {
+    let found: i64 = age_ratings::table.find(id).count().get_result(connection)?;
+    if found == 0 {
+        return Err(ApiError::not_found(ErrorCode::AgeRatingDoesNotExist));
+    }
+    Ok(())
+}
+
+fn refused_role() -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, ErrorCode::CannotSetRoleHigherThanSelf)
+}
+
+async fn user_ids(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
+    caller.require(Permission::ReadUsers)?;
+    let ids = state
+        .db
+        .run(|connection| {
+            users::table
+                .order(users::id)
+                .select(users::id)
+                .load(connection)
+                .map_err(ApiError::from)
+        })
+        .await?;
+    Ok(Json(ids))
+}
+
+async fn user(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<UserDto>> {
+    caller.require(Permission::ReadUsers)?;
+    let user = state.db.run(move |connection| find(connection, id)).await?;
+    Ok(Json(user.into_dto()))
+}
+
+/// Answers the id of the new user, who gets the default permissions of their role.
+async fn create(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(request): Json<UserCreateDto>,
+) -> ApiResult<impl IntoResponse> {
+    caller.require(Permission::WriteUsers)?;
+    valid_username(&request.username)?;
+    if request.password.chars().count() > MAX_PASSWORD_LENGTH {
+        return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
+    }
+    if !password::is_valid(&request.password) {
+        return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
+    }
+    let password = request.password;
+    let hash = tokio::task::spawn_blocking(move || password::hash(&password)).await?;
+
+    let ratings_on = state.features.is_enabled(FeatureType::AgeRating);
+    let caller_id = caller.user_id();
+    let (role, username, rating) = (request.role, request.username, request.age_rating_id);
+    let user = state
+        .db
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<User> {
+                if !can_manage(connection, caller_id, None, role, role)? {
+                    return Err(refused_role());
+                }
+                username_taken(connection, &username, None)?;
+                let rating = if ratings_on {
+                    rating_exists(connection, rating)?;
+                    rating
+                } else {
+                    age_ratings::table
+                        .order(age_ratings::value.desc())
+                        .select(age_ratings::id)
+                        .first(connection)
+                        .optional()?
+                        .ok_or_else(|| ApiError::not_found(ErrorCode::AgeRatingDoesNotExist))?
+                };
+                let user = diesel::insert_into(users::table)
+                    .values((
+                        users::username.eq(&username),
+                        users::password_hash.eq(&hash),
+                        users::role.eq(role as i32),
+                        users::creation.eq(Utc::now()),
+                        users::age_rating_id.eq(rating),
+                    ))
+                    .returning(User::as_returning())
+                    .get_result(connection)?;
+                permissions::set(connection, user.id, &permissions::defaults(role))?;
+                Ok(user)
+            })
+        })
+        .await?;
+    let id = user.id;
+    tracing::info!(
+        "{} created user {id} ({}) as {:?}",
+        caller.log_name(),
+        LogName::user(id, sanitize(&user.username)),
+        user.role()
+    );
+    state.hub.notify(
+        Audience::Permission(Permission::ReadUsers),
+        Notification::UserCreated(user.into_dto()),
+    );
+    Ok((
+        StatusCode::CREATED,
+        [(header::LOCATION, format!("/api/users/{id}"))],
+        Json(id),
+    ))
+}
+
+/// The username, role and, while the age rating feature is on, age rating. A new age rating drops the user's access
+/// tokens.
+async fn update(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    Json(request): Json<UserUpdateDto>,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::WriteUsers)?;
+    valid_username(&request.username)?;
+    let ratings_on = state.features.is_enabled(FeatureType::AgeRating);
+    let caller_id = caller.user_id();
+    let (user, rating_changed) = state
+        .db
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<(User, bool)> {
+                let mut user = find(connection, id)?;
+                if !can_manage(connection, caller_id, Some(id), user.role(), request.role)? {
+                    return Err(refused_role());
+                }
+                username_taken(connection, &request.username, Some(id))?;
+                let mut rating_changed = false;
+                if let Some(rating) = request.age_rating_id.filter(|_| ratings_on) {
+                    rating_exists(connection, rating)?;
+                    rating_changed = rating != user.age_rating_id;
+                    user.age_rating_id = rating;
+                }
+                user.username = request.username;
+                user.role = request.role as i32;
+                diesel::update(users::table.find(id))
+                    .set((
+                        users::username.eq(&user.username),
+                        users::role.eq(user.role),
+                        users::age_rating_id.eq(user.age_rating_id),
+                    ))
+                    .execute(connection)?;
+                Ok((user, rating_changed))
+            })
+        })
+        .await?;
+    if rating_changed {
+        state.tokens.revoke_access(id);
+    }
+    tracing::info!(
+        "{} updated user {id} ({}): role {:?}, age rating {}",
+        caller.log_name(),
+        LogName::user(id, sanitize(&user.username)),
+        user.role(),
+        user.age_rating_id
+    );
+    state.hub.notify(
+        Audience::Permission(Permission::ReadUsers),
+        Notification::UserUpdated(user.into_dto()),
+    );
+    Ok(StatusCode::OK)
+}
+
+/// Answers the new password, generated, as plain text. Every session of the user ends.
+async fn reset_password(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<impl IntoResponse> {
+    caller.require(Permission::ResetPasswords)?;
+    let caller_id = caller.user_id();
+    let user = state
+        .db
+        .run(move |connection| -> ApiResult<User> {
+            let user = find(connection, id)?;
+            if !can_manage(connection, caller_id, Some(id), user.role(), user.role())? {
+                return Err(refused_role());
+            }
+            Ok(user)
+        })
+        .await?;
+
+    let generated = password::generate();
+    let new_password = generated.clone();
+    let hash = tokio::task::spawn_blocking(move || password::hash(&new_password)).await?;
+    let tokens = state.tokens.clone();
+    state
+        .db
+        .run(move |connection| -> ApiResult<()> {
+            diesel::update(users::table.find(id))
+                .set(users::password_hash.eq(&hash))
+                .execute(connection)?;
+            tokens.sign_out_user(connection, id)?;
+            Ok(())
+        })
+        .await?;
+    state.hub.disconnect_user(id);
+    tracing::info!(
+        "{} reset the password of user {id} ({})",
+        caller.log_name(),
+        LogName::user(id, sanitize(&user.username))
+    );
+    Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], generated))
+}
+
+async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    caller.require(Permission::DeleteUsers)?;
+    let caller_id = caller.user_id();
+    let tokens = state.tokens.clone();
+    let user = state
+        .db
+        .run(move |connection| -> ApiResult<User> {
+            let user = find(connection, id)?;
+            if id == caller_id {
+                return Err(ApiError::new(StatusCode::FORBIDDEN, ErrorCode::CannotDeleteSelf));
+            }
+            if !can_manage(connection, caller_id, Some(id), user.role(), user.role())? {
+                return Err(refused_role());
+            }
+            tokens.sign_out_user(connection, id)?;
+            diesel::delete(users::table.find(id)).execute(connection)?;
+            Ok(user)
+        })
+        .await?;
+    state.hub.disconnect_user(id);
+    tracing::info!(
+        "{} deleted user {id} ({})",
+        caller.log_name(),
+        LogName::user(id, sanitize(&user.username))
+    );
+    state.hub.notify(
+        Audience::Permission(Permission::ReadUsers),
+        Notification::UserDeleted(id),
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn user_permissions(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Vec<Permission>>> {
+    caller.require(Permission::ReadPermissions)?;
+    let permissions = state
+        .db
+        .run(move |connection| -> ApiResult<_> {
+            find(connection, id)?;
+            Ok(permissions::of(connection, id)?)
+        })
+        .await?;
+    Ok(Json(permissions))
+}
+
+async fn my_permissions(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<Permission>>> {
+    let id = caller.user_id();
+    let permissions = state
+        .db
+        .run(move |connection| permissions::of(connection, id).map_err(ApiError::from))
+        .await?;
+    Ok(Json(permissions))
+}
+
+/// Replaces the permissions of a user. `WritePermissions` is never given this way. The user's access tokens are
+/// dropped, so their next request refreshes them with the new permissions.
+async fn set_permissions(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    Json(codes): Json<Vec<i32>>,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::WritePermissions)?;
+    let mut permissions = state
+        .db
+        .run(move |connection| -> ApiResult<Vec<Permission>> {
+            find(connection, id)?;
+            // Checked after the user, as the C# server: a number that is no permission would never match.
+            let permissions = codes
+                .into_iter()
+                .map(Permission::from_code)
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| ApiError::bad_request(ErrorCode::InvalidPermissionData))?;
+            let permissions: Vec<_> = permissions
+                .into_iter()
+                .filter(|permission| *permission != Permission::WritePermissions)
+                .collect();
+            permissions::set(connection, id, &permissions)?;
+            Ok(permissions)
+        })
+        .await?;
+    state.tokens.revoke_access(id);
+    permissions.sort();
+    permissions.dedup();
+    tracing::info!(
+        "{} set the permissions of user {id}: {}",
+        caller.log_name(),
+        permissions
+            .iter()
+            .map(|permission| format!("{permission:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    state
+        .hub
+        .notify(Audience::User(id), Notification::PermissionModified(permissions));
+    Ok(StatusCode::OK)
+}

@@ -4,6 +4,7 @@ mod features;
 mod notifications;
 pub(crate) mod series;
 mod settings;
+mod users;
 
 use axum::Router;
 use manax_library::ErrorCode;
@@ -23,6 +24,7 @@ pub fn router(state: AppState) -> Router {
             .merge(chapters::routes())
             .merge(settings::routes())
             .merge(features::routes())
+            .merge(users::routes())
             .merge(notifications::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),

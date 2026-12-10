@@ -146,6 +146,12 @@ impl TokenStore {
         Ok(())
     }
 
+    /// Drops the access tokens of the user but keeps their sessions: their next refresh snapshots their permissions
+    /// anew.
+    pub fn revoke_access(&self, user_id: i64) {
+        self.access.write().unwrap().retain(|_, token| token.user_id != user_id);
+    }
+
     /// Drops the expired access tokens and sessions.
     pub fn sweep(&self, connection: &mut SqliteConnection) -> QueryResult<()> {
         let now = Utc::now();

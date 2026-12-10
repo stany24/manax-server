@@ -56,6 +56,45 @@ pub fn is_valid(password: &str) -> bool {
             .any(|c| c.is_ascii_digit() || SPECIAL_CHARACTERS.contains(c))
 }
 
+const GENERATED_LENGTH: usize = 14;
+
+/// A random password that passes `is_valid`, as the C# `PasswordGenerator` makes them: 14 characters, at least one
+/// lowercase and one uppercase letter, a digit and a special character.
+pub fn generate() -> String {
+    const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
+    const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const DIGITS: &str = "0123456789";
+    let all: Vec<char> = [LOWER, UPPER, DIGITS, SPECIAL_CHARACTERS].concat().chars().collect();
+    let pick = |set: &[char]| set[random_below(set.len())];
+
+    let mut password: Vec<char> = [LOWER, UPPER, DIGITS, SPECIAL_CHARACTERS]
+        .iter()
+        .map(|set| pick(&set.chars().collect::<Vec<_>>()))
+        .collect();
+    while password.len() < GENERATED_LENGTH {
+        password.push(pick(&all));
+    }
+    // Fisher-Yates, so the required characters are not always first.
+    for i in (1..password.len()).rev() {
+        password.swap(i, random_below(i + 1));
+    }
+    password.into_iter().collect()
+}
+
+/// Uniform in `0..bound`, by rejection.
+fn random_below(bound: usize) -> usize {
+    let bound = bound as u32;
+    let zone = u32::MAX - u32::MAX % bound;
+    loop {
+        let mut bytes = [0u8; 4];
+        getrandom::fill(&mut bytes).expect("no random source");
+        let value = u32::from_le_bytes(bytes);
+        if value < zone {
+            return (value % bound) as usize;
+        }
+    }
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |difference, (x, y)| difference | (x ^ y)) == 0
 }
@@ -81,5 +120,18 @@ mod tests {
         assert!(!is_valid("no-uppercase-here-1"));
         assert!(!is_valid("NO-LOWERCASE-HERE-1"));
         assert!(!is_valid("NoDigitNorSpecialHere"));
+    }
+
+    #[test]
+    fn generated_passwords_are_valid_and_differ() {
+        let first = generate();
+        for _ in 0..100 {
+            let password = generate();
+            assert_eq!(password.chars().count(), GENERATED_LENGTH);
+            assert!(is_valid(&password), "{password}");
+            assert!(password.chars().any(|c| c.is_ascii_digit()), "{password}");
+            assert!(password.chars().any(|c| SPECIAL_CHARACTERS.contains(c)), "{password}");
+        }
+        assert_ne!(first, generate());
     }
 }

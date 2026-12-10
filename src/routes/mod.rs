@@ -13,6 +13,7 @@ pub(crate) mod series;
 mod settings;
 pub(crate) mod tags;
 mod users;
+mod volumes;
 
 use axum::Router;
 use manax_library::ErrorCode;
@@ -40,6 +41,7 @@ pub fn router(state: AppState) -> Router {
             .merge(tags::routes())
             .merge(persons::routes())
             .merge(reads::routes())
+            .merge(volumes::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),
     )

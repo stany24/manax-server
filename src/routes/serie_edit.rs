@@ -18,6 +18,7 @@ use manax_library::notification::Notification;
 
 use super::age_ratings::{SeriesToRate, refresh_series};
 use super::series::{is_visible, similar_pairs};
+use super::tags::store_serie_tags;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
@@ -134,9 +135,9 @@ pub async fn create(
         .into_response())
 }
 
-/// Metadata, alternative titles, a manual age rating, and while the `RelatedSeries` feature is on its relations and
-/// similar series. Tags and persons are not stored yet (manax-server#13, #14). Unless rated by hand, it is rerated
-/// from its library, hidden from the editor or not.
+/// Metadata, tags, alternative titles, a manual age rating, and while the `RelatedSeries` feature is on its relations
+/// and similar series. Tags hidden from the editor stay. Persons are not stored yet (manax-server#14). Unless rated by
+/// hand, it is rerated from its tags and library, hidden from the editor or not.
 pub async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -220,6 +221,8 @@ fn store_update(
             .set(series::age_rating_id.eq(rating))
             .execute(connection)?;
     }
+
+    store_serie_tags(connection, visibility, id, &update.tag_ids)?;
 
     diesel::delete(alternative_titles::table.filter(alternative_titles::serie_id.eq(id))).execute(connection)?;
     let titles: Vec<_> = update

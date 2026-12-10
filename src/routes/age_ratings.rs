@@ -22,9 +22,9 @@ use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
 use crate::logging::sanitize;
-use crate::schema::{age_ratings, libraries, series, users};
+use crate::schema::{age_ratings, libraries, serie_tags, series, tags, users};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_libraries, visible_series};
+use crate::visibility::{Visibility, visible_libraries, visible_series, visible_tags};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -55,13 +55,15 @@ impl AgeRating {
 pub enum SeriesToRate<'a> {
     Ids(&'a [i64]),
     InLibrary(i64),
-    /// Those with a library rated with it.
+    /// Those with the tag.
+    Tagged(i64),
+    /// Those with a library or a tag rated with it.
     RatedThrough(i64),
 }
 
-/// Brings the automatic age rating of the series up to date: the highest rating of their library (and tags, with
-/// manax-server#13). Covers the series and libraries hidden from the caller, leaves those rated by hand alone, and
-/// returns those whose rating changed.
+/// Brings the automatic age rating of the series up to date: the highest rating of their tags and library (the
+/// library's on a tie). Covers the series, tags and libraries hidden from the caller, leaves those rated by hand alone,
+/// and returns those whose rating changed.
 pub fn refresh_series(connection: &mut SqliteConnection, which: SeriesToRate) -> QueryResult<Vec<i64>> {
     let query = visible_series(Visibility::Everything)
         .filter(series::is_age_rating_manual.eq(false))
@@ -69,6 +71,13 @@ pub fn refresh_series(connection: &mut SqliteConnection, which: SeriesToRate) ->
     let query = match which {
         SeriesToRate::Ids(ids) => query.filter(series::id.eq_any(ids.to_vec())),
         SeriesToRate::InLibrary(library) => query.filter(series::library_id.eq(library)),
+        SeriesToRate::Tagged(tag) => query.filter(
+            series::id.eq_any(
+                serie_tags::table
+                    .filter(serie_tags::tag_id.eq(tag))
+                    .select(serie_tags::serie_id),
+            ),
+        ),
         SeriesToRate::RatedThrough(rating) => query.filter(
             series::library_id
                 .eq_any(
@@ -76,10 +85,21 @@ pub fn refresh_series(connection: &mut SqliteConnection, which: SeriesToRate) ->
                         .filter(libraries::age_rating_id.eq(rating))
                         .select(libraries::id.nullable()),
                 )
-                .assume_not_null(),
+                .assume_not_null()
+                .or(series::id.eq_any(
+                    serie_tags::table
+                        .inner_join(tags::table)
+                        .filter(tags::age_rating_id.eq(rating))
+                        .select(serie_tags::serie_id),
+                )),
         ),
     };
     let rated: Vec<(i64, Option<i64>, Option<i64>)> = query.load(connection)?;
+    let values: HashMap<i64, i64> = age_ratings::table
+        .select((age_ratings::id, age_ratings::value))
+        .load::<(i64, i64)>(connection)?
+        .into_iter()
+        .collect();
     let mut library_ids: Vec<i64> = rated.iter().filter_map(|(_, _, library)| *library).collect();
     library_ids.sort_unstable();
     library_ids.dedup();
@@ -91,11 +111,32 @@ pub fn refresh_series(connection: &mut SqliteConnection, which: SeriesToRate) ->
             .load(connection)?;
         library_ratings.extend(loaded);
     }
+    // The highest rating of the tags of each serie.
+    let serie_ids: Vec<i64> = rated.iter().map(|(id, _, _)| *id).collect();
+    let mut tag_ratings: HashMap<i64, i64> = HashMap::new();
+    for chunk in serie_ids.chunks(MAX_LOOKUP) {
+        let loaded: Vec<(i64, Option<i64>)> = serie_tags::table
+            .inner_join(tags::table)
+            .filter(serie_tags::serie_id.eq_any(chunk.to_vec()))
+            .filter(tags::age_rating_id.is_not_null())
+            .select((serie_tags::serie_id, tags::age_rating_id))
+            .load(connection)?;
+        for (serie, rating) in loaded {
+            let Some(rating) = rating.filter(|rating| values.contains_key(rating)) else {
+                continue;
+            };
+            let best = tag_ratings.entry(serie).or_insert(rating);
+            if values[&rating] > values[best] {
+                *best = rating;
+            }
+        }
+    }
 
     // The series to change, by their new rating.
     let mut changes: BTreeMap<Option<i64>, Vec<i64>> = BTreeMap::new();
     for (id, current, library) in rated {
-        let computed = library.and_then(|library| library_ratings.get(&library).copied().flatten());
+        let library = library.and_then(|library| library_ratings.get(&library).copied().flatten());
+        let computed = highest(&values, tag_ratings.get(&id).copied(), library);
         if computed != current {
             changes.entry(computed).or_default().push(id);
         }
@@ -111,6 +152,17 @@ pub fn refresh_series(connection: &mut SqliteConnection, which: SeriesToRate) ->
     }
     changed.sort_unstable();
     Ok(changed)
+}
+
+/// The higher of the two ratings by value, the library's on a tie (C#'s `Serie.ComputeAgeRating`).
+fn highest(values: &HashMap<i64, i64>, tag: Option<i64>, library: Option<i64>) -> Option<i64> {
+    match (tag, library) {
+        (Some(tag), Some(library)) => {
+            let value = |rating| values.get(&rating).copied().unwrap_or(i64::MIN);
+            Some(if value(tag) > value(library) { tag } else { library })
+        }
+        (tag, library) => tag.or(library),
+    }
 }
 
 fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<AgeRating> {
@@ -174,7 +226,7 @@ async fn create(
     Ok((StatusCode::CREATED, Json(id)))
 }
 
-/// A new value rerates every serie rated through its library, hidden ones included. 404 for an unknown rating, 400
+/// A new value rerates every serie rated through its tags or library, hidden ones included. 404 for an unknown rating, 400
 /// for a blank name or a value below 0.
 async fn update(
     State(state): State<AppState>,
@@ -218,7 +270,11 @@ async fn update(
                         .filter(libraries::age_rating_id.eq(id))
                         .select((libraries::id, libraries::name, libraries::creation))
                         .load(connection)?;
-                Ok((previous, rating, Some((series_ids, libraries))))
+                let tag_ids: Vec<i64> = visible_tags(Visibility::Everything)
+                    .filter(tags::age_rating_id.eq(id))
+                    .select(tags::id)
+                    .load(connection)?;
+                Ok((previous, rating, Some((series_ids, tag_ids, libraries))))
             })
         })
         .await?;
@@ -232,8 +288,11 @@ async fn update(
         Audience::Permission(Permission::ReadAgeRatings),
         Notification::AgeRatingUpdated(rating.into_dto()),
     );
-    if let Some((series_ids, libraries)) = changes {
+    if let Some((series_ids, tag_ids, libraries)) = changes {
         state.hub.series_updated(series_ids);
+        for tag in tag_ids {
+            state.hub.tag_updated(tag);
+        }
         for (library, name, creation) in libraries {
             state.hub.notify(
                 Audience::Rated {
@@ -253,7 +312,7 @@ async fn update(
     Ok(StatusCode::OK)
 }
 
-/// 404 for an unknown rating, 409 `AgeRatingInUse` while a user, serie or library has it.
+/// 404 for an unknown rating, 409 `AgeRatingInUse` while a user, serie, tag or library has it.
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteAgeRatings)?;
     state.features.require(FeatureType::AgeRating)?;
@@ -267,6 +326,10 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
                     .get_result::<bool>(connection)?
                     || diesel::select(diesel::dsl::exists(
                         visible_series(Visibility::Everything).filter(series::age_rating_id.eq(id)),
+                    ))
+                    .get_result::<bool>(connection)?
+                    || diesel::select(diesel::dsl::exists(
+                        visible_tags(Visibility::Everything).filter(tags::age_rating_id.eq(id)),
                     ))
                     .get_result::<bool>(connection)?
                     || diesel::select(diesel::dsl::exists(

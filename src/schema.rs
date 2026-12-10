@@ -128,6 +128,22 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    tags (id) {
+        id -> BigInt,
+        name -> Text,
+        color_argb -> Integer,
+        age_rating_id -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    serie_tags (serie_id, tag_id) {
+        serie_id -> BigInt,
+        tag_id -> BigInt,
+    }
+}
+
 diesel::joinable!(alternative_titles -> series (serie_id));
 diesel::joinable!(reads -> chapters (chapter_id));
 diesel::joinable!(reads -> users (user_id));
@@ -137,7 +153,10 @@ diesel::joinable!(libraries -> age_ratings (age_rating_id));
 diesel::joinable!(series -> age_ratings (age_rating_id));
 diesel::joinable!(series -> libraries (library_id));
 diesel::joinable!(series -> save_points (save_point_id));
+diesel::joinable!(serie_tags -> series (serie_id));
+diesel::joinable!(serie_tags -> tags (tag_id));
 diesel::joinable!(sessions -> users (user_id));
+diesel::joinable!(tags -> age_ratings (age_rating_id));
 diesel::joinable!(user_permissions -> users (user_id));
 diesel::joinable!(users -> age_ratings (age_rating_id));
 
@@ -150,9 +169,11 @@ diesel::allow_tables_to_appear_in_same_query!(
     reads,
     save_points,
     serie_relations,
+    serie_tags,
     series,
     sessions,
     similar_series,
+    tags,
     user_permissions,
     users,
 );

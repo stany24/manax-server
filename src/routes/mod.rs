@@ -9,6 +9,7 @@ mod serie_edit;
 mod serie_search;
 pub(crate) mod series;
 mod settings;
+pub(crate) mod tags;
 mod users;
 
 use axum::Router;
@@ -34,6 +35,7 @@ pub fn router(state: AppState) -> Router {
             .merge(save_points::routes())
             .merge(libraries::routes())
             .merge(age_ratings::routes())
+            .merge(tags::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),
     )

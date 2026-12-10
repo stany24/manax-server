@@ -15,6 +15,7 @@ use diesel::prelude::*;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::SerieDto;
+use manax_library::dto::tag::TagDto;
 use manax_library::notification::{Notification, NotificationType};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
@@ -22,7 +23,8 @@ use tokio::sync::mpsc::error::TrySendError;
 use crate::db::{Connection, Database, DbError};
 use crate::features::Features;
 use crate::routes::series::load_series;
-use crate::schema::{age_ratings, chapters, libraries, series, user_permissions, users};
+use crate::routes::tags::load_tag;
+use crate::schema::{age_ratings, chapters, libraries, series, tags, user_permissions, users};
 use crate::visibility::Visibility;
 
 /// Frames a connection may have waiting before it is closed.
@@ -51,6 +53,7 @@ pub enum Rated {
     Library(i64),
     /// Rated as its serie.
     Chapter(i64),
+    Tag(i64),
 }
 
 #[derive(Debug)]
@@ -62,6 +65,8 @@ enum Job {
         ids: Vec<i64>,
         updated: bool,
     },
+    /// Loaded as the event goes out, its series cut per reader. Readers it is now hidden from are told it is gone.
+    TagUpdated(i64),
 }
 
 struct Registered {
@@ -107,6 +112,10 @@ impl Hub {
         if !ids.is_empty() {
             self.enqueue(Job::Series { ids, updated: true });
         }
+    }
+
+    pub fn tag_updated(&self, id: i64) {
+        self.enqueue(Job::TagUpdated(id));
     }
 
     fn enqueue(&self, job: Job) {
@@ -194,6 +203,7 @@ fn job_kind(job: &Job) -> NotificationType {
         Job::Send(send) => send.1.kind(),
         Job::Series { updated: true, .. } => NotificationType::SerieUpdated,
         Job::Series { updated: false, .. } => NotificationType::SerieCreated,
+        Job::TagUpdated(_) => NotificationType::TagUpdated,
     }
 }
 
@@ -248,7 +258,72 @@ fn resolve(connection: &mut Connection, job: Job, users: &[i64], age_rating: boo
             let loaded = load_series(connection, Visibility::Everything, &ids)?;
             series_outgoing(connection, &audience, users, loaded, updated)
         }
+        Job::TagUpdated(id) => {
+            let users = holding(connection, Permission::ReadTags, users)?;
+            if users.is_empty() {
+                return Ok(Vec::new());
+            }
+            let Some(tag) = load_tag(connection, Visibility::Everything, id)? else {
+                // Deleted since: its deletion went out already.
+                return Ok(Vec::new());
+            };
+            let audience = AgeRatingAudience::load(connection, age_rating, &users)?;
+            tag_outgoing(connection, &audience, users, tag)
+        }
     }
+}
+
+/// The tag to the readers who may see it, its series cut per reader; the others are told it is gone.
+fn tag_outgoing(
+    connection: &mut Connection,
+    audience: &AgeRatingAudience,
+    users: HashSet<i64>,
+    tag: TagDto,
+) -> Result<Vec<Outgoing>, DbError> {
+    let series = RatedIds {
+        ratings: rated_series(connection, audience, &tag.serie_ids)?,
+        audience,
+    };
+    let (allowed, refused): (HashSet<i64>, HashSet<i64>) = users
+        .into_iter()
+        .partition(|user| audience.can_see(*user, tag.age_rating_id));
+    let mut outgoing = vec![Outgoing {
+        users: refused,
+        notification: Notification::TagDeleted(tag.id),
+    }];
+    let mut cuts: HashMap<Vec<i64>, (TagDto, HashSet<i64>)> = HashMap::new();
+    for user in allowed {
+        let mut cut = tag.clone();
+        cut.serie_ids.retain(|id| series.can_see(user, *id));
+        cuts.entry(cut.serie_ids.clone())
+            .or_insert_with(|| (cut, HashSet::new()))
+            .1
+            .insert(user);
+    }
+    outgoing.extend(cuts.into_values().map(|(cut, readers)| Outgoing {
+        users: readers,
+        notification: Notification::TagUpdated(cut),
+    }));
+    Ok(outgoing)
+}
+
+/// The stored ratings of these series, `None` while everyone sees everything.
+fn rated_series(
+    connection: &mut Connection,
+    audience: &AgeRatingAudience,
+    ids: &[i64],
+) -> QueryResult<Option<HashMap<i64, Option<i64>>>> {
+    if audience.sees_everything() {
+        return Ok(None);
+    }
+    Ok(Some(
+        series::table
+            .filter(series::id.eq_any(ids))
+            .select((series::id, series::age_rating_id))
+            .load(connection)?
+            .into_iter()
+            .collect(),
+    ))
 }
 
 fn resolve_send(
@@ -325,6 +400,11 @@ fn stored_rating(connection: &mut Connection, content: Rated) -> QueryResult<Opt
         Rated::Library(id) => libraries::table
             .find(id)
             .select(libraries::age_rating_id)
+            .first(connection)
+            .optional(),
+        Rated::Tag(id) => tags::table
+            .find(id)
+            .select(tags::age_rating_id)
             .first(connection)
             .optional(),
         Rated::Chapter(id) => chapters::table
@@ -407,11 +487,11 @@ impl RatedIds<'_> {
     }
 }
 
-/// What a serie keeps for a reader: its related and similar serie ids and its library.
-type CutKey = (Vec<i64>, Vec<i64>, Option<i64>);
+/// What a serie keeps for a reader: its related and similar serie ids, its tags and its library.
+type CutKey = (Vec<i64>, Vec<i64>, Vec<i64>, Option<i64>);
 
-/// Each serie to the readers who may see it, its links to other series and its library cut per reader. Readers who
-/// get the same serie share one message. Tags are cut once they exist (manax-server#13).
+/// Each serie to the readers who may see it, its links to other series, its tags and its library cut per reader.
+/// Readers who get the same serie share one message.
 fn series_outgoing(
     connection: &mut Connection,
     audience: &AgeRatingAudience,
@@ -419,8 +499,8 @@ fn series_outgoing(
     loaded: Vec<SerieDto>,
     updated: bool,
 ) -> Result<Vec<Outgoing>, DbError> {
-    let (links, libraries) = if audience.sees_everything() {
-        (None, None)
+    let (links, libraries, tag_ratings) = if audience.sees_everything() {
+        (None, None, None)
     } else {
         let mut linked: Vec<i64> = loaded
             .iter()
@@ -447,7 +527,14 @@ fn series_outgoing(
             .load(connection)?
             .into_iter()
             .collect();
-        (Some(links), Some(found))
+        let tag_ids: Vec<i64> = loaded.iter().flat_map(|serie| serie.tag_ids.iter().copied()).collect();
+        let tag_ratings: HashMap<i64, Option<i64>> = tags::table
+            .filter(tags::id.eq_any(&tag_ids))
+            .select((tags::id, tags::age_rating_id))
+            .load(connection)?
+            .into_iter()
+            .collect();
+        (Some(links), Some(found), Some(tag_ratings))
     };
     let links = RatedIds {
         ratings: links,
@@ -455,6 +542,10 @@ fn series_outgoing(
     };
     let libraries = RatedIds {
         ratings: libraries,
+        audience,
+    };
+    let tags = RatedIds {
+        ratings: tag_ratings,
         audience,
     };
 
@@ -471,10 +562,12 @@ fn series_outgoing(
             cut.relations
                 .retain(|relation| links.can_see(user, relation.related_serie_id));
             cut.similar_serie_ids.retain(|id| links.can_see(user, *id));
+            cut.tag_ids.retain(|id| tags.can_see(user, *id));
             cut.library_id = cut.library_id.filter(|id| libraries.can_see(user, *id));
             let key = (
                 cut.relations.iter().map(|relation| relation.related_serie_id).collect(),
                 cut.similar_serie_ids.clone(),
+                cut.tag_ids.clone(),
                 cut.library_id,
             );
             cuts.entry(key).or_insert_with(|| (cut, HashSet::new())).1.insert(user);

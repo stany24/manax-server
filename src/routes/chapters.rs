@@ -30,18 +30,18 @@ pub fn routes() -> Router<AppState> {
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = chapters, check_for_backend(diesel::sqlite::Sqlite))]
-struct Chapter {
-    id: i64,
-    serie_id: i64,
-    number: i64,
+pub(crate) struct Chapter {
+    pub(crate) id: i64,
+    pub(crate) serie_id: i64,
+    pub(crate) number: i64,
     title: Option<String>,
-    number_of_pages: i64,
+    pub(crate) number_of_pages: i64,
     creation: DateTime<Utc>,
     last_modification: DateTime<Utc>,
 }
 
 impl Chapter {
-    fn into_dto(self) -> ChapterDto {
+    pub(crate) fn into_dto(self) -> ChapterDto {
         ChapterDto {
             id: self.id,
             serie_id: self.serie_id,

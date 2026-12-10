@@ -5,6 +5,7 @@ mod features;
 mod libraries;
 mod notifications;
 pub(crate) mod persons;
+mod reads;
 mod save_points;
 mod serie_edit;
 mod serie_search;
@@ -38,6 +39,7 @@ pub fn router(state: AppState) -> Router {
             .merge(age_ratings::routes())
             .merge(tags::routes())
             .merge(persons::routes())
+            .merge(reads::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),
     )

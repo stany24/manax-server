@@ -8,8 +8,6 @@ pub struct Config {
     /// Holds the database and the log files; series files live in the save points.
     pub data_dir: PathBuf,
     pub listen: SocketAddr,
-    /// Hides the series rated above a user's age rating.
-    pub age_rating: bool,
     /// The reverse proxies whose `X-Forwarded-For` is trusted, loopback aside: `MANAX_KNOWN_PROXIES` (addresses) and
     /// `MANAX_KNOWN_NETWORKS` (CIDR), comma-separated. Only list your own: a trusted address can claim to be any client.
     pub trusted_proxies: Vec<Network>,
@@ -22,11 +20,6 @@ impl Config {
             .unwrap_or_else(|_| "0.0.0.0:5246".into())
             .parse()
             .map_err(|e| format!("MANAX_LISTEN: {e}"))?;
-        let age_rating = match std::env::var("MANAX_AGE_RATING").as_deref() {
-            Err(_) | Ok("1" | "true") => true,
-            Ok("0" | "false") => false,
-            Ok(other) => return Err(format!("MANAX_AGE_RATING: expected true or false, got {other}")),
-        };
         let mut trusted_proxies = list("MANAX_KNOWN_PROXIES", |proxy| {
             proxy
                 .parse::<IpAddr>()
@@ -37,7 +30,6 @@ impl Config {
         Ok(Self {
             data_dir,
             listen,
-            age_rating,
             trusted_proxies,
         })
     }

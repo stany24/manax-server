@@ -1,5 +1,6 @@
 //! Where series are stored: the save points, the disks they are on, and the lock on each serie's folder.
 
+pub mod deletion;
 pub mod disk;
 pub mod serie_folders;
 

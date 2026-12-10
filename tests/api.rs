@@ -34,9 +34,10 @@ use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
 use manax_server::features::Features;
 use manax_server::hub::{Audience, Hub, Rated};
+use manax_server::images;
 use manax_server::rate_limit::RateLimiter;
 use manax_server::schema::{
-    age_ratings, alternative_titles, chapters, libraries, login_attempts, reads, save_points, serie_persons,
+    age_ratings, alternative_titles, chapters, libraries, login_attempts, persons, reads, save_points, serie_persons,
     serie_tags, series, user_permissions, users,
 };
 use manax_server::settings::Settings;
@@ -5338,4 +5339,90 @@ async fn volume_events_follow_the_age_rating_of_their_serie() {
             vec![]
         )
     );
+}
+
+/// A real image, red, in the given format.
+fn picture(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
+    let red = image::Rgb([200, 30, 30]);
+    let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(width, height, red));
+    images::encode(&image, format, 90).unwrap()
+}
+
+/// Waits for a background task to have rewritten the file in this format, then gives its width.
+async fn converted_width(path: &Path, format: ImageFormat) -> u32 {
+    for _ in 0..500 {
+        let bytes = std::fs::read(path).unwrap();
+        if images::format_of(&bytes) == Some(format) {
+            return images::decode(&bytes).unwrap().width();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{} was not converted to {format:?}", path.display());
+}
+
+#[tokio::test]
+async fn a_change_of_the_settings_converts_the_stored_images() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = Some(owner.access_token.as_str());
+    let serie = server.add_serie("With", Some("Adult")).await;
+    server.add_serie("Without", None).await;
+    let folder = server.save_point.join(serie.to_string());
+    std::fs::create_dir_all(&folder).unwrap();
+    let (poster, banner) = (folder.join("poster"), folder.join("banner"));
+    std::fs::write(&poster, picture(1000, 500, ImageFormat::Png)).unwrap();
+    std::fs::write(&banner, picture(1000, 200, ImageFormat::Png)).unwrap();
+    let person: i64 = server
+        .db
+        .run(|c| {
+            diesel::insert_into(persons::table)
+                .values((
+                    persons::first_name.eq("Ann"),
+                    persons::last_name.eq(""),
+                    persons::pseudonym.eq(""),
+                    persons::description.eq(""),
+                ))
+                .returning(persons::id)
+                .get_result(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+    let person_poster = server.dir.path().join("persons").join(person.to_string());
+    std::fs::create_dir_all(person_poster.parent().unwrap()).unwrap();
+    std::fs::write(&person_poster, picture(900, 900, ImageFormat::Png)).unwrap();
+
+    let put = async |settings: SettingsDataDto| {
+        let body = Some(serde_json::to_value(settings).unwrap());
+        let answer = server.call(Method::PUT, "/api/settings", token, body).await;
+        assert_eq!(answer.status, StatusCode::OK);
+    };
+
+    // Another format converts them all; only the poster of a serie is shrunk.
+    let jpeg = SettingsDataDto {
+        poster_format: ImageFormat::Jpeg,
+        banner_format: ImageFormat::Jpeg,
+        ..SettingsDataDto::default()
+    };
+    put(jpeg).await;
+    assert_eq!(converted_width(&poster, ImageFormat::Jpeg).await, 800);
+    assert_eq!(converted_width(&banner, ImageFormat::Jpeg).await, 1000);
+    assert_eq!(converted_width(&person_poster, ImageFormat::Jpeg).await, 900);
+
+    // A smaller maximum width shrinks the posters of series, and leaves the rest as it is.
+    let kept = std::fs::read(&banner).unwrap();
+    put(SettingsDataDto {
+        max_poster_width: 400,
+        min_poster_width: 300,
+        ..jpeg
+    })
+    .await;
+    for _ in 0..500 {
+        if images::decode(&std::fs::read(&poster).unwrap()).unwrap().width() == 400 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(images::decode(&std::fs::read(&poster).unwrap()).unwrap().width(), 400);
+    assert_eq!(std::fs::read(&banner).unwrap(), kept);
 }

@@ -59,13 +59,13 @@ impl Settings {
         *self.current.read().unwrap()
     }
 
-    /// Blocking: validates, writes and applies the settings. Rejected or unwritten settings change nothing.
-    pub fn overwrite(&self, settings: SettingsDataDto) -> Result<(), SettingsError> {
+    /// Blocking: validates, writes and applies the settings, giving back those they replace. Rejected or unwritten
+    /// settings change nothing.
+    pub fn overwrite(&self, settings: SettingsDataDto) -> Result<SettingsDataDto, SettingsError> {
         settings.validate().map_err(SettingsError::Invalid)?;
         let mut current = self.current.write().unwrap();
         save(&self.path, &settings)?;
-        *current = settings;
-        Ok(())
+        Ok(std::mem::replace(&mut *current, settings))
     }
 }
 

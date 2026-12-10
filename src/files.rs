@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 use std::fs::{File, Metadata};
-use std::io::{BufReader, Read, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -68,7 +68,7 @@ fn open(path: &Path) -> Result<Archive, PageError> {
 }
 
 /// The archive indexes of the pages, in the natural order of their names.
-fn sorted_pages(archive: &mut Archive) -> Result<Vec<(usize, String)>, PageError> {
+pub(crate) fn sorted_pages<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Vec<(usize, String)>, PageError> {
     let mut pages = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
         let entry = archive.by_index_raw(index)?;

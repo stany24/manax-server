@@ -40,6 +40,16 @@ impl SerieFolders {
         }
     }
 
+    /// The folder for a background task: waits as long as it takes.
+    pub async fn acquire(&self, serie_id: i64) -> SerieFolder {
+        let guard = self.reference(serie_id).lock_owned().await;
+        SerieFolder {
+            folders: self.clone(),
+            serie_id,
+            guard: Some(guard),
+        }
+    }
+
     /// The folder for a request: waits [`SERIE_FOLDER_WAIT`], then answers 503 `ServerBusy`.
     pub async fn hold(&self, serie_id: i64) -> ApiResult<SerieFolder> {
         self.try_acquire(serie_id, SERIE_FOLDER_WAIT)

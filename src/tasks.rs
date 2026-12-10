@@ -36,9 +36,21 @@ pub enum TaskPriority {
 /// what makes two of them do the same work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskKey {
-    /// The queue's own tests. Also keeps the enum inhabited until the first task type lands.
+    /// The queue's own tests.
     #[doc(hidden)]
     Test(u32),
+    PosterFix {
+        serie_id: i64,
+        quality_lowered: bool,
+    },
+    BannerFix {
+        serie_id: i64,
+        quality_lowered: bool,
+    },
+    PersonPosterFix {
+        person_id: i64,
+        quality_lowered: bool,
+    },
 }
 
 pub trait BackgroundTask: Send + 'static {
@@ -101,8 +113,28 @@ impl Tasks {
 
     /// Queues the task unless an equal one is waiting or running, or the server is stopping; tells whether it was.
     pub fn add(&self, task: Box<dyn BackgroundTask>) -> bool {
-        let name = task.name();
         let mut queue = self.queue();
+        let added = Self::enqueue(&mut queue, task);
+        if added {
+            self.start(&mut queue);
+        }
+        added
+    }
+
+    /// As [`Tasks::add`] for each, publishing the counts once: one message per task would overflow the push channel.
+    pub fn add_all(&self, tasks: Vec<Box<dyn BackgroundTask>>) {
+        let mut queue = self.queue();
+        let mut added = false;
+        for task in tasks {
+            added |= Self::enqueue(&mut queue, task);
+        }
+        if added {
+            self.start(&mut queue);
+        }
+    }
+
+    fn enqueue(queue: &mut Queue, task: Box<dyn BackgroundTask>) -> bool {
+        let name = task.name();
         if queue.stopping {
             tracing::warn!(task = name, "task refused, the server is stopping");
             return false;
@@ -117,7 +149,6 @@ impl Tasks {
         queue.next_id += 1;
         queue.waiting.insert((task.priority(), id), task);
         tracing::debug!(task = name, "task queued");
-        self.start(&mut queue);
         true
     }
 

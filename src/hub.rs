@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use axum::extract::ws::Utf8Bytes;
 use diesel::prelude::*;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::SerieDto;
 use manax_library::notification::{Notification, NotificationType};
@@ -19,6 +20,7 @@ use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
 use crate::db::{Connection, Database, DbError};
+use crate::features::Features;
 use crate::routes::series::load_series;
 use crate::schema::{age_ratings, chapters, libraries, series, user_permissions, users};
 use crate::visibility::Visibility;
@@ -79,14 +81,14 @@ pub struct Hub(Arc<Inner>);
 
 impl Hub {
     /// Starts the background task, which ends with the last clone of the hub. Needs a Tokio runtime.
-    pub fn new(db: Database, age_rating: bool) -> Self {
+    pub fn new(db: Database, features: Arc<Features>) -> Self {
         let (jobs, receiver) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             connections: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             jobs,
         });
-        tokio::spawn(work(Arc::downgrade(&inner), receiver, db, age_rating));
+        tokio::spawn(work(Arc::downgrade(&inner), receiver, db, features));
         Self(inner)
     }
 
@@ -153,7 +155,7 @@ struct Outgoing {
     notification: Notification,
 }
 
-async fn work(inner: Weak<Inner>, mut jobs: mpsc::UnboundedReceiver<Job>, db: Database, age_rating: bool) {
+async fn work(inner: Weak<Inner>, mut jobs: mpsc::UnboundedReceiver<Job>, db: Database, features: Arc<Features>) {
     while let Some(job) = jobs.recv().await {
         let Some(inner) = inner.upgrade() else { return };
         let kind = job_kind(&job);
@@ -165,6 +167,7 @@ async fn work(inner: Weak<Inner>, mut jobs: mpsc::UnboundedReceiver<Job>, db: Da
         if users.is_empty() {
             continue;
         }
+        let age_rating = features.is_enabled(FeatureType::AgeRating);
         // Run apart so that a panic is logged and later events still go out.
         let loaded = tokio::spawn({
             let db = db.clone();

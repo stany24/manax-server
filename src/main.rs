@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
+use manax_server::features::Features;
 use manax_server::settings::Settings;
 use manax_server::{AppState, import, logging, router};
 
@@ -65,7 +66,14 @@ async fn serve(database: Database, config: Config) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let state = AppState::new(database, config, settings);
+    let features = match Features::load(&config.data_dir) {
+        Ok(features) => features,
+        Err(error) => {
+            tracing::error!(%error, "cannot read the features");
+            return ExitCode::FAILURE;
+        }
+    };
+    let state = AppState::new(database, config, settings, features);
 
     let sweeper = state.clone();
     tokio::spawn(async move {

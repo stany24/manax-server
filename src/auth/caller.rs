@@ -3,6 +3,7 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::logging::LogName;
 
@@ -55,7 +56,7 @@ impl FromRequestParts<AppState> for Caller {
             .validate(header.trim())
             .ok_or_else(|| ApiError::unauthorized(ErrorCode::InvalidToken))?;
 
-        let visibility = if state.config.age_rating {
+        let visibility = if state.features.is_enabled(FeatureType::AgeRating) {
             let user_id = token.user_id;
             let limit: Option<i64> = state
                 .db

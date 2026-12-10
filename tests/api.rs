@@ -14,6 +14,7 @@ use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use manax_library::ErrorCode;
 use manax_library::dto::chapter::{ChapterDto, PageSizeDto};
+use manax_library::dto::feature::{Feature, FeatureType};
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::SerieDto;
 use manax_library::dto::setting::{ImageFormat, SettingsDataDto};
@@ -23,6 +24,7 @@ use manax_server::address::Network;
 use manax_server::auth::password;
 use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
+use manax_server::features::Features;
 use manax_server::hub::{Audience, Hub, Rated};
 use manax_server::rate_limit::RateLimiter;
 use manax_server::schema::{
@@ -99,7 +101,6 @@ impl Server {
         let config = Config {
             data_dir: dir.path().to_owned(),
             listen: "127.0.0.1:0".parse().unwrap(),
-            age_rating: true,
             trusted_proxies: setup.trusted_proxies,
         };
         let db = Database::open(&config.database_path()).unwrap();
@@ -116,7 +117,7 @@ impl Server {
             })
             .await
             .unwrap();
-        let mut state = AppState::new(db.clone(), config.clone(), settings_of(&config));
+        let mut state = AppState::new(db.clone(), config.clone(), settings_of(&config), features_of(&config));
         if let Some(pages) = setup.pages {
             state.pages = Arc::new(pages);
         }
@@ -292,6 +293,18 @@ impl Server {
 
 fn settings_of(config: &Config) -> Settings {
     Settings::load(&config.data_dir).unwrap()
+}
+
+/// Age rating on, the rest off.
+fn features_of(config: &Config) -> Features {
+    let features = Features::load(&config.data_dir).unwrap();
+    features
+        .set(&[Feature {
+            key: FeatureType::AgeRating,
+            value: true,
+        }])
+        .unwrap();
+    features
 }
 
 /// The start of a PNG: enough for its size to be read.
@@ -958,7 +971,6 @@ async fn import_takes_over_the_csharp_database_and_its_files() {
     let config = Config {
         data_dir: dir.path().join("data"),
         listen: "127.0.0.1:0".parse().unwrap(),
-        age_rating: true,
         trusted_proxies: Vec::new(),
     };
     let db = Database::open(&config.database_path()).unwrap();
@@ -969,7 +981,7 @@ async fn import_takes_over_the_csharp_database_and_its_files() {
         "imports only into an empty database"
     );
 
-    let state = AppState::new(db.clone(), config.clone(), settings_of(&config));
+    let state = AppState::new(db.clone(), config.clone(), settings_of(&config), features_of(&config));
     let hub = state.hub.clone();
     let app = router(state).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
     let server = Server {
@@ -1428,4 +1440,146 @@ async fn the_push_channel_needs_a_valid_token() {
         panic!("{error}")
     };
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn features_are_listed_and_set() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    server
+        .add_user("reader", PASSWORD, "Adult", &[Permission::ReadFeatures])
+        .await;
+    let reader = server.sign_in("reader", PASSWORD).await;
+    let address = server.listen().await;
+    let mut socket = connect(address, &reader.access_token).await;
+
+    let features: Vec<Feature> = server
+        .call(Method::GET, "/api/features", Some(&reader.access_token), None)
+        .await
+        .json();
+    assert_eq!(
+        features.iter().map(|f| (f.key as i32, f.value)).collect::<Vec<_>>(),
+        [(0, false), (1, false), (2, false), (3, true), (4, false)]
+    );
+    server
+        .call(
+            Method::PUT,
+            "/api/features/0",
+            Some(&reader.access_token),
+            Some(json!(true)),
+        )
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+
+    let answer = server
+        .call(
+            Method::PUT,
+            "/api/features/0",
+            Some(&owner.access_token),
+            Some(json!(true)),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let answer = server
+        .call(
+            Method::PUT,
+            "/api/features/RelatedSeries",
+            Some(&owner.access_token),
+            Some(json!(true)),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let answer = server
+        .call(
+            Method::PUT,
+            "/api/features",
+            Some(&owner.access_token),
+            Some(json!([{"key": 0, "value": true}, {"key": 2, "value": true}])),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    server
+        .call(
+            Method::PUT,
+            "/api/features/9",
+            Some(&owner.access_token),
+            Some(json!(true)),
+        )
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidFeatureData);
+    server
+        .call(
+            Method::PUT,
+            "/api/features",
+            Some(&owner.access_token),
+            Some(json!([{"key": 1, "value": true}, {"key": 9, "value": true}])),
+        )
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidFeatureData);
+
+    let features: Vec<Feature> = server
+        .call(Method::GET, "/api/features", Some(&owner.access_token), None)
+        .await
+        .json();
+    assert_eq!(
+        features.iter().map(|f| (f.key as i32, f.value)).collect::<Vec<_>>(),
+        [(0, true), (1, false), (2, true), (3, true), (4, true)]
+    );
+    let stored = Features::load(server.dir.path()).unwrap();
+    assert!(stored.is_enabled(FeatureType::Ranks) && !stored.is_enabled(FeatureType::AutomaticIssues));
+
+    // Only the changes go out: Ranks was on already in the list.
+    server
+        .hub
+        .notify(Audience::User(reader.user.id), Notification::PersonDeleted(0));
+    assert_eq!(
+        events(&mut socket).await,
+        [
+            json!({"type": "FeatureModified", "payload": {"key": 0, "value": true}}),
+            json!({"type": "FeatureModified", "payload": {"key": 4, "value": true}}),
+            json!({"type": "FeatureModified", "payload": {"key": 2, "value": true}}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn turning_off_age_rating_shows_every_serie() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let unrated = server.add_serie("Unrated", None).await;
+    let adult = server.add_serie("Adult", Some("Adult")).await;
+    server
+        .add_user("kid", PASSWORD, "Everyone", &[Permission::ReadSeries])
+        .await;
+    let kid = server.sign_in("kid", PASSWORD).await;
+    let seen: Vec<i64> = server
+        .call(Method::GET, "/api/series", Some(&kid.access_token), None)
+        .await
+        .json();
+    assert_eq!(seen, [unrated]);
+
+    let answer = server
+        .call(
+            Method::PUT,
+            "/api/features/3",
+            Some(&owner.access_token),
+            Some(json!(false)),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let seen: Vec<i64> = server
+        .call(Method::GET, "/api/series", Some(&kid.access_token), None)
+        .await
+        .json();
+    assert_eq!(seen, [unrated, adult]);
+    let serie: SerieDto = server
+        .call(
+            Method::GET,
+            &format!("/api/series/{adult}"),
+            Some(&kid.access_token),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(serie.id, adult);
 }

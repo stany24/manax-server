@@ -9,6 +9,7 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use manax_server::config::Config;
 use manax_server::db::Database;
+use manax_server::features::Features;
 use manax_server::settings::Settings;
 use manax_server::{AppState, logging, router};
 use serde_json::json;
@@ -46,15 +47,14 @@ async fn sign_ins_and_panics_are_in_both_files_anonymized_in_the_second() {
     let config = Config {
         data_dir: dir.path().to_owned(),
         listen: "127.0.0.1:0".parse().unwrap(),
-        age_rating: true,
         trusted_proxies: Vec::new(),
     };
     logging::init(&config).unwrap();
     let db = Database::open(&config.database_path()).unwrap();
     let logs = config.logs_dir();
     let settings = Settings::load(&config.data_dir).unwrap();
-    let app =
-        router(AppState::new(db, config, settings)).layer(MockConnectInfo(SocketAddr::from(([10, 1, 2, 3], 40000))));
+    let app = router(AppState::new(db, config, settings, Features::load(dir.path()).unwrap()))
+        .layer(MockConnectInfo(SocketAddr::from(([10, 1, 2, 3], 40000))));
 
     assert_eq!(login(&app, "Rosalind", PASSWORD).await, StatusCode::OK);
     assert_eq!(login(&app, "Rosalind", PASSWORD).await, StatusCode::OK);

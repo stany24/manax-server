@@ -1,0 +1,91 @@
+use axum::extract::{Path, State};
+use axum::routing::{get, put};
+use axum::{Json, Router};
+use manax_library::ErrorCode;
+use manax_library::dto::feature::{Feature, FeatureType};
+use manax_library::dto::permission::Permission;
+use manax_library::notification::Notification;
+use serde_json::Value;
+
+use crate::auth::Caller;
+use crate::error::{ApiError, ApiResult};
+use crate::hub::Audience;
+use crate::state::AppState;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/features", get(list).put(set_many))
+        .route("/api/features/{key}", put(set_one))
+}
+
+async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<Feature>>> {
+    caller.require(Permission::ReadFeatures)?;
+    Ok(Json(state.features.all()))
+}
+
+/// The key is the feature's number or, like the C# route, its name.
+async fn set_one(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(key): Path<String>,
+    Json(value): Json<bool>,
+) -> ApiResult<()> {
+    caller.require(Permission::WriteFeatures)?;
+    let key = match key.parse::<i32>() {
+        Ok(code) => FeatureType::from_code(code),
+        Err(_) => FeatureType::ALL
+            .iter()
+            .copied()
+            .find(|feature| format!("{feature:?}").eq_ignore_ascii_case(&key)),
+    }
+    .ok_or_else(|| ApiError::bad_request(ErrorCode::InvalidFeatureData))?;
+    set(&state, &caller, vec![Feature { key, value }]).await
+}
+
+/// None is changed when a key is no feature. Read by hand: a number that is no feature is `InvalidFeatureData`, not
+/// the framework's unreadable body.
+async fn set_many(State(state): State<AppState>, caller: Caller, Json(wanted): Json<Vec<Value>>) -> ApiResult<()> {
+    caller.require(Permission::WriteFeatures)?;
+    let mut features = Vec::with_capacity(wanted.len());
+    for entry in &wanted {
+        let (Some(key), Some(value)) = (
+            entry.get("key").and_then(Value::as_i64),
+            entry.get("value").and_then(Value::as_bool),
+        ) else {
+            return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
+        };
+        let key = i32::try_from(key)
+            .ok()
+            .and_then(FeatureType::from_code)
+            .ok_or_else(|| ApiError::bad_request(ErrorCode::InvalidFeatureData))?;
+        features.push(Feature { key, value });
+    }
+    set(&state, &caller, features).await
+}
+
+async fn set(state: &AppState, caller: &Caller, wanted: Vec<Feature>) -> ApiResult<()> {
+    let features = state.features.clone();
+    let requested = wanted.clone();
+    let changed = match tokio::task::spawn_blocking(move || features.set(&wanted)).await? {
+        Ok(changed) => changed,
+        Err(error) => {
+            tracing::error!(%error, "cannot write the features");
+            return Err(ApiError::internal());
+        }
+    };
+    for feature in requested {
+        tracing::info!(
+            "{} set feature {:?} enabled: {}",
+            caller.log_name(),
+            feature.key,
+            feature.value
+        );
+    }
+    for feature in changed {
+        state.hub.notify(
+            Audience::Permission(Permission::ReadFeatures),
+            Notification::FeatureModified(feature),
+        );
+    }
+    Ok(())
+}

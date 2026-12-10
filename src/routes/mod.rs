@@ -3,6 +3,8 @@ mod chapters;
 mod features;
 mod notifications;
 mod save_points;
+mod serie_edit;
+mod serie_search;
 pub(crate) mod series;
 mod settings;
 mod users;

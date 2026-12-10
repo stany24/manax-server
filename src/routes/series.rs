@@ -3,31 +3,39 @@ use std::collections::HashMap;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::dsl::count_star;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::serie::{SerieDto, Status};
+use manax_library::dto::read::ReadDto;
+use manax_library::dto::serie::{AlternativeTitleDto, SerieDto, SerieRelationDto, SerieRelationType, Status};
 
-use super::MAX_LOOKUP;
+use super::{MAX_LOOKUP, serie_edit, serie_search};
 use crate::auth::Caller;
-use crate::db::Connection;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
-use crate::schema::{chapters, save_points, series};
+use crate::schema::{alternative_titles, chapters, reads, save_points, serie_relations, series, similar_series};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_series};
+use crate::visibility::{Visibility, visible_serie_ids, visible_series};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/series", get(list))
+        .route("/api/series", get(list).post(serie_edit::create))
         .route("/api/series/lookup", post(lookup))
-        .route("/api/series/{id}", get(one))
+        .route("/api/series/search", post(serie_search::search))
+        .route(
+            "/api/series/{id}",
+            get(one).put(serie_edit::update).delete(serie_edit::delete),
+        )
+        .route("/api/series/{id}/relations", put(serie_edit::set_relations))
         .route("/api/series/{id}/chapters", get(chapter_ids))
+        .route("/api/series/{id}/chapter-numbers", get(chapter_numbers))
+        .route("/api/series/{id}/reads", get(reads))
         .route("/api/series/{id}/poster", get(poster))
+        .route("/api/series/{id}/banner", get(banner))
 }
 
 #[derive(Queryable, Selectable)]
@@ -44,8 +52,16 @@ struct Serie {
     last_modification: DateTime<Utc>,
 }
 
+/// What hangs off a serie in its DTO.
+#[derive(Default)]
+struct Links {
+    alternative_titles: Vec<AlternativeTitleDto>,
+    relations: Vec<SerieRelationDto>,
+    similar_serie_ids: Vec<i64>,
+}
+
 impl Serie {
-    fn into_dto(self, chapter_count: i64) -> SerieDto {
+    fn into_dto(self, chapter_count: i64, links: Links) -> SerieDto {
         SerieDto {
             id: self.id,
             persons: Vec::new(),
@@ -53,27 +69,114 @@ impl Serie {
             library_id: self.library_id,
             title: self.title,
             description: self.description,
-            status: match self.status {
-                1 => Status::Completed,
-                2 => Status::Hiatus,
-                3 => Status::Cancelled,
-                _ => Status::Ongoing,
-            },
+            status: status_of(self.status),
             creation: self.creation,
             last_modification: self.last_modification,
             age_rating_id: self.age_rating_id,
             is_age_rating_manual: self.is_age_rating_manual,
-            alternative_titles: Vec::new(),
-            relations: Vec::new(),
-            similar_serie_ids: Vec::new(),
+            alternative_titles: links.alternative_titles,
+            relations: links.relations,
+            similar_serie_ids: links.similar_serie_ids,
             chapter_count: chapter_count as i32,
         }
     }
 }
 
-/// The visible series of these ids, with their chapter counts. Unknown and hidden ids are left out.
+pub(crate) fn status_of(stored: i32) -> Status {
+    match stored {
+        1 => Status::Completed,
+        2 => Status::Hiatus,
+        3 => Status::Cancelled,
+        _ => Status::Ongoing,
+    }
+}
+
+pub(crate) fn relation_type_of(stored: i32) -> SerieRelationType {
+    match stored {
+        0 => SerieRelationType::Prequel,
+        2 => SerieRelationType::SideStory,
+        3 => SerieRelationType::MainStory,
+        4 => SerieRelationType::SpinOff,
+        _ => SerieRelationType::Sequel,
+    }
+}
+
+/// The alternative titles, relations and similar series of these series, links to series hidden from the caller
+/// left out.
+fn load_links(
+    connection: &mut SqliteConnection,
+    visibility: Visibility,
+    ids: &[i64],
+) -> QueryResult<HashMap<i64, Links>> {
+    let mut links: HashMap<i64, Links> = HashMap::new();
+    let titles: Vec<(i64, i64, String, String)> = alternative_titles::table
+        .filter(alternative_titles::serie_id.eq_any(ids))
+        .order(alternative_titles::id)
+        .select((
+            alternative_titles::serie_id,
+            alternative_titles::id,
+            alternative_titles::name,
+            alternative_titles::language,
+        ))
+        .load(connection)?;
+    for (serie_id, id, name, language) in titles {
+        links
+            .entry(serie_id)
+            .or_default()
+            .alternative_titles
+            .push(AlternativeTitleDto { id, name, language });
+    }
+    let relations: Vec<(i64, i64, i32)> = serie_relations::table
+        .filter(serie_relations::serie_id.eq_any(ids))
+        .filter(serie_relations::related_serie_id.eq_any(visible_serie_ids(visibility)))
+        .order((serie_relations::serie_id, serie_relations::related_serie_id))
+        .select((
+            serie_relations::serie_id,
+            serie_relations::related_serie_id,
+            serie_relations::relation_type,
+        ))
+        .load(connection)?;
+    for (serie_id, related_serie_id, relation_type) in relations {
+        links.entry(serie_id).or_default().relations.push(SerieRelationDto {
+            related_serie_id,
+            relation_type: relation_type_of(relation_type),
+        });
+    }
+    for (serie_id, similar_id) in similar_pairs(connection, visibility, ids)? {
+        links.entry(serie_id).or_default().similar_serie_ids.push(similar_id);
+    }
+    for serie in links.values_mut() {
+        serie.similar_serie_ids.sort_unstable();
+        serie.similar_serie_ids.dedup();
+    }
+    Ok(links)
+}
+
+/// `(serie, similar serie)` for these series, whichever way each pair is stored, hidden similar series left out.
+pub(crate) fn similar_pairs(
+    connection: &mut SqliteConnection,
+    visibility: Visibility,
+    ids: &[i64],
+) -> QueryResult<Vec<(i64, i64)>> {
+    let mut pairs: Vec<(i64, i64)> = similar_series::table
+        .filter(similar_series::serie_id.eq_any(ids))
+        .filter(similar_series::similar_serie_id.eq_any(visible_serie_ids(visibility)))
+        .select((similar_series::serie_id, similar_series::similar_serie_id))
+        .load(connection)?;
+    pairs.extend(
+        similar_series::table
+            .filter(similar_series::similar_serie_id.eq_any(ids))
+            .filter(similar_series::serie_id.eq_any(visible_serie_ids(visibility)))
+            .select((similar_series::similar_serie_id, similar_series::serie_id))
+            .load::<(i64, i64)>(connection)?,
+    );
+    Ok(pairs)
+}
+
+/// The visible series of these ids, with their chapter counts. Unknown and hidden ids are left out, and so are the
+/// links to hidden series.
 pub(crate) fn load_series(
-    connection: &mut Connection,
+    connection: &mut SqliteConnection,
     visibility: Visibility,
     ids: &[i64],
 ) -> QueryResult<Vec<SerieDto>> {
@@ -88,16 +191,19 @@ pub(crate) fn load_series(
         .load::<(i64, i64)>(connection)?
         .into_iter()
         .collect();
+    let found_ids: Vec<i64> = found.iter().map(|serie| serie.id).collect();
+    let mut links = load_links(connection, visibility, &found_ids)?;
     Ok(found
         .into_iter()
         .map(|serie| {
             let count = counts.get(&serie.id).copied().unwrap_or(0);
-            serie.into_dto(count)
+            let links = links.remove(&serie.id).unwrap_or_default();
+            serie.into_dto(count, links)
         })
         .collect())
 }
 
-fn is_visible(connection: &mut Connection, visibility: Visibility, id: i64) -> QueryResult<bool> {
+pub(crate) fn is_visible(connection: &mut SqliteConnection, visibility: Visibility, id: i64) -> QueryResult<bool> {
     let found: Option<i64> = visible_series(visibility)
         .filter(series::id.eq(id))
         .select(series::id)
@@ -171,12 +277,88 @@ async fn chapter_ids(State(state): State<AppState>, caller: Caller, Path(id): Pa
     Ok(Json(ids))
 }
 
+/// By number.
+async fn chapter_numbers(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Vec<i64>>> {
+    caller.require(Permission::ReadChapters)?;
+    let visibility = caller.visibility;
+    let numbers = state
+        .db
+        .run(move |connection| -> ApiResult<Vec<i64>> {
+            if !is_visible(connection, visibility, id)? {
+                return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
+            }
+            Ok(chapters::table
+                .filter(chapters::serie_id.eq(id))
+                .order(chapters::number)
+                .select(chapters::number)
+                .load(connection)?)
+        })
+        .await?;
+    Ok(Json(numbers))
+}
+
+/// How far the caller read each chapter of the serie, one per chapter started.
+async fn reads(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<Vec<ReadDto>>> {
+    caller.require(Permission::ReadChapterRead)?;
+    let visibility = caller.visibility;
+    let user_id = caller.user_id();
+    let reads = state
+        .db
+        .run(move |connection| -> ApiResult<Vec<(i64, i64, DateTime<Utc>)>> {
+            if !is_visible(connection, visibility, id)? {
+                return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
+            }
+            Ok(reads::table
+                .inner_join(chapters::table)
+                .filter(chapters::serie_id.eq(id))
+                .filter(reads::user_id.eq(user_id))
+                .order(chapters::number)
+                .select((reads::chapter_id, reads::page, reads::date))
+                .load(connection)?)
+        })
+        .await?;
+    Ok(Json(
+        reads
+            .into_iter()
+            .map(|(chapter_id, page, date)| ReadDto {
+                chapter_id,
+                page: page as u32,
+                date,
+                user_id,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Clone, Copy)]
+enum Image {
+    Poster,
+    Banner,
+}
+
 async fn poster(
     State(state): State<AppState>,
     caller: Caller,
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    image(state, caller, id, headers, Image::Poster).await
+}
+
+async fn banner(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    image(state, caller, id, headers, Image::Banner).await
+}
+
+async fn image(state: AppState, caller: Caller, id: i64, headers: HeaderMap, image: Image) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
     let visibility = caller.visibility;
     let save_point: String = state
@@ -191,11 +373,18 @@ async fn poster(
                 .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))
         })
         .await?;
-    match files::serve_image(&files::poster(&save_point, id), &headers).await {
+    let (path, missing) = match image {
+        Image::Poster => (files::poster(&save_point, id), ErrorCode::SerieHasNoPoster),
+        Image::Banner => (files::banner(&save_point, id), ErrorCode::SerieHasNoBanner),
+    };
+    match files::serve_image(&path, &headers).await {
         Ok(Some(response)) => Ok(response),
-        Ok(None) => Err(ApiError::not_found(ErrorCode::SerieHasNoPoster)),
+        Ok(None) => Err(ApiError::not_found(missing)),
         Err(error) => {
-            tracing::error!(serie = id, %error, "unreadable poster");
+            tracing::error!(serie = id, %error, "unreadable {}", match image {
+                Image::Poster => "poster",
+                Image::Banner => "banner",
+            });
             Err(ApiError::internal())
         }
     }

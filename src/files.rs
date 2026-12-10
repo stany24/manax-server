@@ -145,6 +145,18 @@ pub fn media_type_of(name: &str) -> &'static str {
     }
 }
 
+/// Written beside the file then moved over it, so that whoever reads it meanwhile gets the old content or the new one.
+/// The caller holds the file, so that no other writes beside it. Blocking.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // Always the same name: one left by a crash is overwritten by the next write.
+    let temporary = path.with_added_extension("tmp");
+    std::fs::write(&temporary, bytes)
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })
+}
+
 /// Posters have no extension: their format is read from their first bytes.
 pub fn sniff_media_type(bytes: &[u8]) -> &'static str {
     match bytes {

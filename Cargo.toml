@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 argon2 = "0.6.0"
-axum = { version = "0.8.9", features = ["ws"] }
+axum = { version = "0.8.9", features = ["multipart", "ws"] }
 base64 = "0.23.1"
 chrono = "0.4.45"
 diesel = { version = "2.4.1", features = ["sqlite", "chrono", "r2d2", "returning_clauses_for_sqlite_3_35"] }

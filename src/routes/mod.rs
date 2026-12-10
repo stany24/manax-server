@@ -12,6 +12,7 @@ mod serie_search;
 pub(crate) mod series;
 mod settings;
 pub(crate) mod tags;
+mod uploads;
 mod users;
 mod volumes;
 
@@ -42,6 +43,7 @@ pub fn router(state: AppState) -> Router {
             .merge(persons::routes())
             .merge(reads::routes())
             .merge(volumes::routes())
+            .merge(uploads::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),
     )

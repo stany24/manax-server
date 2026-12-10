@@ -1,0 +1,265 @@
+//! Posters and banners sent as `multipart/form-data` with the image as `file` (the C# `UploadController` and
+//! `PersonController`), converted to the formats of the settings.
+
+use axum::extract::multipart::{Multipart, MultipartError};
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::put;
+use axum::{Router, body::Bytes};
+use diesel::prelude::*;
+use manax_library::ErrorCode;
+use manax_library::dto::permission::Permission;
+use manax_library::dto::setting::ImageFormat;
+use manax_library::logging::LogName;
+use manax_library::notification::Notification;
+
+use crate::auth::caller::Caller;
+use crate::error::{ApiError, ApiResult};
+use crate::hub::{Audience, Rated};
+use crate::logging::sanitize;
+use crate::routes::persons::poster_path;
+use crate::schema::{persons, save_points, series};
+use crate::state::AppState;
+use crate::visibility::{Visibility, visible_series};
+use crate::{files, fix, images};
+
+/// The largest image accepted.
+const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+/// The largest request, as large as the C# server's Kestrel lets one be.
+const MAX_BODY_BYTES: usize = 30_000_000;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/series/{id}/poster", put(set_poster))
+        .route("/api/series/{id}/banner", put(set_banner))
+        .route("/api/persons/{id}/poster", put(set_person_poster))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+}
+
+#[derive(Clone, Copy)]
+enum Image {
+    Poster,
+    Banner,
+}
+
+impl Image {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Poster => "poster",
+            Self::Banner => "banner",
+        }
+    }
+
+    fn invalid(self) -> ErrorCode {
+        match self {
+            Self::Poster => ErrorCode::InvalidPosterData,
+            Self::Banner => ErrorCode::InvalidBannerData,
+        }
+    }
+
+    fn already_exists(self) -> ErrorCode {
+        match self {
+            Self::Poster => ErrorCode::PosterAlreadyExists,
+            Self::Banner => ErrorCode::BannerAlreadyExists,
+        }
+    }
+}
+
+struct Upload {
+    file_name: String,
+    bytes: Bytes,
+}
+
+/// The `file` field of the form, refused with `invalid` when there is none or it is too large.
+async fn read_file(mut form: Multipart, invalid: ErrorCode) -> ApiResult<Upload> {
+    let unreadable = |error: MultipartError| {
+        tracing::warn!("Unreadable upload: {}", sanitize(&error.body_text()));
+        ApiError::for_status(error.status())
+    };
+    while let Some(field) = form.next_field().await.map_err(unreadable)? {
+        if !field.name().is_some_and(|name| name.eq_ignore_ascii_case("file")) {
+            continue;
+        }
+        let file_name = sanitize(field.file_name().unwrap_or_default());
+        let bytes = field.bytes().await.map_err(unreadable)?;
+        if bytes.len() > MAX_IMAGE_BYTES {
+            break;
+        }
+        return Ok(Upload { file_name, bytes });
+    }
+    Err(ApiError::bad_request(invalid))
+}
+
+/// Decoding and encoding are long: done on a blocking thread, before anything is held.
+async fn convert(upload: Upload, format: ImageFormat, quality: u32, invalid: ErrorCode) -> ApiResult<Vec<u8>> {
+    let Upload { file_name, bytes } = upload;
+    tokio::task::spawn_blocking(move || images::convert(&bytes, format, quality))
+        .await?
+        .map_err(|error| {
+            tracing::warn!(%error, "the image {} could not be converted", LogName::file(file_name));
+            ApiError::bad_request(invalid)
+        })
+}
+
+async fn write(path: std::path::PathBuf, bytes: Vec<u8>) -> ApiResult<()> {
+    let shown = LogName::path(path.to_string_lossy());
+    tokio::task::spawn_blocking(move || files::write_atomically(&path, &bytes))
+        .await?
+        .map_err(|error| {
+            tracing::error!(%error, "cannot write {shown}");
+            ApiError::internal()
+        })
+}
+
+/// The save point of a serie the caller may see.
+async fn save_point_of(state: &AppState, visibility: Visibility, id: i64) -> ApiResult<String> {
+    state
+        .db
+        .run(move |connection| -> ApiResult<String> {
+            visible_series(visibility)
+                .inner_join(save_points::table)
+                .filter(series::id.eq(id))
+                .select(save_points::path)
+                .first(connection)
+                .optional()?
+                .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))
+        })
+        .await
+}
+
+/// 412 when only a first image was wanted (`If-None-Match: *`) and there is one.
+fn check_absent(path: &std::path::Path, only_when_absent: bool, image: Image) -> ApiResult<()> {
+    if only_when_absent && path.exists() {
+        return Err(ApiError::new(StatusCode::PRECONDITION_FAILED, image.already_exists()));
+    }
+    Ok(())
+}
+
+async fn set_poster(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    form: Multipart,
+) -> ApiResult<Response> {
+    set_serie_image(state, caller, id, headers, form, Image::Poster).await
+}
+
+async fn set_banner(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    form: Multipart,
+) -> ApiResult<Response> {
+    set_serie_image(state, caller, id, headers, form, Image::Banner).await
+}
+
+/// 201 when the serie had none, 200 when replaced. 503 while its folder is in use.
+async fn set_serie_image(
+    state: AppState,
+    caller: Caller,
+    id: i64,
+    headers: HeaderMap,
+    form: Multipart,
+    image: Image,
+) -> ApiResult<Response> {
+    caller.require(Permission::UploadChapter)?;
+    let upload = read_file(form, image.invalid()).await?;
+    let only_when_absent = headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|value| value.as_bytes().trim_ascii() == b"*");
+    let file = match image {
+        Image::Poster => files::poster,
+        Image::Banner => files::banner,
+    };
+
+    // Checked before the image is converted, then again once the folder is held.
+    let save_point = save_point_of(&state, caller.visibility, id).await?;
+    check_absent(&file(&save_point, id), only_when_absent, image)?;
+    let settings = state.settings.current();
+    let (format, quality) = match image {
+        Image::Poster => (settings.poster_format, settings.poster_quality),
+        Image::Banner => (settings.banner_format, settings.banner_quality),
+    };
+    let converted = convert(upload, format, quality, image.invalid()).await?;
+
+    let held = state.serie_folders.hold(id).await?;
+    let path = file(&save_point_of(&state, caller.visibility, id).await?, id);
+    check_absent(&path, only_when_absent, image)?;
+    let created = !path.exists();
+    write(path, converted).await?;
+    drop(held);
+    tracing::info!("{} set the {} of serie {id}", caller.log_name(), image.name());
+
+    let notification = match image {
+        Image::Poster => {
+            fix::poster_uploaded(&state, id);
+            Notification::PosterUpdated(id)
+        }
+        Image::Banner => Notification::BannerUpdated(id),
+    };
+    state.hub.notify(
+        Audience::Rated {
+            permission: Permission::ReadSeries,
+            content: Rated::Serie(id),
+            hidden: None,
+        },
+        notification,
+    );
+    Ok(if created {
+        let location = format!("/api/series/{id}/{}", image.name());
+        (StatusCode::CREATED, [(header::LOCATION, location)]).into_response()
+    } else {
+        StatusCode::OK.into_response()
+    })
+}
+
+async fn find_person(state: &AppState, id: i64) -> ApiResult<()> {
+    state
+        .db
+        .run(move |connection| -> ApiResult<()> {
+            persons::table
+                .find(id)
+                .select(persons::id)
+                .first::<i64>(connection)
+                .optional()?
+                .map(drop)
+                .ok_or_else(|| ApiError::not_found(ErrorCode::PersonDoesNotExist))
+        })
+        .await
+}
+
+async fn set_person_poster(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    form: Multipart,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::WritePersons)?;
+    let upload = read_file(form, ErrorCode::InvalidPersonPosterData).await?;
+    find_person(&state, id).await?;
+    let settings = state.settings.current();
+    let (format, quality) = (settings.poster_format, settings.poster_quality);
+    let converted = convert(upload, format, quality, ErrorCode::InvalidPersonPosterData).await?;
+
+    let held = state.person_posters.acquire(id).await;
+    // Deleted while the image was converted: its poster would be left behind.
+    find_person(&state, id).await?;
+    let path = poster_path(&state.config.data_dir, id);
+    if let Some(folder) = path.parent() {
+        tokio::fs::create_dir_all(folder).await.map_err(|error| {
+            tracing::error!(%error, "cannot create the folder of the posters of persons");
+            ApiError::internal()
+        })?;
+    }
+    write(path, converted).await?;
+    drop(held);
+    tracing::info!("{} set the poster of person {id}", caller.log_name());
+    state.hub.notify(
+        Audience::Permission(Permission::ReadPersons),
+        Notification::PersonPosterUpdated(id),
+    );
+    Ok(StatusCode::OK)
+}

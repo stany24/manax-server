@@ -13,7 +13,6 @@ diesel_migrations = { version = "2.4.0", features = ["sqlite"] }
 getrandom = "0.4.4"
 httpdate = "1.0.3"
 imagesize = "0.15.0"
-libsqlite3-sys = { version = "0.40", features = ["bundled"] }
 manax-library = { version = "0.1.0", path = "../manax-library", default-features = false }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -33,7 +32,7 @@ futures-util = "0.3"
 http-body-util = "0.1.5"
 serde = "1.0.230"
 tempfile = "3.27.0"
-tokio-tungstenite = "0.29.0"
+tokio-tungstenite = "0.30.0"
 tower = { version = "0.5.3", features = ["util"] }
 
 # Argon2 and image header reads are slow unoptimized: dependencies are built optimized even in debug.

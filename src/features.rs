@@ -196,9 +196,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let features = Features::load(dir.path()).unwrap();
         features.set(&[feature(FeatureType::AgeRating, true)]).unwrap();
-        let stored: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.path().join("features.json")).unwrap()).unwrap();
-        assert_eq!(stored[3], serde_json::json!({"Key": 3, "Value": true}));
+        let stored: Value = serde_json::from_slice(&std::fs::read(dir.path().join("features.json")).unwrap()).unwrap();
+        assert_eq!(stored[3], json!({"Key": 3, "Value": true}));
     }
 
     #[test]

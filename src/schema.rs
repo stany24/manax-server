@@ -62,6 +62,7 @@ diesel::table! {
         origin -> Text,
         timestamp -> TimestamptzSqlite,
         success -> Bool,
+        kind -> Text,
     }
 }
 

@@ -11,6 +11,9 @@ const PARALLELISM: u32 = 2;
 const SALT_SIZE: usize = 16;
 const HASH_SIZE: usize = 32;
 
+const MIN_LENGTH: usize = 14;
+const SPECIAL_CHARACTERS: &str = r#"!@#$%^&*()_+-=[]{};':"\|,.<>/?"#;
+
 /// Verified against when the user does not exist, so both cases take as long.
 pub const DUMMY_HASH: &str = "+hqSD+OdqiikfDuVVoz6qQ==:0xoPvEeN+YkuYjHHC/HypEEvTZkaPYg9sHHBGCKm0n8=";
 
@@ -42,6 +45,17 @@ pub fn verify(password: &str, stored: &str) -> bool {
     hash_with_salt(password, &salt).is_some_and(|actual| constant_time_eq(&actual, &expected))
 }
 
+/// The C# server's production rule for a new password: 14 characters or more, a lowercase and an uppercase letter,
+/// and a digit or a special character.
+pub fn is_valid(password: &str) -> bool {
+    password.chars().count() >= MIN_LENGTH
+        && password.chars().any(|c| c.is_ascii_lowercase())
+        && password.chars().any(|c| c.is_ascii_uppercase())
+        && password
+            .chars()
+            .any(|c| c.is_ascii_digit() || SPECIAL_CHARACTERS.contains(c))
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |difference, (x, y)| difference | (x ^ y)) == 0
 }
@@ -56,5 +70,16 @@ mod tests {
         assert!(verify("secret", &stored));
         assert!(!verify("Secret", &stored));
         assert!(!verify("secret", "not a hash"));
+    }
+
+    #[test]
+    fn new_passwords_follow_the_csharp_rule() {
+        assert!(is_valid("Correct-horse-battery"));
+        assert!(is_valid("Correcthorsebattery7"));
+        assert!(!is_valid(""));
+        assert!(!is_valid("Short-pass-1"));
+        assert!(!is_valid("no-uppercase-here-1"));
+        assert!(!is_valid("NO-LOWERCASE-HERE-1"));
+        assert!(!is_valid("NoDigitNorSpecialHere"));
     }
 }

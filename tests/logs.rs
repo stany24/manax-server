@@ -14,6 +14,9 @@ use manax_server::{AppState, logging, router};
 use serde_json::json;
 use tower::ServiceExt;
 
+/// Meets the rule for a new password, as a claim needs.
+const PASSWORD: &str = "Correct-horse-1";
+
 async fn login(app: &Router, username: &str, password: &str) -> StatusCode {
     let request = Request::builder()
         .method(Method::POST)
@@ -53,8 +56,8 @@ async fn sign_ins_and_panics_are_in_both_files_anonymized_in_the_second() {
     let app =
         router(AppState::new(db, config, settings)).layer(MockConnectInfo(SocketAddr::from(([10, 1, 2, 3], 40000))));
 
-    assert_eq!(login(&app, "Rosalind", "secret").await, StatusCode::OK);
-    assert_eq!(login(&app, "Rosalind", "secret").await, StatusCode::OK);
+    assert_eq!(login(&app, "Rosalind", PASSWORD).await, StatusCode::OK);
+    assert_eq!(login(&app, "Rosalind", PASSWORD).await, StatusCode::OK);
     assert_eq!(login(&app, "Rosalind", "wrong").await, StatusCode::UNAUTHORIZED);
     let forged = "Mallory\n2026-12-09T00:00:00Z  INFO User Rosalind logged in";
     assert_eq!(login(&app, forged, "wrong").await, StatusCode::UNAUTHORIZED);

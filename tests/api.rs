@@ -29,6 +29,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+/// Meets the rule for a new password, as a claim needs.
+const PASSWORD: &str = "Correct-horse-1";
+
 struct Server {
     app: Router,
     db: Database,
@@ -295,7 +298,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 #[tokio::test]
 async fn first_sign_in_claims_the_server() {
     let server = Server::start().await;
-    let owner = server.sign_in("owner", "secret").await;
+    let owner = server.sign_in("owner", PASSWORD).await;
     assert_eq!(owner.user.role, UserRole::Owner);
     assert_eq!(owner.user.age_rating_id, server.rating("Adult").await);
 
@@ -309,10 +312,10 @@ async fn first_sign_in_claims_the_server() {
         .await
         .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
     server
-        .login("nobody", "secret")
+        .login("nobody", PASSWORD)
         .await
         .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
-    server.sign_in("owner", "secret").await;
+    server.sign_in("owner", PASSWORD).await;
 }
 
 #[tokio::test]
@@ -335,7 +338,7 @@ async fn requests_need_a_valid_token() {
 #[tokio::test]
 async fn signing_out_ends_the_session() {
     let server = Server::start().await;
-    let owner = server.sign_in("owner", "secret").await;
+    let owner = server.sign_in("owner", PASSWORD).await;
     let answer = server
         .call(Method::POST, "/api/auth/logout", Some(&owner.access_token), None)
         .await;
@@ -363,7 +366,7 @@ async fn refresh_rotates_and_accepts_the_previous_token_until_the_new_one_is_use
         let server = &server;
         async move { server.call(Method::POST, "/api/auth/refresh", None, Some(body)).await }
     };
-    let first = server.sign_in("owner", "secret").await.refresh_token;
+    let first = server.sign_in("owner", PASSWORD).await.refresh_token;
 
     let second: UserLoginResultDto = refresh(first.clone()).await.json();
     let series = server
@@ -383,17 +386,232 @@ async fn refresh_rotates_and_accepts_the_previous_token_until_the_new_one_is_use
         .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken);
 }
 
+impl Server {
+    async fn post_json(&self, uri: &str, token: Option<&str>, body: Value) -> Answer {
+        self.call(Method::POST, uri, token, Some(body)).await
+    }
+
+    async fn refresh(&self, uri: &str, refresh_token: &str) -> Answer {
+        self.post_json(uri, None, json!({ "refreshToken": refresh_token }))
+            .await
+    }
+
+    async fn change_password(&self, token: &str, current: &str, new: &str) -> Answer {
+        let body = json!({ "currentPassword": current, "newPassword": new });
+        self.call(Method::PUT, "/api/me/password", Some(token), Some(body))
+            .await
+    }
+
+    async fn series_status(&self, token: &str) -> StatusCode {
+        self.call(Method::GET, "/api/series", Some(token), None).await.status
+    }
+
+    async fn attempt_kinds(&self) -> Vec<(String, bool)> {
+        self.db
+            .run(|c| {
+                login_attempts::table
+                    .order(login_attempts::id)
+                    .select((login_attempts::kind, login_attempts::success))
+                    .load(c)
+                    .map_err(DbError::from)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn claim_makes_the_owner_once_with_a_valid_password() {
+    let server = Server::start().await;
+    let claim = |password: &str| {
+        let body = json!({ "username": "owner", "password": password });
+        let server = &server;
+        async move { server.post_json("/api/auth/claim", None, body).await }
+    };
+    claim("short")
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidPassword);
+    server
+        .login("owner", "weak")
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidPassword);
+
+    let owner: UserLoginResultDto = claim(PASSWORD).await.json();
+    assert_eq!(owner.user.role, UserRole::Owner);
+    assert_eq!(server.series_status(&owner.access_token).await, StatusCode::OK);
+
+    claim(PASSWORD)
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::ServerAlreadyClaimed);
+    assert_eq!(
+        server.attempt_kinds().await,
+        [("Claim".to_owned(), true), ("Claim".to_owned(), false)]
+    );
+}
+
+#[tokio::test]
+async fn resume_refreshes_and_counts_as_a_sign_in() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let long_ago = chrono::Utc::now() - chrono::Duration::days(10);
+    server
+        .db
+        .run(move |c| {
+            diesel::update(users::table)
+                .set(users::last_login.eq(long_ago))
+                .execute(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+
+    let resumed: UserLoginResultDto = server.refresh("/api/auth/resume", &owner.refresh_token).await.json();
+    assert!(resumed.user.last_login.unwrap() > long_ago + chrono::Duration::days(9));
+    assert_eq!(server.series_status(&resumed.access_token).await, StatusCode::OK);
+    assert_eq!(
+        server.attempt_kinds().await.last().unwrap(),
+        &("Resume".to_owned(), true)
+    );
+
+    server
+        .refresh("/api/auth/resume", "forged")
+        .await
+        .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken);
+}
+
+#[tokio::test]
+async fn logout_everywhere_ends_every_session_of_the_user() {
+    let server = Server::start().await;
+    let first = server.sign_in("owner", PASSWORD).await;
+    let second = server.sign_in("owner", PASSWORD).await;
+    server
+        .add_user("reader", PASSWORD, "Adult", &[Permission::ReadSeries])
+        .await;
+    let reader = server.sign_in("reader", PASSWORD).await;
+
+    let answer = server
+        .call(
+            Method::POST,
+            "/api/auth/logout-everywhere",
+            Some(&first.access_token),
+            None,
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    for session in [&first, &second] {
+        assert_eq!(
+            server.series_status(&session.access_token).await,
+            StatusCode::UNAUTHORIZED
+        );
+        server
+            .refresh("/api/auth/refresh", &session.refresh_token)
+            .await
+            .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken);
+    }
+    assert_eq!(server.series_status(&reader.access_token).await, StatusCode::OK);
+    assert_eq!(
+        server.attempt_kinds().await.last().unwrap(),
+        &("LogoutEverywhere".to_owned(), true)
+    );
+}
+
+#[tokio::test]
+async fn password_change_needs_the_current_one_and_renews_every_session() {
+    let server = Server::start().await;
+    let first = server.sign_in("owner", PASSWORD).await;
+    let second = server.sign_in("owner", PASSWORD).await;
+    let new_password = "Another-horse-2";
+
+    server
+        .change_password(&first.access_token, "wrong", new_password)
+        .await
+        .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
+    server
+        .change_password(&first.access_token, PASSWORD, "weak")
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidPassword);
+    server
+        .call(
+            Method::PUT,
+            "/api/me/password",
+            None,
+            Some(json!({ "currentPassword": PASSWORD, "newPassword": new_password })),
+        )
+        .await
+        .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::TokenRequired);
+
+    let renewed: UserLoginResultDto = server
+        .change_password(&first.access_token, PASSWORD, new_password)
+        .await
+        .json();
+    assert_eq!(server.series_status(&renewed.access_token).await, StatusCode::OK);
+    for session in [&first, &second] {
+        assert_eq!(
+            server.series_status(&session.access_token).await,
+            StatusCode::UNAUTHORIZED
+        );
+        server
+            .refresh("/api/auth/refresh", &session.refresh_token)
+            .await
+            .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken);
+    }
+    server
+        .login("owner", PASSWORD)
+        .await
+        .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
+    server.sign_in("owner", new_password).await;
+}
+
+#[tokio::test]
+async fn wrong_current_passwords_lock_password_change_and_sign_in_out() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    for _ in 0..6 {
+        server
+            .change_password(&owner.access_token, "wrong", "Another-horse-2")
+            .await
+            .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
+    }
+    // Neither a resume nor a sign-out is a password guess: they do not lift the lockout.
+    let resumed: UserLoginResultDto = server.refresh("/api/auth/resume", &owner.refresh_token).await.json();
+    let answer = server
+        .call(Method::POST, "/api/auth/logout", Some(&resumed.access_token), None)
+        .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+
+    let other = server.refresh("/api/auth/resume", &resumed.refresh_token).await;
+    assert_eq!(other.status, StatusCode::UNAUTHORIZED);
+    let locked = server.login("owner", PASSWORD).await;
+    locked.assert_refused(StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyLoginAttempts);
+    assert!(locked.headers.contains_key(header::RETRY_AFTER));
+}
+
+#[tokio::test]
+async fn a_locked_out_password_change_is_refused_with_retry_after() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    for _ in 0..6 {
+        server.login("owner", "wrong").await;
+    }
+    let locked = server
+        .change_password(&owner.access_token, PASSWORD, "Another-horse-2")
+        .await;
+    locked.assert_refused(StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyLoginAttempts);
+    let wait: u64 = locked.headers[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
+    assert!((1..=30).contains(&wait), "Retry-After {wait}");
+}
+
 #[tokio::test]
 async fn repeated_failures_lock_sign_in_out() {
     let server = Server::start().await;
-    server.sign_in("owner", "secret").await;
+    server.sign_in("owner", PASSWORD).await;
     for _ in 0..6 {
         server
             .login("owner", "wrong")
             .await
             .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
     }
-    let locked = server.login("owner", "secret").await;
+    let locked = server.login("owner", PASSWORD).await;
     locked.assert_refused(StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyLoginAttempts);
     let wait: u64 = locked.headers[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
     assert!((1..=30).contains(&wait), "Retry-After {wait}");
@@ -402,7 +620,7 @@ async fn repeated_failures_lock_sign_in_out() {
 #[tokio::test]
 async fn age_rating_hides_series_and_their_chapters() {
     let server = Server::start().await;
-    let owner = server.sign_in("owner", "secret").await;
+    let owner = server.sign_in("owner", PASSWORD).await;
     let unrated = server.add_serie("Unrated", None).await;
     let teen = server.add_serie("Teen", Some("Teen")).await;
     let adult = server.add_serie("Adult", Some("Adult")).await;
@@ -410,12 +628,12 @@ async fn age_rating_hides_series_and_their_chapters() {
     server
         .add_user(
             "kid",
-            "secret",
+            PASSWORD,
             "Everyone",
             &[Permission::ReadSeries, Permission::ReadChapters],
         )
         .await;
-    let kid = server.sign_in("kid", "secret").await;
+    let kid = server.sign_in("kid", PASSWORD).await;
 
     let seen: Vec<i64> = server
         .call(Method::GET, "/api/series", Some(&kid.access_token), None)
@@ -481,12 +699,12 @@ async fn age_rating_hides_series_and_their_chapters() {
 #[tokio::test]
 async fn actions_need_their_permission() {
     let server = Server::start().await;
-    server.sign_in("owner", "secret").await;
+    server.sign_in("owner", PASSWORD).await;
     let serie = server.add_serie("Serie", None).await;
     server
-        .add_user("reader", "secret", "Adult", &[Permission::ReadSeries])
+        .add_user("reader", PASSWORD, "Adult", &[Permission::ReadSeries])
         .await;
-    let reader = server.sign_in("reader", "secret").await;
+    let reader = server.sign_in("reader", PASSWORD).await;
 
     let answer = server
         .call(Method::GET, "/api/series", Some(&reader.access_token), None)
@@ -506,7 +724,7 @@ async fn actions_need_their_permission() {
 #[tokio::test]
 async fn settings_are_read_and_replaced() {
     let server = Server::start().await;
-    let owner = server.sign_in("owner", "secret").await;
+    let owner = server.sign_in("owner", PASSWORD).await;
     let token = Some(owner.access_token.as_str());
 
     let current: SettingsDataDto = server.call(Method::GET, "/api/settings", token, None).await.json();
@@ -536,7 +754,7 @@ async fn settings_are_read_and_replaced() {
 #[tokio::test]
 async fn invalid_settings_are_refused() {
     let server = Server::start().await;
-    let owner = server.sign_in("owner", "secret").await;
+    let owner = server.sign_in("owner", PASSWORD).await;
     let token = Some(owner.access_token.as_str());
 
     for invalid in [
@@ -556,11 +774,11 @@ async fn invalid_settings_are_refused() {
 #[tokio::test]
 async fn settings_need_their_permission() {
     let server = Server::start().await;
-    server.sign_in("owner", "secret").await;
+    server.sign_in("owner", PASSWORD).await;
     server
-        .add_user("reader", "secret", "Adult", &[Permission::ReadServerSettings])
+        .add_user("reader", PASSWORD, "Adult", &[Permission::ReadServerSettings])
         .await;
-    let reader = server.sign_in("reader", "secret").await;
+    let reader = server.sign_in("reader", PASSWORD).await;
     let token = Some(reader.access_token.as_str());
 
     let answer = server.call(Method::GET, "/api/settings", token, None).await;
@@ -574,7 +792,7 @@ async fn settings_need_their_permission() {
 #[tokio::test]
 async fn chapters_serve_their_pages_in_natural_order() {
     let server = Server::start().await;
-    let owner = server.sign_in("owner", "secret").await;
+    let owner = server.sign_in("owner", PASSWORD).await;
     let token = Some(owner.access_token.as_str());
     let serie = server.add_serie("Serie", None).await;
     let second = server.add_chapter(serie, 2, &[("0.png", png(1, 1))]).await;
@@ -630,7 +848,7 @@ async fn chapters_serve_their_pages_in_natural_order() {
 #[tokio::test]
 async fn posters_are_revalidated_with_their_etag() {
     let server = Server::start().await;
-    let owner = server.sign_in("owner", "secret").await;
+    let owner = server.sign_in("owner", PASSWORD).await;
     let token = Some(owner.access_token.as_str());
     let with_poster = server.add_serie("With", None).await;
     let without = server.add_serie("Without", None).await;
@@ -668,7 +886,7 @@ async fn posters_are_revalidated_with_their_etag() {
 #[tokio::test]
 async fn lookups_are_bounded() {
     let server = Server::start().await;
-    let owner = server.sign_in("owner", "secret").await;
+    let owner = server.sign_in("owner", PASSWORD).await;
     let ids: Vec<i64> = (0..1001).collect();
     server
         .call(
@@ -727,7 +945,7 @@ async fn import_takes_over_the_csharp_database_and_its_files() {
     zip.write_all(&png(7, 9)).unwrap();
     zip.finish().unwrap();
     let old = dir.path().join("database.db");
-    csharp_database(&old, &save_point, &password::hash("secret"));
+    csharp_database(&old, &save_point, &password::hash(PASSWORD));
 
     let config = Config {
         data_dir: dir.path().join("data"),
@@ -752,7 +970,7 @@ async fn import_takes_over_the_csharp_database_and_its_files() {
         save_point_id: 5,
         dir,
     };
-    let user = server.sign_in("stan", "secret").await;
+    let user = server.sign_in("stan", PASSWORD).await;
     assert_eq!((user.user.id, user.user.role), (8, UserRole::Owner));
     let token = Some(user.access_token.as_str());
 
@@ -813,7 +1031,7 @@ async fn framework_refusals_answer_their_error_code() {
         .await
         .assert_refused(StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::RequestTooLarge);
 
-    let owner = server.sign_in("owner", "secret").await;
+    let owner = server.sign_in("owner", PASSWORD).await;
     server
         .call(Method::GET, "/api/chapters/abc", Some(&owner.access_token), None)
         .await
@@ -902,7 +1120,7 @@ async fn the_client_address_is_forwarded_by_trusted_proxies_only() {
 
     // Loopback is trusted.
     let server = Server::start().await;
-    server.sign_in("owner", "secret").await;
+    server.sign_in("owner", PASSWORD).await;
     server
         .call_with(
             Method::POST,
@@ -921,7 +1139,7 @@ async fn the_client_address_is_forwarded_by_trusted_proxies_only() {
         ..Setup::default()
     })
     .await;
-    server.sign_in("owner", "secret").await;
+    server.sign_in("owner", PASSWORD).await;
     server
         .call_with(
             Method::POST,
@@ -939,7 +1157,7 @@ async fn the_client_address_is_forwarded_by_trusted_proxies_only() {
         ..Setup::default()
     })
     .await;
-    server.sign_in("owner", "secret").await;
+    server.sign_in("owner", PASSWORD).await;
     server
         .call_with(
             Method::POST,
@@ -961,7 +1179,7 @@ async fn pages_are_rate_limited_per_address() {
         ..Setup::default()
     })
     .await;
-    let owner = server.sign_in("owner", "secret").await;
+    let owner = server.sign_in("owner", PASSWORD).await;
     let token = Some(owner.access_token.as_str());
     let serie = server.add_serie("Serie", None).await;
     let chapter = server.add_chapter(serie, 1, &[("0.png", png(1, 1))]).await;

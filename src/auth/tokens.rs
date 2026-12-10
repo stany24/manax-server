@@ -139,6 +139,13 @@ impl TokenStore {
         Ok(())
     }
 
+    /// Ends every session of the user and drops their access tokens.
+    pub fn sign_out_user(&self, connection: &mut SqliteConnection, user_id: i64) -> QueryResult<()> {
+        diesel::delete(sessions::table.filter(sessions::user_id.eq(user_id))).execute(connection)?;
+        self.access.write().unwrap().retain(|_, token| token.user_id != user_id);
+        Ok(())
+    }
+
     /// Drops the expired access tokens and sessions.
     pub fn sweep(&self, connection: &mut SqliteConnection) -> QueryResult<()> {
         let now = Utc::now();

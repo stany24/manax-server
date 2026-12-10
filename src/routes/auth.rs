@@ -5,7 +5,6 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::permission::Permission;
 use manax_library::dto::user::{
     TokenRefreshRequestDto, UserDto, UserLoginDto, UserLoginResultDto, UserPasswordChangeDto, UserRole,
 };
@@ -13,11 +12,12 @@ use manax_library::logging::LogName;
 
 use crate::address::ClientAddress;
 use crate::auth::lockout::AttemptKind;
+use crate::auth::permissions;
 use crate::auth::tokens::TokenPair;
 use crate::auth::{Caller, lockout, password};
 use crate::error::{ApiError, ApiResult};
 use crate::logging::sanitize;
-use crate::schema::{age_ratings, user_permissions, users};
+use crate::schema::{age_ratings, users};
 use crate::state::AppState;
 
 const MAX_USERNAME_LENGTH: usize = 50;
@@ -35,30 +35,39 @@ pub fn routes() -> Router<AppState> {
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = users, check_for_backend(diesel::sqlite::Sqlite))]
-struct User {
-    id: i64,
-    username: String,
-    password_hash: String,
-    role: i32,
-    age_rating_id: i64,
-    creation: DateTime<Utc>,
-    last_login: Option<DateTime<Utc>>,
+pub(super) struct User {
+    pub id: i64,
+    pub username: String,
+    pub password_hash: String,
+    pub role: i32,
+    pub age_rating_id: i64,
+    pub creation: DateTime<Utc>,
+    pub last_login: Option<DateTime<Utc>>,
 }
 
 impl User {
-    fn into_dto(self) -> UserDto {
+    pub fn role(&self) -> UserRole {
+        role_of(self.role)
+    }
+
+    pub fn into_dto(self) -> UserDto {
         UserDto {
             id: self.id,
             username: self.username,
-            role: match self.role {
-                3 => UserRole::Owner,
-                2 => UserRole::Admin,
-                _ => UserRole::User,
-            },
+            role: role_of(self.role),
             age_rating_id: self.age_rating_id,
             creation: self.creation,
             last_login: self.last_login,
         }
+    }
+}
+
+/// A stored role; an unknown number reads as the lowest.
+pub(super) fn role_of(code: i32) -> UserRole {
+    match code {
+        3 => UserRole::Owner,
+        2 => UserRole::Admin,
+        _ => UserRole::User,
     }
 }
 
@@ -188,18 +197,7 @@ async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiRe
                     ))
                     .returning(User::as_returning())
                     .get_result(connection)?;
-                let permissions: Vec<_> = Permission::ALL
-                    .iter()
-                    .map(|permission| {
-                        (
-                            user_permissions::user_id.eq(user.id),
-                            user_permissions::permission.eq(*permission as i32),
-                        )
-                    })
-                    .collect();
-                diesel::insert_into(user_permissions::table)
-                    .values(&permissions)
-                    .execute(connection)?;
+                permissions::set(connection, user.id, &permissions::defaults(UserRole::Owner))?;
                 lockout::record(connection, AttemptKind::Claim, &username, &origin, true)?;
                 Ok(Some(user))
             })?;

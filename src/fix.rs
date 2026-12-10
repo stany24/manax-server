@@ -202,18 +202,23 @@ fn replace_in_serie(state: &AppState, serie_id: i64, file: fn(&str, i64) -> Path
     }
 }
 
-/// Written beside the file then moved over it, so that whoever reads it meanwhile gets the old image or the new one.
 /// Nothing is written when the file is no longer the one that was converted. The caller holds the file.
 fn replace(path: &Path, version: Version, bytes: &[u8]) {
     if version_of(path).ok() != Some(version) {
         return;
     }
-    let temporary = path.with_added_extension("tmp");
-    let written = std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&temporary);
+    if let Err(error) = files::write_atomically(path, bytes) {
         tracing::error!(path = %path.display(), %error, "cannot write the converted image");
     }
+}
+
+/// Queues the shrinking of a poster just uploaded to the maximum width.
+pub fn poster_uploaded(state: &AppState, serie_id: i64) {
+    state.tasks.add(Box::new(FixPoster {
+        state: state.clone(),
+        serie_id,
+        quality_lowered: false,
+    }));
 }
 
 /// Queues what the change of the settings asks for the stored images, for those that exist.

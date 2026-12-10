@@ -5426,3 +5426,121 @@ async fn a_change_of_the_settings_converts_the_stored_images() {
     assert_eq!(images::decode(&std::fs::read(&poster).unwrap()).unwrap().width(), 400);
     assert_eq!(std::fs::read(&banner).unwrap(), kept);
 }
+
+/// A `PUT` of the image as the `file` of a form.
+async fn upload(server: &Server, uri: &str, token: &str, image: &[u8], only_when_absent: bool) -> Answer {
+    let mut body = b"--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"image\"\r\n\r\n".to_vec();
+    body.extend_from_slice(image);
+    body.extend_from_slice(b"\r\n--part--\r\n");
+    let mut request = Request::builder()
+        .method(Method::PUT)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=part");
+    if only_when_absent {
+        request = request.header(header::IF_NONE_MATCH, "*");
+    }
+    server.send(request.body(Body::from(body)).unwrap()).await
+}
+
+fn stored_width(path: &Path) -> u32 {
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(images::format_of(&bytes), Some(ImageFormat::Webp), "{}", path.display());
+    images::decode(&bytes).unwrap().width()
+}
+
+#[tokio::test]
+async fn posters_and_banners_are_uploaded_and_replaced() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    let folder = server.save_point.join(serie.to_string());
+    std::fs::create_dir_all(&folder).unwrap();
+    let person = server.create_person(&token, "One").await;
+    let first = picture(40, 60, ImageFormat::Png);
+    let second = picture(50, 60, ImageFormat::Jpeg);
+
+    for (kind, exists) in [
+        ("poster", ErrorCode::PosterAlreadyExists),
+        ("banner", ErrorCode::BannerAlreadyExists),
+    ] {
+        let uri = format!("/api/series/{serie}/{kind}");
+        let created = upload(&server, &uri, &token, &first, true).await;
+        assert_eq!(created.status, StatusCode::CREATED);
+        assert_eq!(created.headers[header::LOCATION], uri.as_str());
+        assert_eq!(stored_width(&folder.join(kind)), 40);
+
+        upload(&server, &uri, &token, &second, true)
+            .await
+            .assert_refused(StatusCode::PRECONDITION_FAILED, exists);
+        assert_eq!(stored_width(&folder.join(kind)), 40);
+        assert_eq!(
+            upload(&server, &uri, &token, &second, false).await.status,
+            StatusCode::OK
+        );
+        assert_eq!(stored_width(&folder.join(kind)), 50);
+    }
+
+    let uri = format!("/api/persons/{person}/poster");
+    let stored = server.dir.path().join("persons").join(person.to_string());
+    for (image, width) in [(&first, 40), (&second, 50)] {
+        assert_eq!(upload(&server, &uri, &token, image, false).await.status, StatusCode::OK);
+        assert_eq!(stored_width(&stored), width);
+    }
+
+    // A poster wider than the settings allow is shrunk in the background.
+    let wide = picture(1000, 500, ImageFormat::Png);
+    let uri = format!("/api/series/{serie}/poster");
+    assert_eq!(upload(&server, &uri, &token, &wide, false).await.status, StatusCode::OK);
+    let max = SettingsDataDto::default().max_poster_width;
+    for _ in 0..500 {
+        if stored_width(&folder.join("poster")) == max {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(stored_width(&folder.join("poster")), max);
+}
+
+#[tokio::test]
+async fn invalid_and_unwanted_uploads_are_refused() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    let person = server.create_person(&token, "One").await;
+    server.add_user("nobody", PASSWORD, "Adult", &[]).await;
+    let nobody = server.sign_in("nobody", PASSWORD).await.access_token;
+    let image = picture(40, 60, ImageFormat::Png);
+    let too_large = vec![0; 20 * 1024 * 1024 + 1];
+
+    for (uri, invalid) in [
+        (format!("/api/series/{serie}/poster"), ErrorCode::InvalidPosterData),
+        (format!("/api/series/{serie}/banner"), ErrorCode::InvalidBannerData),
+        (
+            format!("/api/persons/{person}/poster"),
+            ErrorCode::InvalidPersonPosterData,
+        ),
+    ] {
+        for bytes in [&b"not an image"[..], &too_large] {
+            upload(&server, &uri, &token, bytes, false)
+                .await
+                .assert_refused(StatusCode::BAD_REQUEST, invalid);
+        }
+        upload(&server, &uri, &nobody, &image, false)
+            .await
+            .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    }
+    upload(&server, "/api/series/999/poster", &token, &image, false)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::SerieDoesNotExist);
+    upload(&server, "/api/persons/999/poster", &token, &image, false)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::PersonDoesNotExist);
+
+    // The folder of the serie held by another: try again.
+    std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
+    let _held = server.folders.acquire(serie).await;
+    upload(&server, &format!("/api/series/{serie}/poster"), &token, &image, false)
+        .await
+        .assert_refused(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::ServerBusy);
+}

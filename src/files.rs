@@ -22,6 +22,10 @@ pub fn poster(save_point: &str, serie_id: i64) -> PathBuf {
     serie_folder(save_point, serie_id).join("poster")
 }
 
+pub fn banner(save_point: &str, serie_id: i64) -> PathBuf {
+    serie_folder(save_point, serie_id).join("banner")
+}
+
 /// The extension comes from the archive format of the settings.
 pub fn chapter(save_point: &str, serie_id: i64, number: i64, format: ArchiveFormat) -> PathBuf {
     serie_folder(save_point, serie_id).join(format!("{number}.{}", format.extension()))

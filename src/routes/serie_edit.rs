@@ -16,6 +16,7 @@ use manax_library::dto::serie::{SerieCreateDto, SerieRelationDto, SerieUpdateDto
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
+use super::age_ratings::{SeriesToRate, refresh_series};
 use super::series::{is_visible, similar_pairs};
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
@@ -134,8 +135,8 @@ pub async fn create(
 }
 
 /// Metadata, alternative titles, a manual age rating, and while the `RelatedSeries` feature is on its relations and
-/// similar series. Tags and persons are not stored yet (manax-server#13, #14); an automatic age rating is left as it
-/// is (manax-server#12).
+/// similar series. Tags and persons are not stored yet (manax-server#13, #14). Unless rated by hand, it is rerated
+/// from its library, hidden from the editor or not.
 pub async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -156,7 +157,9 @@ pub async fn update(
                 if update.title.trim().is_empty() || has_conflicting_relations(&update.relations) {
                     return Err(ApiError::bad_request(ErrorCode::InvalidSerieData));
                 }
-                store_update(connection, visibility, id, update, update_links)
+                let changed_similar = store_update(connection, visibility, id, update, update_links)?;
+                refresh_series(connection, SeriesToRate::Ids(&[id]))?;
+                Ok(changed_similar)
             })
         })
         .await?;

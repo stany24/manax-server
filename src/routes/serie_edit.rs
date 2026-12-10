@@ -53,8 +53,18 @@ pub async fn create(
                 .load(connection)?)
         })
         .await?;
+    // Not the one being deleted: its series are leaving it.
+    let deleted = state
+        .save_point_deletions
+        .current()
+        .map(|deletion| deletion.save_point_id);
     let save_point = tokio::task::spawn_blocking(move || {
-        storage::choose_save_point(save_points.iter().map(|(id, path)| (*id, path.as_str())))
+        storage::choose_save_point(
+            save_points
+                .iter()
+                .filter(|(id, _)| Some(*id) != deleted)
+                .map(|(id, path)| (*id, path.as_str())),
+        )
     })
     .await?
     .ok_or_else(|| ApiError::bad_request(ErrorCode::NoSavePointAvailable))?;

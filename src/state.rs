@@ -8,6 +8,7 @@ use crate::hub::Hub;
 use crate::rate_limit::RateLimiter;
 use crate::settings::Settings;
 use crate::storage::SerieFolders;
+use crate::storage::deletion::SavePointDeletions;
 use crate::tasks::Tasks;
 
 #[derive(Clone)]
@@ -26,6 +27,8 @@ pub struct AppState {
     pub tasks: Tasks,
     /// Held by anything writing in the folder of a serie.
     pub serie_folders: SerieFolders,
+    /// The save point deletion running, if any.
+    pub save_point_deletions: SavePointDeletions,
     /// Held while the poster of a person is written or deleted, by person: they have no serie folder.
     pub person_posters: SerieFolders,
 }
@@ -46,6 +49,7 @@ impl AppState {
             pages: Arc::new(RateLimiter::pages()),
             serie_folders: SerieFolders::default(),
             person_posters: SerieFolders::default(),
+            save_point_deletions: SavePointDeletions::default(),
         }
     }
 }

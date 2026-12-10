@@ -1,0 +1,257 @@
+//! Libraries (the C# `LibraryController`). A library is age-rated itself: one hidden from the caller is not found.
+//! Names are unique across the hidden ones too. Its series are not rerated from it yet (manax-server#12).
+
+use axum::extract::{Path, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use diesel::prelude::*;
+use diesel::result::{DatabaseErrorKind, Error as DieselError};
+use manax_library::ErrorCode;
+use manax_library::dto::library::{LibraryCreateDto, LibraryDto, LibraryUpdateDto};
+use manax_library::dto::permission::Permission;
+use manax_library::logging::LogName;
+use manax_library::notification::Notification;
+
+use crate::auth::Caller;
+use crate::error::{ApiError, ApiResult};
+use crate::hub::{Audience, Rated};
+use crate::logging::sanitize;
+use crate::schema::{age_ratings, libraries, series};
+use crate::state::AppState;
+use crate::visibility::{Visibility, visible_libraries, visible_series};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/libraries", get(list).post(create))
+        .route("/api/libraries/{id}", get(read).put(update).delete(delete))
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = libraries)]
+struct Library {
+    id: i64,
+    name: String,
+    creation: DateTime<Utc>,
+    age_rating_id: Option<i64>,
+}
+
+impl Library {
+    fn into_dto(self) -> LibraryDto {
+        LibraryDto {
+            id: self.id,
+            name: self.name,
+            creation: self.creation,
+            age_rating_id: self.age_rating_id,
+        }
+    }
+}
+
+fn find_visible(connection: &mut SqliteConnection, visibility: Visibility, id: i64) -> ApiResult<Library> {
+    visible_libraries(visibility)
+        .filter(libraries::id.eq(id))
+        .select(Library::as_select())
+        .first(connection)
+        .optional()?
+        .ok_or_else(|| ApiError::not_found(ErrorCode::LibraryDoesNotExist))
+}
+
+/// Whether a library other than `except` has the name, hidden ones included.
+fn name_taken(connection: &mut SqliteConnection, name: &str, except: Option<i64>) -> QueryResult<bool> {
+    let mut query = visible_libraries(Visibility::Everything).filter(libraries::name.eq(name));
+    if let Some(id) = except {
+        query = query.filter(libraries::id.ne(id));
+    }
+    diesel::select(diesel::dsl::exists(query)).get_result(connection)
+}
+
+/// The rating if it exists, else none.
+fn existing_rating(connection: &mut SqliteConnection, rating: Option<i64>) -> QueryResult<Option<i64>> {
+    match rating {
+        Some(rating) => age_ratings::table
+            .find(rating)
+            .select(age_ratings::id)
+            .first(connection)
+            .optional(),
+        None => Ok(None),
+    }
+}
+
+/// A name taken in the meantime, past the check.
+fn duplicate_name(error: DieselError) -> ApiError {
+    match error {
+        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
+            ApiError::conflict(ErrorCode::LibraryAlreadyExists)
+        }
+        error => error.into(),
+    }
+}
+
+async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
+    caller.require(Permission::ReadLibraries)?;
+    let visibility = caller.visibility;
+    let ids = state
+        .db
+        .run(move |connection| -> ApiResult<_> {
+            Ok(visible_libraries(visibility)
+                .select(libraries::id)
+                .order(libraries::id)
+                .load(connection)?)
+        })
+        .await?;
+    Ok(Json(ids))
+}
+
+async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<LibraryDto>> {
+    caller.require(Permission::ReadLibraries)?;
+    let visibility = caller.visibility;
+    let library = state
+        .db
+        .run(move |connection| find_visible(connection, visibility, id))
+        .await?;
+    Ok(Json(library.into_dto()))
+}
+
+/// Returns the id of the new library. 400 for a blank name, 409 when another library has it.
+async fn create(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(wanted): Json<LibraryCreateDto>,
+) -> ApiResult<impl IntoResponse> {
+    caller.require(Permission::WriteLibraries)?;
+    if wanted.name.trim().is_empty() {
+        return Err(ApiError::bad_request(ErrorCode::InvalidLibraryData));
+    }
+    let library = state
+        .db
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<Library> {
+                if name_taken(connection, &wanted.name, None)? {
+                    return Err(ApiError::conflict(ErrorCode::LibraryAlreadyExists));
+                }
+                let rating = existing_rating(connection, wanted.age_rating_id)?;
+                diesel::insert_into(libraries::table)
+                    .values((
+                        libraries::name.eq(&wanted.name),
+                        libraries::creation.eq(Utc::now()),
+                        libraries::age_rating_id.eq(rating),
+                    ))
+                    .returning(Library::as_returning())
+                    .get_result(connection)
+                    .map_err(duplicate_name)
+            })
+        })
+        .await?;
+    let id = library.id;
+    tracing::info!(
+        "{} created library {id} ({})",
+        caller.log_name(),
+        LogName::library(id, sanitize(&library.name))
+    );
+    state.hub.notify(
+        Audience::Rated {
+            permission: Permission::ReadLibraries,
+            content: Rated::Library(id),
+            hidden: None,
+        },
+        Notification::LibraryCreated(library.into_dto()),
+    );
+    Ok((
+        StatusCode::CREATED,
+        [(header::LOCATION, format!("/api/libraries/{id}"))],
+        Json(id),
+    ))
+}
+
+/// 400 for a blank name, 404 for a library hidden from the caller, 409 when another library has the name.
+async fn update(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    Json(wanted): Json<LibraryUpdateDto>,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::WriteLibraries)?;
+    if wanted.name.trim().is_empty() {
+        return Err(ApiError::bad_request(ErrorCode::InvalidLibraryData));
+    }
+    let visibility = caller.visibility;
+    let (library, series_ids) = state
+        .db
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<_> {
+                let previous = find_visible(connection, visibility, id)?;
+                if name_taken(connection, &wanted.name, Some(id))? {
+                    return Err(ApiError::conflict(ErrorCode::LibraryAlreadyExists));
+                }
+                let rating = existing_rating(connection, wanted.age_rating_id)?;
+                let library = diesel::update(libraries::table.find(id))
+                    .set((libraries::name.eq(&wanted.name), libraries::age_rating_id.eq(rating)))
+                    .returning(Library::as_returning())
+                    .get_result(connection)
+                    .map_err(duplicate_name)?;
+                // A new rating shows or hides the library in each of its series.
+                let series_ids: Vec<i64> = if rating == previous.age_rating_id {
+                    Vec::new()
+                } else {
+                    // Hidden ones included: their readers may see the library.
+                    visible_series(Visibility::Everything)
+                        .filter(series::library_id.eq(id))
+                        .select(series::id)
+                        .load(connection)?
+                };
+                Ok((library, series_ids))
+            })
+        })
+        .await?;
+    tracing::info!(
+        "{} updated library {id} ({})",
+        caller.log_name(),
+        LogName::library(id, sanitize(&library.name))
+    );
+    state.hub.notify(
+        Audience::Rated {
+            permission: Permission::ReadLibraries,
+            content: Rated::Library(id),
+            hidden: Some(Notification::LibraryDeleted(id)),
+        },
+        Notification::LibraryUpdated(library.into_dto()),
+    );
+    state.hub.series_updated(series_ids);
+    Ok(StatusCode::OK)
+}
+
+/// Its series are kept, without a library. 404 for a library hidden from the caller.
+async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    caller.require(Permission::DeleteLibraries)?;
+    let visibility = caller.visibility;
+    let (library, orphans) = state
+        .db
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<_> {
+                let library = find_visible(connection, visibility, id)?;
+                // Hidden ones included: they lose it all the same.
+                let orphans: Vec<i64> = diesel::update(series::table.filter(series::library_id.eq(id)))
+                    .set(series::library_id.eq(None::<i64>))
+                    .returning(series::id)
+                    .get_results(connection)?;
+                diesel::delete(libraries::table.find(id)).execute(connection)?;
+                Ok((library, orphans))
+            })
+        })
+        .await?;
+    tracing::info!(
+        "{} deleted library {id} ({}), {} series left without one",
+        caller.log_name(),
+        LogName::library(id, sanitize(&library.name)),
+        orphans.len()
+    );
+    state.hub.notify(
+        Audience::Permission(Permission::ReadLibraries),
+        Notification::LibraryDeleted(id),
+    );
+    // Every serie of the library lost it.
+    state.hub.series_updated(orphans);
+    Ok(StatusCode::NO_CONTENT)
+}

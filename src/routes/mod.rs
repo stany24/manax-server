@@ -1,6 +1,7 @@
 mod auth;
 mod chapters;
 mod features;
+mod libraries;
 mod notifications;
 mod save_points;
 mod serie_edit;
@@ -30,6 +31,7 @@ pub fn router(state: AppState) -> Router {
             .merge(users::routes())
             .merge(notifications::routes())
             .merge(save_points::routes())
+            .merge(libraries::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),
     )

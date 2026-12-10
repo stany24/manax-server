@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderValue, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -10,11 +10,14 @@ use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::chapter::{ChapterDto, PageSizeDto};
 use manax_library::dto::permission::Permission;
+use manax_library::logging::LogName;
+use manax_library::notification::Notification;
 
 use super::MAX_LOOKUP;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files::{self, PageError};
+use crate::hub::Audience;
 use crate::rate_limit::PagesPermit;
 use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
@@ -23,7 +26,8 @@ use crate::visibility::visible_serie_ids;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/chapters/lookup", post(lookup))
-        .route("/api/chapters/{id}", get(one))
+        .route("/api/chapters/{id}", get(one).delete(delete))
+        .route("/api/chapters/{id}/archive", get(archive))
         .route("/api/chapters/{id}/page-sizes", get(page_sizes))
         .route("/api/chapters/{id}/pages/{number}", get(page))
 }
@@ -129,6 +133,73 @@ fn page_error(chapter: i64, error: PageError) -> ApiError {
             ApiError::internal()
         }
     }
+}
+
+/// The cbz itself, with ranges and ETag revalidation. Rate limited per address, like the pages.
+async fn archive(
+    _: PagesPermit,
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    caller.require(Permission::ReadChapters)?;
+    let path = chapter_file(&state, &caller, id).await?;
+    files::serve_file(&path, "application/x-cbz", &headers)
+        .await
+        .map_err(|error| page_error(id, error.into()))?
+        .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterFileDoesNotExist))
+}
+
+/// With its file. 503 `ServerBusy` while the serie folder is held.
+async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    caller.require(Permission::DeleteChapters)?;
+    let visibility = caller.visibility;
+    let serie_id: i64 = state
+        .db
+        .run(move |connection| -> ApiResult<i64> {
+            chapters::table
+                .find(id)
+                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+                .select(chapters::serie_id)
+                .first(connection)
+                .optional()?
+                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
+        })
+        .await?;
+    let _folder = state.serie_folders.hold(serie_id).await?;
+    // Looked up once the folder is held: the serie may have moved to another save point meanwhile.
+    let path = chapter_file(&state, &caller, id).await?;
+    let number: i64 = state
+        .db
+        .run(move |connection| -> ApiResult<i64> {
+            diesel::delete(chapters::table.find(id))
+                .returning(chapters::number)
+                .get_result(connection)
+                .optional()?
+                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
+        })
+        .await?;
+    match tokio::fs::remove_file(&path).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::error!(
+            chapter = id,
+            %error,
+            "deleting {} failed",
+            LogName::path(path.to_string_lossy())
+        ),
+    }
+    tracing::info!(
+        "{} deleted chapter {number} of serie {serie_id} ({id})",
+        caller.log_name()
+    );
+    state.hub.notify(
+        Audience::Permission(Permission::ReadChapters),
+        Notification::ChapterRemoved(id),
+    );
+    state.hub.series_updated(vec![serie_id]);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The size of every page, in page order, so a reader can lay the chapter out before any image arrives.

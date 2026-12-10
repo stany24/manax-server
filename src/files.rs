@@ -2,16 +2,18 @@
 //! extension}` (`.cbz`), whose pages are `{index}.{image extension}`.
 
 use std::cmp::Ordering;
-use std::fs::File;
-use std::io::{BufReader, Read};
+use std::fs::{File, Metadata};
+use std::io::{BufReader, Read, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use axum::body::Body;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use manax_library::dto::chapter::PageSizeDto;
 use manax_library::dto::setting::{ArchiveFormat, ImageFormat};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::ReaderStream;
 use zip::ZipArchive;
 
 pub fn serie_folder(save_point: &str, serie_id: i64) -> PathBuf {
@@ -155,6 +157,68 @@ pub fn sniff_media_type(bytes: &[u8]) -> &'static str {
     }
 }
 
+/// What a client revalidates its copy of a file against: both change whenever the file is rewritten.
+struct Validators {
+    etag: String,
+    modified: SystemTime,
+}
+
+impl Validators {
+    fn of(metadata: &Metadata) -> Self {
+        let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let since_epoch = modified.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        Self {
+            etag: format!("\"{:x}-{:x}\"", since_epoch.as_nanos(), metadata.len()),
+            modified,
+        }
+    }
+
+    /// Whether the client's copy is current. `If-Modified-Since` counts only without `If-None-Match`.
+    fn is_current(&self, request: &HeaderMap) -> bool {
+        match text(request, header::IF_NONE_MATCH) {
+            Some(tags) => tags
+                .split(',')
+                .map(str::trim)
+                .any(|tag| tag == "*" || tag.trim_start_matches("W/") == self.etag),
+            None => text(request, header::IF_MODIFIED_SINCE)
+                .and_then(|date| httpdate::parse_http_date(date).ok())
+                .is_some_and(|date| seconds(self.modified) <= seconds(date)),
+        }
+    }
+
+    /// Whether a range may be answered: with `If-Range`, only if the client's part is of this very file.
+    fn allows_range(&self, request: &HeaderMap) -> bool {
+        text(request, header::IF_RANGE)
+            .is_none_or(|validator| validator == self.etag || validator == httpdate::fmt_http_date(self.modified))
+    }
+
+    fn headers(&self) -> [(HeaderName, HeaderValue); 3] {
+        [
+            (header::ETAG, header_value(&self.etag)),
+            (
+                header::LAST_MODIFIED,
+                header_value(&httpdate::fmt_http_date(self.modified)),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache")),
+        ]
+    }
+}
+
+fn text(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+    headers.get(name)?.to_str().ok()
+}
+
+fn header_value(value: &str) -> HeaderValue {
+    HeaderValue::from_str(value).expect("ASCII header")
+}
+
+/// HTTP dates have no fraction of a second.
+fn seconds(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 /// Serves a file of the disk with ETag and Last-Modified, answering 304 when the client's copy is current.
 /// None when the file does not exist.
 pub async fn serve_image(path: &Path, request_headers: &HeaderMap) -> std::io::Result<Option<Response>> {
@@ -164,19 +228,9 @@ pub async fn serve_image(path: &Path, request_headers: &HeaderMap) -> std::io::R
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let since_epoch = modified.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    let etag = format!("\"{:x}-{:x}\"", since_epoch.as_nanos(), metadata.len());
-    let etag_value = HeaderValue::from_str(&etag).expect("hexadecimal ETag");
-
-    let matches = request_headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.split(',').any(|tag| tag.trim().trim_start_matches("W/") == etag));
-    if matches {
-        return Ok(Some(
-            (StatusCode::NOT_MODIFIED, [(header::ETAG, etag_value)]).into_response(),
-        ));
+    let validators = Validators::of(&metadata);
+    if validators.is_current(request_headers) {
+        return Ok(Some((StatusCode::NOT_MODIFIED, validators.headers()).into_response()));
     }
 
     let bytes = match tokio::fs::read(path).await {
@@ -184,16 +238,106 @@ pub async fn serve_image(path: &Path, request_headers: &HeaderMap) -> std::io::R
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let headers = [
-        (header::CONTENT_TYPE, HeaderValue::from_static(sniff_media_type(&bytes))),
-        (header::ETAG, etag_value),
-        (
-            header::LAST_MODIFIED,
-            HeaderValue::from_str(&httpdate::fmt_http_date(modified)).expect("HTTP date"),
+    let content_type = [(header::CONTENT_TYPE, HeaderValue::from_static(sniff_media_type(&bytes)))];
+    Ok(Some(
+        (validators.headers(), content_type, Body::from(bytes)).into_response(),
+    ))
+}
+
+/// What a `Range` header asks of a file.
+#[derive(Debug, PartialEq, Eq)]
+enum ByteRange {
+    /// All of it: no usable range. Several ranges at once are not served as such.
+    Whole,
+    /// From the first to the last byte, both included.
+    Part(u64, u64),
+    /// Starts past the end.
+    Unsatisfiable,
+}
+
+fn byte_range(value: &str, length: u64) -> ByteRange {
+    let number = |digits: &str| {
+        let valid = !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit());
+        valid.then(|| digits.parse::<u64>().ok()).flatten()
+    };
+    let Some((first, last)) = value
+        .strip_prefix("bytes=")
+        .and_then(|range| range.trim().split_once('-'))
+    else {
+        return ByteRange::Whole;
+    };
+    if first.is_empty() {
+        // The last `n` bytes.
+        return match number(last) {
+            Some(0) => ByteRange::Unsatisfiable,
+            Some(_) if length == 0 => ByteRange::Unsatisfiable,
+            Some(n) => ByteRange::Part(length.saturating_sub(n), length - 1),
+            None => ByteRange::Whole,
+        };
+    }
+    let (Some(first), true) = (number(first), last.is_empty() || number(last).is_some()) else {
+        return ByteRange::Whole;
+    };
+    let last = number(last);
+    if last.is_some_and(|last| last < first) {
+        ByteRange::Whole
+    } else if first >= length {
+        ByteRange::Unsatisfiable
+    } else {
+        ByteRange::Part(first, last.map_or(length - 1, |last| last.min(length - 1)))
+    }
+}
+
+/// Streams a file of the disk, with ETag and Last-Modified: 304 when the client's copy is current, one byte range
+/// (206, or 416 past the end) so a large download can be resumed. None when the file does not exist.
+pub async fn serve_file(
+    path: &Path,
+    content_type: &'static str,
+    request_headers: &HeaderMap,
+) -> std::io::Result<Option<Response>> {
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    // Of the opened file: it stays the one sent even if it is replaced meanwhile.
+    let metadata = file.metadata().await?;
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let validators = Validators::of(&metadata);
+    if validators.is_current(request_headers) {
+        return Ok(Some((StatusCode::NOT_MODIFIED, validators.headers()).into_response()));
+    }
+
+    let length = metadata.len();
+    let range = text(request_headers, header::RANGE)
+        .filter(|_| validators.allows_range(request_headers))
+        .map_or(ByteRange::Whole, |value| byte_range(value, length));
+    let (status, first, size, content_range) = match range {
+        ByteRange::Whole => (StatusCode::OK, 0, length, None),
+        ByteRange::Part(first, last) => (
+            StatusCode::PARTIAL_CONTENT,
+            first,
+            last - first + 1,
+            Some(format!("bytes {first}-{last}/{length}")),
         ),
-        (header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache")),
-    ];
-    Ok(Some((headers, Body::from(bytes)).into_response()))
+        ByteRange::Unsatisfiable => {
+            let content_range = [(header::CONTENT_RANGE, header_value(&format!("bytes */{length}")))];
+            return Ok(Some((StatusCode::RANGE_NOT_SATISFIABLE, content_range).into_response()));
+        }
+    };
+    file.seek(SeekFrom::Start(first)).await?;
+    let body = Body::from_stream(ReaderStream::new(file.take(size)));
+    let mut response = (status, validators.headers(), body).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Some(content_range) = content_range {
+        headers.insert(header::CONTENT_RANGE, header_value(&content_range));
+    }
+    Ok(Some(response))
 }
 
 /// Orders names as people do: `2.webp` before `10.webp`.
@@ -259,6 +403,28 @@ mod tests {
         );
         assert_eq!(chapter_page(4, ImageFormat::Webp), "4.webp");
         assert_eq!(chapter_page(0, ImageFormat::Jpeg), "0.jpeg");
+    }
+
+    #[test]
+    fn reads_one_byte_range() {
+        use ByteRange::{Part, Unsatisfiable, Whole};
+        for (value, expected) in [
+            ("bytes=0-3", Part(0, 3)),
+            ("bytes=4-", Part(4, 9)),
+            ("bytes=4-100", Part(4, 9)),
+            ("bytes=-3", Part(7, 9)),
+            ("bytes=-30", Part(0, 9)),
+            ("bytes=10-", Unsatisfiable),
+            ("bytes=-0", Unsatisfiable),
+            ("bytes=5-4", Whole),
+            ("bytes=0-1,3-4", Whole),
+            ("bytes=+1-2", Whole),
+            ("bytes=-", Whole),
+            ("items=0-1", Whole),
+        ] {
+            assert_eq!(byte_range(value, 10), expected, "{value}");
+        }
+        assert_eq!(byte_range("bytes=-1", 0), Unsatisfiable);
     }
 
     #[test]

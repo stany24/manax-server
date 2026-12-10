@@ -25,7 +25,7 @@ use crate::logging::sanitize;
 use crate::schema::{age_ratings, alternative_titles, libraries, save_points, serie_relations, series, similar_series};
 use crate::state::AppState;
 use crate::storage::{self, SERIE_FOLDER_WAIT};
-use crate::visibility::{Visibility, visible_serie_ids, visible_series};
+use crate::visibility::{Visibility, visible_libraries, visible_serie_ids, visible_series};
 
 /// A serie named twice with two different types: a pair of series stands in one relation only.
 fn has_conflicting_relations(relations: &[SerieRelationDto]) -> bool {
@@ -182,9 +182,8 @@ fn store_update(
 ) -> ApiResult<Vec<i64>> {
     let now = Utc::now();
     let library_id = match update.library_id {
-        Some(library) => libraries::table
-            .find(library)
-            .filter(visible_library(visibility))
+        Some(library) => visible_libraries(visibility)
+            .filter(libraries::id.eq(library))
             .select(libraries::id)
             .first::<i64>(connection)
             .optional()?,
@@ -251,25 +250,6 @@ fn store_update(
     )?;
     store_relations(connection, visibility, id, &update.relations, &linkable)?;
     store_similar(connection, visibility, id, &update.similar_serie_ids, &linkable)
-}
-
-type LibraryFilter =
-    Box<dyn BoxableExpression<libraries::table, diesel::sqlite::Sqlite, SqlType = diesel::sql_types::Bool>>;
-
-/// The age-rating rule of [`crate::visibility`] on libraries.
-fn visible_library(visibility: Visibility) -> LibraryFilter {
-    match visibility {
-        Visibility::Everything => Box::new(diesel::dsl::sql::<diesel::sql_types::Bool>("1")),
-        Visibility::UpTo(limit) => Box::new(
-            libraries::age_rating_id.is_null().or(libraries::age_rating_id
-                .eq_any(
-                    age_ratings::table
-                        .filter(age_ratings::value.le(limit))
-                        .select(age_ratings::id.nullable()),
-                )
-                .assume_not_null()),
-        ),
-    }
 }
 
 /// Those of these ids naming another serie the editor may see.

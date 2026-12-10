@@ -7,6 +7,7 @@ use crate::features::Features;
 use crate::hub::Hub;
 use crate::rate_limit::RateLimiter;
 use crate::settings::Settings;
+use crate::tasks::Tasks;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -20,14 +21,18 @@ pub struct AppState {
     pub hub: Hub,
     /// The chapter pages, per client address.
     pub pages: Arc<RateLimiter>,
+    /// The background task queue.
+    pub tasks: Tasks,
 }
 
 impl AppState {
-    /// Needs a Tokio runtime, for the hub's task.
+    /// Needs a Tokio runtime, for the hub's task and the background tasks.
     pub fn new(db: Database, config: Config, settings: Settings, features: Features) -> Self {
         let features = Arc::new(features);
+        let hub = Hub::new(db.clone(), features.clone());
         Self {
-            hub: Hub::new(db.clone(), features.clone()),
+            tasks: Tasks::new(hub.clone()),
+            hub,
             features,
             db,
             tokens: Arc::new(TokenStore::default()),

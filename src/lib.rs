@@ -14,6 +14,7 @@ pub mod routes;
 pub mod schema;
 pub mod settings;
 pub mod state;
+pub mod tasks;
 pub mod visibility;
 
 pub use routes::router;

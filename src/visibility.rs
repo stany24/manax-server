@@ -1,7 +1,7 @@
 //! The age-rating rule: an unrated serie is seen by everyone, a rated one by callers whose limit is at least its
 //! rating's value. Series are read through [`visible_series`], and what hangs off a serie is kept to
 //! [`visible_serie_ids`], so no query can leave the rule out. Libraries are rated themselves, by the same rule:
-//! [`visible_libraries`]. `Visibility::Everything` is for work that must cover
+//! [`visible_libraries`], and so are tags: [`visible_tags`]. `Visibility::Everything` is for work that must cover
 //! what the caller cannot see.
 
 use diesel::dsl::sql;
@@ -9,7 +9,7 @@ use diesel::prelude::*;
 use diesel::sql_types::Bool;
 use diesel::sqlite::Sqlite;
 
-use crate::schema::{age_ratings, libraries, series};
+use crate::schema::{age_ratings, libraries, series, tags};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
@@ -64,4 +64,31 @@ fn library_filter(visibility: Visibility) -> LibraryFilter {
 /// The libraries the caller may see.
 pub fn visible_libraries(visibility: Visibility) -> libraries::BoxedQuery<'static, Sqlite> {
     libraries::table.filter(library_filter(visibility)).into_boxed()
+}
+
+type TagFilter = Box<dyn BoxableExpression<tags::table, Sqlite, SqlType = Bool>>;
+
+fn tag_filter(visibility: Visibility) -> TagFilter {
+    match visibility {
+        Visibility::Everything => Box::new(sql::<Bool>("1")),
+        Visibility::UpTo(limit) => Box::new(
+            tags::age_rating_id.is_null().or(tags::age_rating_id
+                .eq_any(
+                    age_ratings::table
+                        .filter(age_ratings::value.le(limit))
+                        .select(age_ratings::id.nullable()),
+                )
+                .assume_not_null()),
+        ),
+    }
+}
+
+/// The tags the caller may see.
+pub fn visible_tags(visibility: Visibility) -> tags::BoxedQuery<'static, Sqlite> {
+    tags::table.filter(tag_filter(visibility)).into_boxed()
+}
+
+/// The ids of the tags the caller may see, to filter the tags of a serie with `tag_id.eq_any(...)`.
+pub fn visible_tag_ids(visibility: Visibility) -> tags::BoxedQuery<'static, Sqlite, diesel::sql_types::BigInt> {
+    visible_tags(visibility).select(tags::id)
 }

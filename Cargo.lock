@@ -859,6 +859,7 @@ dependencies = [
  "imagesize",
  "libsqlite3-sys",
  "manax-library",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

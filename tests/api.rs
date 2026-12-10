@@ -16,6 +16,7 @@ use manax_library::ErrorCode;
 use manax_library::dto::chapter::{ChapterDto, PageSizeDto};
 use manax_library::dto::feature::{Feature, FeatureType};
 use manax_library::dto::permission::Permission;
+use manax_library::dto::save_point::SavePointDto;
 use manax_library::dto::serie::SerieDto;
 use manax_library::dto::setting::{ImageFormat, SettingsDataDto};
 use manax_library::dto::user::{UserDto, UserLoginResultDto, UserRole};
@@ -1966,4 +1967,98 @@ async fn user_events_reach_the_user_readers_and_permission_changes_the_user() {
         events(&mut reader_socket).await,
         [json!({ "type": "PermissionModified", "payload": [11] })]
     );
+}
+
+#[tokio::test]
+async fn save_points_are_created_read_and_listed() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = Some(owner.access_token.as_str());
+    let folder = server.dir.path().join("other");
+    std::fs::create_dir(&folder).unwrap();
+
+    // Written with a trailing separator and a dot: stored one way.
+    let answer = server
+        .call(
+            Method::POST,
+            "/api/save-points",
+            token,
+            Some(json!({ "path": format!("{}/./", folder.display()) })),
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::CREATED);
+    let id: i64 = answer.json();
+    assert_eq!(answer.headers[header::LOCATION], format!("/api/save-points/{id}"));
+
+    let ids: Vec<i64> = server.call(Method::GET, "/api/save-points", token, None).await.json();
+    assert_eq!(ids, vec![server.save_point_id, id]);
+    let save_point: SavePointDto = server
+        .call(Method::GET, &format!("/api/save-points/{id}"), token, None)
+        .await
+        .json();
+    assert_eq!(save_point.path, folder.to_string_lossy());
+    server
+        .call(Method::GET, "/api/save-points/999", token, None)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::SavePointDoesNotExist);
+}
+
+#[tokio::test]
+async fn missing_relative_duplicate_and_nested_save_points_are_refused() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = Some(owner.access_token.as_str());
+    let inner = server.save_point.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    let post = |path: String| server.call(Method::POST, "/api/save-points", token, Some(json!({ "path": path })));
+
+    post(server.dir.path().join("missing").to_string_lossy().into_owned())
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::SavePointPathDoesNotExist);
+    post("save".to_owned())
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::SavePointPathDoesNotExist);
+    post(format!("{}/", server.save_point.display()))
+        .await
+        .assert_refused(StatusCode::CONFLICT, ErrorCode::SavePointAlreadyExists);
+    post(inner.to_string_lossy().into_owned())
+        .await
+        .assert_refused(StatusCode::CONFLICT, ErrorCode::SavePointCannotBeNested);
+    post(server.dir.path().to_string_lossy().into_owned())
+        .await
+        .assert_refused(StatusCode::CONFLICT, ErrorCode::SavePointCannotBeNested);
+    // A link does not hide that it lies inside one.
+    let link = server.dir.path().join("link");
+    std::os::unix::fs::symlink(&inner, &link).unwrap();
+    post(link.to_string_lossy().into_owned())
+        .await
+        .assert_refused(StatusCode::CONFLICT, ErrorCode::SavePointCannotBeNested);
+
+    let ids: Vec<i64> = server.call(Method::GET, "/api/save-points", token, None).await.json();
+    assert_eq!(ids, vec![server.save_point_id]);
+}
+
+#[tokio::test]
+async fn save_points_need_their_permissions() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    server
+        .add_user("reader", PASSWORD, "Adult", &[Permission::ReadSavePoints])
+        .await;
+    let reader = server.sign_in("reader", PASSWORD).await;
+    let token = Some(reader.access_token.as_str());
+
+    let ids: Vec<i64> = server.call(Method::GET, "/api/save-points", token, None).await.json();
+    assert_eq!(ids, vec![server.save_point_id]);
+    let folder = server.dir.path().join("other");
+    std::fs::create_dir(&folder).unwrap();
+    server
+        .call(
+            Method::POST,
+            "/api/save-points",
+            token,
+            Some(json!({ "path": folder.to_string_lossy() })),
+        )
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
 }

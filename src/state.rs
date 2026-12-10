@@ -7,6 +7,7 @@ use crate::features::Features;
 use crate::hub::Hub;
 use crate::rate_limit::RateLimiter;
 use crate::settings::Settings;
+use crate::storage::SerieFolders;
 use crate::tasks::Tasks;
 
 #[derive(Clone)]
@@ -23,6 +24,8 @@ pub struct AppState {
     pub pages: Arc<RateLimiter>,
     /// The background task queue.
     pub tasks: Tasks,
+    /// Held by anything writing in the folder of a serie.
+    pub serie_folders: SerieFolders,
 }
 
 impl AppState {
@@ -39,6 +42,7 @@ impl AppState {
             config: Arc::new(config),
             settings: Arc::new(settings),
             pages: Arc::new(RateLimiter::pages()),
+            serie_folders: SerieFolders::default(),
         }
     }
 }

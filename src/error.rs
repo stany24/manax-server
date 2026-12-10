@@ -35,6 +35,15 @@ impl ApiError {
         Self::new(StatusCode::UNAUTHORIZED, code)
     }
 
+    pub fn conflict(code: ErrorCode) -> Self {
+        Self::new(StatusCode::CONFLICT, code)
+    }
+
+    /// 503 `ServerBusy`: the client may try again.
+    pub fn busy() -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::ServerBusy)
+    }
+
     pub fn forbidden() -> Self {
         Self::new(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission)
     }
@@ -104,7 +113,7 @@ impl From<diesel::result::Error> for ApiError {
 impl From<diesel::r2d2::PoolError> for ApiError {
     fn from(error: diesel::r2d2::PoolError) -> Self {
         tracing::error!(%error, "no database connection");
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::ServerBusy)
+        Self::busy()
     }
 }
 

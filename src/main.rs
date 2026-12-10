@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
@@ -72,6 +72,7 @@ async fn serve(database: Database, config: Config) -> ExitCode {
         let mut interval = tokio::time::interval(SWEEP_PERIOD);
         loop {
             interval.tick().await;
+            sweeper.pages.sweep(Instant::now());
             let tokens = sweeper.tokens.clone();
             if let Err(error) = sweeper
                 .db

@@ -47,7 +47,33 @@ impl ApiError {
         self.retry_after = Some(wait);
         self
     }
+
+    /// For the refusals answered without an `ApiError`, by the framework (a body that cannot be read, a method a
+    /// route does not take...): the error code of their status. Unprocessable JSON is a 400, as in the C# server.
+    pub fn for_status(status: StatusCode) -> Self {
+        let code = match status {
+            StatusCode::UNAUTHORIZED => ErrorCode::TokenRequired,
+            StatusCode::FORBIDDEN => ErrorCode::TokenDoesNotHavePermission,
+            StatusCode::NOT_FOUND => ErrorCode::EndpointDoesNotExist,
+            StatusCode::METHOD_NOT_ALLOWED => ErrorCode::MethodNotAllowed,
+            StatusCode::PAYLOAD_TOO_LARGE => ErrorCode::RequestTooLarge,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => ErrorCode::UnsupportedMediaType,
+            StatusCode::TOO_MANY_REQUESTS => ErrorCode::TooManyRequests,
+            StatusCode::SERVICE_UNAVAILABLE => ErrorCode::ServerBusy,
+            status if status.is_server_error() => ErrorCode::InternalServerError,
+            _ => ErrorCode::InvalidRequest,
+        };
+        let status = match status {
+            StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
+            status => status,
+        };
+        Self::new(status, code)
+    }
 }
+
+/// Marks the responses of an `ApiError`, which the pipeline leaves as they are (see [`crate::pipeline`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Answered;
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -57,6 +83,7 @@ impl IntoResponse for ApiError {
             self.code.code().to_string(),
         )
             .into_response();
+        response.extensions_mut().insert(Answered);
         if let Some(wait) = self.retry_after {
             let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
             response

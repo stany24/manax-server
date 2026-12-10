@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::auth::tokens::TokenStore;
 use crate::config::Config;
 use crate::db::Database;
+use crate::hub::Hub;
 use crate::rate_limit::RateLimiter;
 use crate::settings::Settings;
 
@@ -12,13 +13,17 @@ pub struct AppState {
     pub tokens: Arc<TokenStore>,
     pub config: Arc<Config>,
     pub settings: Arc<Settings>,
+    /// The push channel's connections and fan-out.
+    pub hub: Hub,
     /// The chapter pages, per client address.
     pub pages: Arc<RateLimiter>,
 }
 
 impl AppState {
+    /// Needs a Tokio runtime, for the hub's task.
     pub fn new(db: Database, config: Config, settings: Settings) -> Self {
         Self {
+            hub: Hub::new(db.clone(), config.age_rating),
             db,
             tokens: Arc::new(TokenStore::default()),
             config: Arc::new(config),

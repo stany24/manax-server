@@ -319,6 +319,11 @@ async fn sign_out(
             Ok(())
         })
         .await?;
+    if everywhere {
+        state.hub.disconnect_user(caller.user_id());
+    } else {
+        state.hub.disconnect_session(caller.token.session_id);
+    }
     tracing::info!(
         "User {} logged out from {} (everywhere: {everywhere})",
         caller.log_name(),
@@ -400,6 +405,7 @@ async fn change_password(
             Ok((tokens.sign_in(connection, user.id)?, user))
         })
         .await?;
+    state.hub.disconnect_user(user.id);
     tracing::info!(
         "User {} changed their password from {}",
         LogName::user(user.id, sanitize(&user.username)),

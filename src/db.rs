@@ -9,7 +9,7 @@ use diesel::prelude::*;
 use diesel::r2d2::{ConnectionManager, CustomizeConnection, Pool, PoolError, PooledConnection};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
-use crate::schema::age_ratings;
+use crate::schema::{age_ratings, person_roles};
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 const POOL_SIZE: u32 = 8;
@@ -86,6 +86,16 @@ fn seed(connection: &mut SqliteConnection) -> QueryResult<()> {
                 (age_ratings::name.eq("Everyone"), age_ratings::value.eq(0)),
                 (age_ratings::name.eq("Teen"), age_ratings::value.eq(12)),
                 (age_ratings::name.eq("Adult"), age_ratings::value.eq(18)),
+            ])
+            .execute(connection)?;
+    }
+    let roles: i64 = person_roles::table.count().get_result(connection)?;
+    if roles == 0 {
+        diesel::insert_into(person_roles::table)
+            .values(&[
+                person_roles::name.eq("author"),
+                person_roles::name.eq("writer"),
+                person_roles::name.eq("artist"),
             ])
             .execute(connection)?;
     }

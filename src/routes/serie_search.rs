@@ -1,5 +1,5 @@
-//! `POST api/series/search`, the C# `SerieQueries.Matching`. Tags hidden from the caller match no filter. Person and
-//! rank filters are accepted and ignored until those tables exist (manax-server#14, #24).
+//! `POST api/series/search`, the C# `SerieQueries.Matching`. Tags hidden from the caller match no filter. Rank filters
+//! are accepted and ignored until that table exists (manax-server#24).
 
 use std::collections::HashMap;
 
@@ -12,7 +12,7 @@ use manax_library::dto::search::{ReadStatus, Search};
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
-use crate::schema::{alternative_titles, chapters, reads, serie_tags, series};
+use crate::schema::{alternative_titles, chapters, reads, serie_persons, serie_tags, series};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_series, visible_tag_ids};
 
@@ -68,6 +68,24 @@ fn matching(
                     .filter(serie_tags::tag_id.eq_any(search.excluded_tags.clone()))
                     .filter(serie_tags::tag_id.eq_any(visible_tag_ids(visibility)))
                     .select(serie_tags::serie_id),
+            ),
+        );
+    }
+    if !search.included_persons.is_empty() {
+        query = query.filter(
+            series::id.eq_any(
+                serie_persons::table
+                    .filter(serie_persons::person_id.eq_any(search.included_persons.clone()))
+                    .select(serie_persons::serie_id),
+            ),
+        );
+    }
+    if !search.excluded_persons.is_empty() {
+        query = query.filter(
+            series::id.ne_all(
+                serie_persons::table
+                    .filter(serie_persons::person_id.eq_any(search.excluded_persons.clone()))
+                    .select(serie_persons::serie_id),
             ),
         );
     }

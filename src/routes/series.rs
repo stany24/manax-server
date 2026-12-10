@@ -11,8 +11,11 @@ use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::read::ReadDto;
-use manax_library::dto::serie::{AlternativeTitleDto, SerieDto, SerieRelationDto, SerieRelationType, Status};
+use manax_library::dto::serie::{
+    AlternativeTitleDto, SerieDto, SeriePersonDto, SerieRelationDto, SerieRelationType, Status,
+};
 
+use super::persons::serie_person_pairs;
 use super::tags::serie_tag_pairs;
 use super::{MAX_LOOKUP, serie_edit, serie_search};
 use crate::auth::Caller;
@@ -60,13 +63,14 @@ struct Links {
     relations: Vec<SerieRelationDto>,
     similar_serie_ids: Vec<i64>,
     tag_ids: Vec<i64>,
+    persons: Vec<SeriePersonDto>,
 }
 
 impl Serie {
     fn into_dto(self, chapter_count: i64, links: Links) -> SerieDto {
         SerieDto {
             id: self.id,
-            persons: Vec::new(),
+            persons: links.persons,
             tag_ids: links.tag_ids,
             library_id: self.library_id,
             title: self.title,
@@ -103,7 +107,7 @@ pub(crate) fn relation_type_of(stored: i32) -> SerieRelationType {
     }
 }
 
-/// The alternative titles, relations, similar series and tags of these series, links to series and tags hidden from
+/// The alternative titles, relations, similar series, tags and credits of these series, links to series and tags hidden from
 /// the caller left out.
 fn load_links(
     connection: &mut SqliteConnection,
@@ -149,6 +153,9 @@ fn load_links(
     }
     for (serie_id, tag_id) in serie_tag_pairs(connection, visibility, ids)? {
         links.entry(serie_id).or_default().tag_ids.push(tag_id);
+    }
+    for (serie_id, credit) in serie_person_pairs(connection, ids)? {
+        links.entry(serie_id).or_default().persons.push(credit);
     }
     for serie in links.values_mut() {
         serie.similar_serie_ids.sort_unstable();

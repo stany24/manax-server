@@ -17,6 +17,7 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use super::age_ratings::{SeriesToRate, refresh_series};
+use super::persons::store_serie_persons;
 use super::series::{is_visible, similar_pairs};
 use super::tags::store_serie_tags;
 use crate::auth::Caller;
@@ -136,8 +137,8 @@ pub async fn create(
 }
 
 /// Metadata, tags, alternative titles, a manual age rating, and while the `RelatedSeries` feature is on its relations
-/// and similar series. Tags hidden from the editor stay. Persons are not stored yet (manax-server#14). Unless rated by
-/// hand, it is rerated from its tags and library, hidden from the editor or not.
+/// and similar series. Tags hidden from the editor stay; credits naming an unknown person or role are dropped. Unless
+/// rated by hand, it is rerated from its tags and library, hidden from the editor or not.
 pub async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -148,9 +149,9 @@ pub async fn update(
     let visibility = caller.visibility;
     let update_links = state.features.is_enabled(FeatureType::RelatedSeries);
     let title = update.title.clone();
-    let changed_similar = state
+    let (changed_similar, changed_persons) = state
         .db
-        .run(move |connection| -> ApiResult<Vec<i64>> {
+        .run(move |connection| -> ApiResult<(Vec<i64>, Vec<i64>)> {
             connection.immediate_transaction(|connection| {
                 if !is_visible(connection, visibility, id)? {
                     return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
@@ -158,9 +159,10 @@ pub async fn update(
                 if update.title.trim().is_empty() || has_conflicting_relations(&update.relations) {
                     return Err(ApiError::bad_request(ErrorCode::InvalidSerieData));
                 }
+                let changed_persons = store_serie_persons(connection, id, &update.persons)?;
                 let changed_similar = store_update(connection, visibility, id, update, update_links)?;
                 refresh_series(connection, SeriesToRate::Ids(&[id]))?;
-                Ok(changed_similar)
+                Ok((changed_similar, changed_persons))
             })
         })
         .await?;
@@ -173,6 +175,10 @@ pub async fn update(
     state
         .hub
         .series_updated([id].into_iter().chain(changed_similar).collect());
+    // Their credits list the serie.
+    for person in changed_persons {
+        state.hub.person_updated(person);
+    }
     Ok(StatusCode::OK)
 }
 

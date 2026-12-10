@@ -14,6 +14,7 @@ use axum::extract::ws::Utf8Bytes;
 use diesel::prelude::*;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
+use manax_library::dto::person::PersonDto;
 use manax_library::dto::serie::SerieDto;
 use manax_library::dto::tag::TagDto;
 use manax_library::notification::{Notification, NotificationType};
@@ -22,6 +23,7 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use crate::db::{Connection, Database, DbError};
 use crate::features::Features;
+use crate::routes::persons::load_persons;
 use crate::routes::series::load_series;
 use crate::routes::tags::load_tag;
 use crate::schema::{age_ratings, chapters, libraries, series, tags, user_permissions, users};
@@ -67,6 +69,8 @@ enum Job {
     },
     /// Loaded as the event goes out, its series cut per reader. Readers it is now hidden from are told it is gone.
     TagUpdated(i64),
+    /// Loaded as the event goes out, its credits cut per reader to the series they may see.
+    PersonUpdated(i64),
 }
 
 struct Registered {
@@ -116,6 +120,10 @@ impl Hub {
 
     pub fn tag_updated(&self, id: i64) {
         self.enqueue(Job::TagUpdated(id));
+    }
+
+    pub fn person_updated(&self, id: i64) {
+        self.enqueue(Job::PersonUpdated(id));
     }
 
     fn enqueue(&self, job: Job) {
@@ -204,6 +212,7 @@ fn job_kind(job: &Job) -> NotificationType {
         Job::Series { updated: true, .. } => NotificationType::SerieUpdated,
         Job::Series { updated: false, .. } => NotificationType::SerieCreated,
         Job::TagUpdated(_) => NotificationType::TagUpdated,
+        Job::PersonUpdated(_) => NotificationType::PersonUpdated,
     }
 }
 
@@ -270,7 +279,49 @@ fn resolve(connection: &mut Connection, job: Job, users: &[i64], age_rating: boo
             let audience = AgeRatingAudience::load(connection, age_rating, &users)?;
             tag_outgoing(connection, &audience, users, tag)
         }
+        Job::PersonUpdated(id) => {
+            let users = holding(connection, Permission::ReadPersons, users)?;
+            if users.is_empty() {
+                return Ok(Vec::new());
+            }
+            let Some(person) = load_persons(connection, Visibility::Everything, Some(&[id]))?.pop() else {
+                // Deleted since: its deletion went out already.
+                return Ok(Vec::new());
+            };
+            let audience = AgeRatingAudience::load(connection, age_rating, &users)?;
+            person_outgoing(connection, &audience, users, person)
+        }
     }
+}
+
+/// The person to every reader, their credits cut to the series each may see.
+fn person_outgoing(
+    connection: &mut Connection,
+    audience: &AgeRatingAudience,
+    users: HashSet<i64>,
+    person: PersonDto,
+) -> Result<Vec<Outgoing>, DbError> {
+    let series = RatedIds {
+        ratings: rated_series(connection, audience, &person.serie_ids)?,
+        audience,
+    };
+    let mut cuts: HashMap<Vec<i64>, (PersonDto, HashSet<i64>)> = HashMap::new();
+    for user in users {
+        let mut cut = person.clone();
+        cut.serie_ids.retain(|id| series.can_see(user, *id));
+        cut.series.retain(|credit| series.can_see(user, credit.serie_id));
+        cuts.entry(cut.serie_ids.clone())
+            .or_insert_with(|| (cut, HashSet::new()))
+            .1
+            .insert(user);
+    }
+    Ok(cuts
+        .into_values()
+        .map(|(cut, readers)| Outgoing {
+            users: readers,
+            notification: Notification::PersonUpdated(cut),
+        })
+        .collect())
 }
 
 /// The tag to the readers who may see it, its series cut per reader; the others are told it is gone.

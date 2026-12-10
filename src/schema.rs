@@ -144,6 +144,31 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    persons (id) {
+        id -> BigInt,
+        first_name -> Text,
+        last_name -> Text,
+        pseudonym -> Text,
+        description -> Text,
+    }
+}
+
+diesel::table! {
+    person_roles (id) {
+        id -> BigInt,
+        name -> Text,
+    }
+}
+
+diesel::table! {
+    serie_persons (serie_id, person_id, person_role_id) {
+        serie_id -> BigInt,
+        person_id -> BigInt,
+        person_role_id -> BigInt,
+    }
+}
+
 diesel::joinable!(alternative_titles -> series (serie_id));
 diesel::joinable!(reads -> chapters (chapter_id));
 diesel::joinable!(reads -> users (user_id));
@@ -153,6 +178,9 @@ diesel::joinable!(libraries -> age_ratings (age_rating_id));
 diesel::joinable!(series -> age_ratings (age_rating_id));
 diesel::joinable!(series -> libraries (library_id));
 diesel::joinable!(series -> save_points (save_point_id));
+diesel::joinable!(serie_persons -> person_roles (person_role_id));
+diesel::joinable!(serie_persons -> persons (person_id));
+diesel::joinable!(serie_persons -> series (serie_id));
 diesel::joinable!(serie_tags -> series (serie_id));
 diesel::joinable!(serie_tags -> tags (tag_id));
 diesel::joinable!(sessions -> users (user_id));
@@ -166,8 +194,11 @@ diesel::allow_tables_to_appear_in_same_query!(
     chapters,
     libraries,
     login_attempts,
+    person_roles,
+    persons,
     reads,
     save_points,
+    serie_persons,
     serie_relations,
     serie_tags,
     series,

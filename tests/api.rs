@@ -5692,3 +5692,118 @@ async fn a_serie_folder_gone_stops_the_deletion() {
     assert_eq!(ids, vec![server.save_point_id, other_id]);
     assert!(!other.join(serie.to_string()).exists());
 }
+
+/// A `POST` of a chapter's form, the archive holding these pages.
+async fn post_chapter(server: &Server, uri: &str, token: &str, fields: &[(&str, String)], pages: usize) -> Answer {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for page in 0..pages {
+        zip.start_file(format!("{page}.png"), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&picture(40, 60, ImageFormat::Png)).unwrap();
+    }
+    let archive = zip.finish().unwrap().into_inner();
+
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        write!(
+            body,
+            "--part\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        )
+        .unwrap();
+    }
+    body.extend_from_slice(
+        b"--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"chapter.cbz\"\r\n\r\n",
+    );
+    body.extend(archive);
+    body.extend_from_slice(b"\r\n--part--\r\n");
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=part");
+    server.send(request.body(Body::from(body)).unwrap()).await
+}
+
+/// Polls the chapter of the serie until it has this many pages.
+async fn chapter_with_pages(server: &Server, serie: i64, pages: i64) -> (i64, chrono::DateTime<chrono::Utc>) {
+    for _ in 0..500 {
+        let found = server
+            .db
+            .run(move |c| {
+                chapters::table
+                    .filter(chapters::serie_id.eq(serie))
+                    .filter(chapters::number_of_pages.eq(pages))
+                    .select((chapters::id, chapters::creation))
+                    .first(c)
+                    .optional()
+                    .map_err(DbError::from)
+            })
+            .await
+            .unwrap();
+        if let Some(found) = found {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no chapter of {pages} pages");
+}
+
+#[tokio::test]
+async fn chapters_are_uploaded_and_replaced_in_the_background() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
+    let address = server.listen().await;
+    let mut socket = connect(address, &token).await;
+    let fields = [("SerieId", serie.to_string()), ("Number", "1".to_owned())];
+    let mut dated = fields.to_vec();
+    dated.push(("Creation", "2020-01-02T03:04:05Z".to_owned()));
+
+    post_chapter(&server, "/api/chapters/replacements", &token, &fields, 1)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
+    let accepted = post_chapter(&server, "/api/chapters", &token, &dated, 2).await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let (id, creation) = chapter_with_pages(&server, serie, 2).await;
+    assert_eq!(creation.to_rfc3339(), "2020-01-02T03:04:05+00:00");
+    let sizes = server
+        .call(
+            Method::GET,
+            &format!("/api/chapters/{id}/page-sizes"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(sizes.json::<Vec<Value>>().len(), 2);
+
+    post_chapter(&server, "/api/chapters", &token, &fields, 1)
+        .await
+        .assert_refused(StatusCode::CONFLICT, ErrorCode::ChapterAlreadyExists);
+
+    let accepted = post_chapter(&server, "/api/chapters/replacements", &token, &fields, 3).await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let (replaced, kept) = chapter_with_pages(&server, serie, 3).await;
+    assert_eq!((replaced, kept), (id, creation));
+
+    // An archive without a page fails in the background.
+    let fields = [("serieId", serie.to_string()), ("number", "2".to_owned())];
+    let accepted = post_chapter(&server, "/api/chapters", &token, &fields, 0).await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let mut seen = Vec::new();
+    while !["ChapterAdded", "ChapterUpdated", "ChapterUploadFailed", "SerieUpdated"]
+        .iter()
+        .all(|kind| seen.contains(&kind.to_string()))
+    {
+        let event = next(&mut socket).await.expect("closed");
+        seen.push(format!("{:?}", event.kind()));
+    }
+
+    let missing = [("SerieId", "999".to_owned()), ("Number", "1".to_owned())];
+    post_chapter(&server, "/api/chapters", &token, &missing, 1)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::SerieDoesNotExist);
+    post_chapter(&server, "/api/chapters", &token, &missing[..1], 1)
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
+}

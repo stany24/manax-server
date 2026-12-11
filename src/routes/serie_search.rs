@@ -1,5 +1,5 @@
 //! `POST api/series/search`, the C# `SerieQueries.Matching`. Tags hidden from the caller match no filter. Rank filters
-//! are accepted and ignored until that table exists (manax-server#24).
+//! are the caller's own ranks.
 
 use std::collections::HashMap;
 
@@ -12,7 +12,7 @@ use manax_library::dto::search::{ReadStatus, Search};
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
-use crate::schema::{alternative_titles, chapters, reads, serie_persons, serie_tags, series};
+use crate::schema::{alternative_titles, chapters, reads, serie_persons, serie_tags, series, user_ranks};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_series, visible_tag_ids};
 
@@ -105,6 +105,26 @@ fn matching(
             series::age_rating_id
                 .is_null()
                 .or(series::age_rating_id.ne_all(search.excluded_age_ratings.clone())),
+        );
+    }
+    if !search.included_ranks.is_empty() {
+        query = query.filter(
+            series::id.eq_any(
+                user_ranks::table
+                    .filter(user_ranks::user_id.eq(user_id))
+                    .filter(user_ranks::rank_id.eq_any(search.included_ranks.clone()))
+                    .select(user_ranks::serie_id),
+            ),
+        );
+    }
+    if !search.excluded_ranks.is_empty() {
+        query = query.filter(
+            series::id.ne_all(
+                user_ranks::table
+                    .filter(user_ranks::user_id.eq(user_id))
+                    .filter(user_ranks::rank_id.eq_any(search.excluded_ranks.clone()))
+                    .select(user_ranks::serie_id),
+            ),
         );
     }
     let text = search.query.trim();

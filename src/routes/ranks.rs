@@ -1,0 +1,299 @@
+//! Ranks (the C# `RankController`), gated by the `Ranks` feature: the scale (`api/ranks`) and the rank each user gave
+//! series (`api/me/ranks`). Names and values are unique.
+
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::{get, put};
+use axum::{Json, Router};
+use diesel::prelude::*;
+use diesel::result::{DatabaseErrorKind, Error as DieselError};
+use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
+use manax_library::dto::permission::Permission;
+use manax_library::dto::rank::{
+    RankCreateDto, RankDeletionAction, RankDto, RankUpdateDto, UserRankCreateDto, UserRankDto,
+};
+use manax_library::logging::LogName;
+use manax_library::notification::Notification;
+
+use crate::auth::Caller;
+use crate::error::{ApiError, ApiResult};
+use crate::hub::Audience;
+use crate::logging::sanitize;
+use crate::schema::{ranks, series, user_ranks};
+use crate::state::AppState;
+use crate::visibility::{visible_serie_ids, visible_series};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/ranks", get(list).post(create))
+        .route("/api/ranks/{id}", put(update).delete(delete))
+        .route("/api/me/ranks", get(my_ranks).post(set_my_rank))
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = ranks)]
+struct Rank {
+    id: i64,
+    value: i64,
+    name: String,
+}
+
+impl Rank {
+    fn into_dto(self) -> RankDto {
+        RankDto {
+            id: self.id,
+            // Stored from an `i32`.
+            value: self.value.try_into().unwrap_or(i32::MAX),
+            name: self.name,
+        }
+    }
+}
+
+fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<Rank> {
+    ranks::table
+        .find(id)
+        .select(Rank::as_select())
+        .first(connection)
+        .optional()?
+        .ok_or_else(|| ApiError::not_found(ErrorCode::RankDoesNotExist))
+}
+
+/// A name or value taken by another rank.
+fn duplicate(error: DieselError) -> ApiError {
+    match error {
+        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
+            ApiError::conflict(ErrorCode::RankAlreadyExists)
+        }
+        error => error.into(),
+    }
+}
+
+async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<RankDto>>> {
+    caller.require(Permission::ReadRanks)?;
+    state.features.require(FeatureType::Ranks)?;
+    let ranks = state
+        .db
+        .run(|connection| -> ApiResult<Vec<Rank>> {
+            Ok(ranks::table
+                .order(ranks::value)
+                .select(Rank::as_select())
+                .load(connection)?)
+        })
+        .await?;
+    Ok(Json(ranks.into_iter().map(Rank::into_dto).collect()))
+}
+
+/// Returns the id of the new rank. 400 for a blank name, 409 when the name or value is taken.
+async fn create(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(wanted): Json<RankCreateDto>,
+) -> ApiResult<impl IntoResponse> {
+    caller.require(Permission::WriteRanks)?;
+    state.features.require(FeatureType::Ranks)?;
+    if !wanted.is_valid() {
+        return Err(ApiError::bad_request(ErrorCode::InvalidRankData));
+    }
+    let rank = state
+        .db
+        .run(move |connection| -> ApiResult<Rank> {
+            diesel::insert_into(ranks::table)
+                .values((ranks::value.eq(i64::from(wanted.value)), ranks::name.eq(&wanted.name)))
+                .returning(Rank::as_returning())
+                .get_result(connection)
+                .map_err(duplicate)
+        })
+        .await?;
+    let id = rank.id;
+    tracing::info!(
+        "{} created rank {id} ({}, {})",
+        caller.log_name(),
+        LogName::rank(id, sanitize(&rank.name)),
+        rank.value
+    );
+    state.hub.notify(
+        Audience::Permission(Permission::ReadRanks),
+        Notification::RankCreated(rank.into_dto()),
+    );
+    Ok((StatusCode::CREATED, Json(id)))
+}
+
+/// 404 for an unknown rank, 400 for a blank name, 409 when the name or value is taken.
+async fn update(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    Json(wanted): Json<RankUpdateDto>,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::WriteRanks)?;
+    state.features.require(FeatureType::Ranks)?;
+    let rank = state
+        .db
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<Rank> {
+                find(connection, id)?;
+                if !wanted.is_valid() {
+                    return Err(ApiError::bad_request(ErrorCode::InvalidRankData));
+                }
+                diesel::update(ranks::table.find(id))
+                    .set((ranks::value.eq(i64::from(wanted.value)), ranks::name.eq(&wanted.name)))
+                    .returning(Rank::as_returning())
+                    .get_result(connection)
+                    .map_err(duplicate)
+            })
+        })
+        .await?;
+    tracing::info!(
+        "{} updated rank {id} ({}, {})",
+        caller.log_name(),
+        LogName::rank(id, sanitize(&rank.name)),
+        rank.value
+    );
+    state.hub.notify(
+        Audience::Permission(Permission::ReadRanks),
+        Notification::RankUpdated(rank.into_dto()),
+    );
+    Ok(StatusCode::OK)
+}
+
+/// What becomes of the series users gave the rank: removed from their ranking, or moved to the rank just above or below
+/// by value, in one transaction. 404 for an unknown rank, 400 `NoRankToMoveTo` when there is none to move to.
+async fn delete(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    Query(query): Query<HashMap<String, String>>,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::DeleteRanks)?;
+    state.features.require(FeatureType::Ranks)?;
+    let action = match query.get("action").map(String::as_str) {
+        None | Some("Remove") => RankDeletionAction::Remove,
+        Some("MoveAbove") => RankDeletionAction::MoveAbove,
+        Some("MoveBelow") => RankDeletionAction::MoveBelow,
+        Some(_) => return Err(ApiError::for_status(StatusCode::BAD_REQUEST)),
+    };
+    let (rank, target, moved) = state
+        .db
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<(Rank, Option<Rank>, usize)> {
+                let rank = find(connection, id)?;
+                let target = match action {
+                    RankDeletionAction::Remove => None,
+                    RankDeletionAction::MoveAbove => ranks::table
+                        .filter(ranks::value.gt(rank.value))
+                        .order(ranks::value.asc())
+                        .select(Rank::as_select())
+                        .first(connection)
+                        .optional()?,
+                    RankDeletionAction::MoveBelow => ranks::table
+                        .filter(ranks::value.lt(rank.value))
+                        .order(ranks::value.desc())
+                        .select(Rank::as_select())
+                        .first(connection)
+                        .optional()?,
+                };
+                if action != RankDeletionAction::Remove && target.is_none() {
+                    return Err(ApiError::bad_request(ErrorCode::NoRankToMoveTo));
+                }
+                // Every user's series move, those hidden from the caller too. The rest go with the rank (cascade).
+                let moved = match &target {
+                    Some(target) => diesel::update(user_ranks::table.filter(user_ranks::rank_id.eq(id)))
+                        .set(user_ranks::rank_id.eq(target.id))
+                        .execute(connection)?,
+                    None => 0,
+                };
+                diesel::delete(ranks::table.find(id)).execute(connection)?;
+                Ok((rank, target, moved))
+            })
+        })
+        .await?;
+    match target {
+        None => tracing::info!(
+            "{} deleted rank {id} ({})",
+            caller.log_name(),
+            LogName::rank(id, sanitize(&rank.name))
+        ),
+        Some(target) => tracing::info!(
+            "{} deleted rank {id} ({}), {moved} series moved to rank {} ({})",
+            caller.log_name(),
+            LogName::rank(id, sanitize(&rank.name)),
+            target.id,
+            LogName::rank(target.id, sanitize(&target.name))
+        ),
+    }
+    state.hub.notify(
+        Audience::Permission(Permission::ReadRanks),
+        Notification::RankDeleted(id),
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The ranks the caller gave series they may see.
+async fn my_ranks(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<UserRankDto>>> {
+    caller.require(Permission::ReadRanks)?;
+    state.features.require(FeatureType::Ranks)?;
+    let (user_id, visibility) = (caller.user_id(), caller.visibility);
+    let given = state
+        .db
+        .run(move |connection| -> ApiResult<Vec<(i64, i64, i64)>> {
+            Ok(user_ranks::table
+                .filter(user_ranks::user_id.eq(user_id))
+                .filter(user_ranks::serie_id.eq_any(visible_serie_ids(visibility)))
+                .order(user_ranks::serie_id)
+                .select((user_ranks::user_id, user_ranks::serie_id, user_ranks::rank_id))
+                .load(connection)?)
+        })
+        .await?;
+    Ok(Json(
+        given
+            .into_iter()
+            .map(|(user_id, serie_id, rank_id)| UserRankDto {
+                user_id,
+                serie_id,
+                rank_id,
+            })
+            .collect(),
+    ))
+}
+
+/// Replaces the rank the caller gave the serie, if any. 404 for an unknown or hidden serie, or an unknown rank.
+async fn set_my_rank(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(wanted): Json<UserRankCreateDto>,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::SetMyRank)?;
+    state.features.require(FeatureType::Ranks)?;
+    let (user_id, visibility) = (caller.user_id(), caller.visibility);
+    state
+        .db
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<()> {
+                let serie_visible = diesel::select(diesel::dsl::exists(
+                    visible_series(visibility).filter(series::id.eq(wanted.serie_id)),
+                ))
+                .get_result::<bool>(connection)?;
+                if !serie_visible {
+                    return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
+                }
+                find(connection, wanted.rank_id)?;
+                diesel::insert_into(user_ranks::table)
+                    .values((
+                        user_ranks::user_id.eq(user_id),
+                        user_ranks::serie_id.eq(wanted.serie_id),
+                        user_ranks::rank_id.eq(wanted.rank_id),
+                    ))
+                    .on_conflict((user_ranks::user_id, user_ranks::serie_id))
+                    .do_update()
+                    .set(user_ranks::rank_id.eq(wanted.rank_id))
+                    .execute(connection)?;
+                Ok(())
+            })
+        })
+        .await?;
+    Ok(StatusCode::OK)
+}

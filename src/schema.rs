@@ -187,6 +187,25 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    ranks (id) {
+        id -> BigInt,
+        value -> BigInt,
+        name -> Text,
+    }
+}
+
+diesel::table! {
+    user_ranks (user_id, serie_id) {
+        user_id -> BigInt,
+        serie_id -> BigInt,
+        rank_id -> BigInt,
+    }
+}
+
+diesel::joinable!(user_ranks -> ranks (rank_id));
+diesel::joinable!(user_ranks -> series (serie_id));
+diesel::joinable!(user_ranks -> users (user_id));
 diesel::joinable!(alternative_titles -> series (serie_id));
 diesel::joinable!(reads -> chapters (chapter_id));
 diesel::joinable!(reads -> users (user_id));
@@ -276,6 +295,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     login_attempts,
     person_roles,
     persons,
+    ranks,
     reads,
     reported_chapter_issue_types,
     reported_chapter_issues,
@@ -291,6 +311,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     similar_series,
     tags,
     user_permissions,
+    user_ranks,
     users,
     volumes,
 );

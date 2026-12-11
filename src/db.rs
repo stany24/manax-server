@@ -9,7 +9,7 @@ use diesel::prelude::*;
 use diesel::r2d2::{ConnectionManager, CustomizeConnection, Pool, PoolError, PooledConnection};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
-use crate::schema::{age_ratings, person_roles, reported_chapter_issue_types, reported_serie_issue_types};
+use crate::schema::{age_ratings, person_roles, ranks, reported_chapter_issue_types, reported_serie_issue_types};
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 const POOL_SIZE: u32 = 8;
@@ -98,6 +98,23 @@ fn seed(connection: &mut SqliteConnection) -> QueryResult<()> {
                 person_roles::name.eq("artist"),
             ])
             .execute(connection)?;
+    }
+    let ranked: i64 = ranks::table.count().get_result(connection)?;
+    if ranked == 0 {
+        let scale: Vec<_> = [
+            ("SSS", 16),
+            ("SS", 14),
+            ("S", 12),
+            ("A", 10),
+            ("B", 8),
+            ("C", 6),
+            ("D", 4),
+            ("E", 2),
+        ]
+        .into_iter()
+        .map(|(name, value)| (ranks::name.eq(name), ranks::value.eq(value)))
+        .collect();
+        diesel::insert_into(ranks::table).values(&scale).execute(connection)?;
     }
     seed_issue_types(connection)
 }

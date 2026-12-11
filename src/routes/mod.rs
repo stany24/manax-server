@@ -6,6 +6,7 @@ mod issues;
 mod libraries;
 mod notifications;
 pub(crate) mod persons;
+mod ranks;
 mod reads;
 mod save_points;
 mod serie_edit;
@@ -43,6 +44,7 @@ pub fn router(state: AppState) -> Router {
             .merge(age_ratings::routes())
             .merge(tags::routes())
             .merge(persons::routes())
+            .merge(ranks::routes())
             .merge(reads::routes())
             .merge(volumes::routes())
             .merge(serie_links::routes())

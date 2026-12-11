@@ -1,5 +1,6 @@
 pub mod address;
 pub mod auth;
+pub mod chapter_upload;
 pub mod config;
 pub mod db;
 pub mod error;

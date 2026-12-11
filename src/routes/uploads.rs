@@ -1,40 +1,55 @@
-//! Posters and banners sent as `multipart/form-data` with the image as `file` (the C# `UploadController` and
-//! `PersonController`), converted to the formats of the settings.
+//! Chapters, posters and banners sent as `multipart/form-data` with the content as `file` (the C# `UploadController`
+//! and `PersonController`). Images are converted to the formats of the settings before the answer; a chapter is queued
+//! and answered 202, converted in the background ([`crate::chapter_upload`]).
 
 use axum::extract::multipart::{Multipart, MultipartError};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::put;
+use axum::routing::{post, put};
 use axum::{Router, body::Bytes};
+use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::chapter::NewChapterDto;
+use manax_library::dto::date;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::setting::ImageFormat;
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use crate::auth::caller::Caller;
+use crate::chapter_upload::{NewChapter, ReplaceChapter};
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
 use crate::logging::sanitize;
 use crate::routes::persons::poster_path;
-use crate::schema::{persons, save_points, series};
+use crate::schema::{chapters, persons, save_points, series};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_series};
+use crate::tasks::BackgroundTask;
+use crate::visibility::{Visibility, visible_serie_ids, visible_series};
 use crate::{files, fix, images};
 
 /// The largest image accepted.
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 /// The largest request, as large as the C# server's Kestrel lets one be.
 const MAX_BODY_BYTES: usize = 30_000_000;
+/// The largest chapter upload, form included.
+const MAX_CHAPTER_BYTES: usize = 300 * 1024 * 1024;
+/// Chapter uploads are refused while this many tasks wait, each holding its archive in memory.
+const MAX_WAITING_TASKS: usize = 12;
 
 pub fn routes() -> Router<AppState> {
+    let chapters = Router::new()
+        .route("/api/chapters", post(upload_chapter))
+        .route("/api/chapters/replacements", post(replace_chapter))
+        .layer(DefaultBodyLimit::max(MAX_CHAPTER_BYTES));
     Router::new()
         .route("/api/series/{id}/poster", put(set_poster))
         .route("/api/series/{id}/banner", put(set_banner))
         .route("/api/persons/{id}/poster", put(set_person_poster))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .merge(chapters)
 }
 
 #[derive(Clone, Copy)]
@@ -71,12 +86,131 @@ struct Upload {
     bytes: Bytes,
 }
 
+fn unreadable(error: MultipartError) -> ApiError {
+    tracing::warn!("Unreadable upload: {}", sanitize(&error.body_text()));
+    ApiError::for_status(error.status())
+}
+
+/// The form of a chapter, its field names in any case.
+async fn read_chapter(mut form: Multipart) -> ApiResult<(NewChapterDto, Bytes)> {
+    let invalid = || ApiError::bad_request(ErrorCode::InvalidRequest);
+    let parse_date = |text: &str| -> ApiResult<DateTime<Utc>> { date::parse(text).map_err(|_| invalid()) };
+    let mut chapter = NewChapterDto::default();
+    let (mut serie_id, mut number, mut file) = (None, None, None);
+    while let Some(field) = form.next_field().await.map_err(unreadable)? {
+        let name = field.name().unwrap_or_default().to_ascii_lowercase();
+        if name == "file" {
+            file = Some(field.bytes().await.map_err(unreadable)?);
+            continue;
+        }
+        let value = field.text().await.map_err(unreadable)?;
+        if value.is_empty() {
+            continue;
+        }
+        match name.as_str() {
+            "serieid" => serie_id = Some(value.parse().map_err(|_| invalid())?),
+            "number" => number = Some(value.parse().map_err(|_| invalid())?),
+            "title" => chapter.title = Some(value),
+            "creation" => chapter.creation = Some(parse_date(&value)?),
+            "lastmodification" => chapter.last_modification = Some(parse_date(&value)?),
+            _ => {}
+        }
+    }
+    chapter.serie_id = serie_id.ok_or_else(invalid)?;
+    chapter.number = number.ok_or_else(invalid)?;
+    Ok((chapter, file.ok_or_else(invalid)?))
+}
+
+/// 202 once queued. `queued` is the refusal when an equal task is there already: the uploader, told it was taken, may
+/// let go of its copy.
+fn queue(state: &AppState, task: Box<dyn BackgroundTask>, queued: ErrorCode) -> ApiResult<StatusCode> {
+    if state.tasks.add(task) {
+        Ok(StatusCode::ACCEPTED)
+    } else if state.tasks.is_stopping() {
+        Err(ApiError::busy())
+    } else {
+        Err(ApiError::conflict(queued))
+    }
+}
+
+/// Checked once the form is read, so that the 503 reaches a client still sending.
+fn check_not_busy(state: &AppState) -> ApiResult<()> {
+    if state.tasks.waiting_count() >= MAX_WAITING_TASKS {
+        return Err(ApiError::busy());
+    }
+    Ok(())
+}
+
+async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Multipart) -> ApiResult<StatusCode> {
+    caller.require(Permission::UploadChapter)?;
+    let (chapter, archive) = read_chapter(form).await?;
+    check_not_busy(&state)?;
+    let (serie_id, number) = (chapter.serie_id, chapter.number);
+    tracing::info!("{} uploading chapter {number} to serie {serie_id}", caller.log_name());
+    let visibility = caller.visibility;
+    state
+        .db
+        .run(move |connection| -> ApiResult<()> {
+            visible_series(visibility)
+                .filter(series::id.eq(serie_id))
+                .select(series::id)
+                .first::<i64>(connection)
+                .optional()?
+                .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))?;
+            let taken = chapters::table
+                .filter(chapters::serie_id.eq(serie_id))
+                .filter(chapters::number.eq(i64::from(number)))
+                .select(chapters::id)
+                .first::<i64>(connection)
+                .optional()?;
+            match taken {
+                Some(_) => Err(ApiError::conflict(ErrorCode::ChapterAlreadyExists)),
+                None => Ok(()),
+            }
+        })
+        .await?;
+    let task = NewChapter {
+        state: state.clone(),
+        uploader_id: caller.user_id(),
+        chapter,
+        archive,
+    };
+    queue(&state, Box::new(task), ErrorCode::ChapterUploadAlreadyQueued)
+}
+
+/// The chapter is the one of the serie with this number.
+async fn replace_chapter(State(state): State<AppState>, caller: Caller, form: Multipart) -> ApiResult<StatusCode> {
+    caller.require(Permission::UploadChapter)?;
+    let (chapter, archive) = read_chapter(form).await?;
+    check_not_busy(&state)?;
+    let (serie_id, number) = (chapter.serie_id, chapter.number);
+    tracing::info!("{} replacing chapter {number} of serie {serie_id}", caller.log_name());
+    let visibility = caller.visibility;
+    let chapter_id = state
+        .db
+        .run(move |connection| -> ApiResult<i64> {
+            chapters::table
+                .filter(chapters::serie_id.eq(serie_id))
+                .filter(chapters::number.eq(i64::from(number)))
+                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+                .select(chapters::id)
+                .first(connection)
+                .optional()?
+                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
+        })
+        .await?;
+    let task = ReplaceChapter {
+        state: state.clone(),
+        uploader_id: caller.user_id(),
+        chapter_id,
+        chapter,
+        archive,
+    };
+    queue(&state, Box::new(task), ErrorCode::ChapterReplacementAlreadyQueued)
+}
+
 /// The `file` field of the form, refused with `invalid` when there is none or it is too large.
 async fn read_file(mut form: Multipart, invalid: ErrorCode) -> ApiResult<Upload> {
-    let unreadable = |error: MultipartError| {
-        tracing::warn!("Unreadable upload: {}", sanitize(&error.body_text()));
-        ApiError::for_status(error.status())
-    };
     while let Some(field) = form.next_field().await.map_err(unreadable)? {
         if !field.name().is_some_and(|name| name.eq_ignore_ascii_case("file")) {
             continue;

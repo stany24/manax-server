@@ -51,6 +51,15 @@ pub enum TaskKey {
         person_id: i64,
         quality_lowered: bool,
     },
+    NewChapter {
+        serie_id: i64,
+        number: u32,
+        uploader_id: i64,
+    },
+    /// Any two replacements of a chapter are one task.
+    ChapterReplacement {
+        chapter_id: i64,
+    },
 }
 
 pub trait BackgroundTask: Send + 'static {
@@ -119,6 +128,15 @@ impl Tasks {
             self.start(&mut queue);
         }
         added
+    }
+
+    /// Tasks queued and not started yet.
+    pub fn waiting_count(&self) -> usize {
+        self.queue().waiting.len()
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.queue().stopping
     }
 
     /// As [`Tasks::add`] for each, publishing the counts once: one message per task would overflow the push channel.

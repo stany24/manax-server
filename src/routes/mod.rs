@@ -1,6 +1,6 @@
 mod age_ratings;
 mod auth;
-mod chapters;
+pub(crate) mod chapters;
 mod features;
 mod libraries;
 mod notifications;

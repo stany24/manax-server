@@ -7,6 +7,7 @@ use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::logging::LogName;
 
+use super::basic;
 use super::tokens::AccessToken;
 use crate::error::{ApiError, ApiResult};
 use crate::logging::sanitize;
@@ -41,20 +42,29 @@ impl Caller {
     }
 }
 
+/// Whether a path is the OPDS catalog's.
+pub fn is_catalog(path: &str) -> bool {
+    path == "/opds" || path.starts_with("/opds/")
+}
+
 impl FromRequestParts<AppState> for Caller {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        let header = parts
+        let bearer = parts
             .headers
             .get(AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .ok_or_else(|| ApiError::unauthorized(ErrorCode::TokenRequired))?;
-        let token = state
-            .tokens
-            .validate(header.trim())
-            .ok_or_else(|| ApiError::unauthorized(ErrorCode::InvalidToken))?;
+            .and_then(|value| value.strip_prefix("Bearer "));
+        let token = match bearer {
+            Some(token) => state
+                .tokens
+                .validate(token.trim())
+                .ok_or_else(|| ApiError::unauthorized(ErrorCode::InvalidToken))?,
+            // The readers of the OPDS catalog only know Basic authentication; the API checks tokens.
+            None if is_catalog(parts.uri.path()) => basic::sign_in(state, parts).await?,
+            None => return Err(ApiError::unauthorized(ErrorCode::TokenRequired)),
+        };
 
         let visibility = if state.features.is_enabled(FeatureType::AgeRating) {
             let user_id = token.user_id;

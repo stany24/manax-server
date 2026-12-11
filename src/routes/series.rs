@@ -352,7 +352,7 @@ enum Image {
     Banner,
 }
 
-async fn poster(
+pub(super) async fn poster(
     State(state): State<AppState>,
     caller: Caller,
     Path(id): Path<i64>,

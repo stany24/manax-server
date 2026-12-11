@@ -7,6 +7,7 @@ use axum::Json;
 use axum::extract::State;
 use diesel::dsl::count_star;
 use diesel::prelude::*;
+use diesel::sqlite::Sqlite;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::search::{ReadStatus, Search};
 
@@ -40,6 +41,16 @@ fn matching(
     search: &Search,
     user_id: i64,
 ) -> QueryResult<Vec<i64>> {
+    let ids: Vec<i64> = filtered(visibility, search, user_id)
+        .select(series::id)
+        .order(series::id)
+        .load(connection)?;
+    by_chapters(connection, search, user_id, ids)
+}
+
+/// The visible series passing every filter that SQL alone decides: all but the chapter counts and read statuses, which
+/// [`by_chapters`] applies.
+pub(super) fn filtered(visibility: Visibility, search: &Search, user_id: i64) -> series::BoxedQuery<'static, Sqlite> {
     let mut query = visible_series(visibility);
     if !search.included_libraries.is_empty() {
         query = query.filter(series::library_id.eq_any(search.included_libraries.clone()));
@@ -143,7 +154,16 @@ fn matching(
                 )),
         );
     }
-    let ids: Vec<i64> = query.select(series::id).order(series::id).load(connection)?;
+    query
+}
+
+/// Keeps of `ids` those within the chapter bounds and read statuses of the search.
+pub(super) fn by_chapters(
+    connection: &mut SqliteConnection,
+    search: &Search,
+    user_id: i64,
+    ids: Vec<i64>,
+) -> QueryResult<Vec<i64>> {
     if !counts_chapters(search) {
         return Ok(ids);
     }
@@ -198,7 +218,7 @@ fn per_serie(rows: Vec<(i64, i64)>) -> HashMap<i64, i64> {
 }
 
 /// Whether a bound on the chapters or on what was read is set: by default every serie passes both.
-fn counts_chapters(search: &Search) -> bool {
+pub(super) fn counts_chapters(search: &Search) -> bool {
     let mut statuses = search.included_read_statuses.clone();
     statuses.sort_unstable_by_key(|status| *status as i32);
     statuses.dedup();

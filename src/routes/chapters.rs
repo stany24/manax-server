@@ -136,7 +136,7 @@ fn page_error(chapter: i64, error: PageError) -> ApiError {
 }
 
 /// The cbz itself, with ranges and ETag revalidation. Rate limited per address, like the pages.
-async fn archive(
+pub(super) async fn archive(
     _: PagesPermit,
     State(state): State<AppState>,
     caller: Caller,
@@ -217,7 +217,7 @@ async fn page_sizes(
 }
 
 /// Pages are numbered from 0, in the natural order of their file names. Rate limited per address.
-async fn page(
+pub(super) async fn page(
     _: PagesPermit,
     State(state): State<AppState>,
     caller: Caller,

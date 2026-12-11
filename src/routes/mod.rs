@@ -24,6 +24,8 @@ mod volumes;
 
 use axum::Router;
 use manax_library::ErrorCode;
+use utoipa::OpenApi;
+use utoipa_scalar::Servable;
 
 use crate::error::ApiError;
 use crate::pipeline;
@@ -33,30 +35,51 @@ use crate::state::AppState;
 const MAX_LOOKUP: usize = 1000;
 
 pub fn router(state: AppState) -> Router {
-    pipeline::wrap(
-        Router::new()
-            .merge(auth::routes())
-            .merge(series::routes())
-            .merge(chapters::routes())
-            .merge(settings::routes())
-            .merge(features::routes())
-            .merge(users::routes())
-            .merge(notifications::routes())
-            .merge(save_points::routes())
-            .merge(libraries::routes())
-            .merge(age_ratings::routes())
-            .merge(tags::routes())
-            .merge(persons::routes())
-            .merge(ranks::routes())
-            .merge(reads::routes())
-            .merge(user_categories::routes())
-            .merge(volumes::routes())
-            .merge(serie_links::routes())
-            .merge(uploads::routes())
-            .merge(issues::routes())
-            .merge(stats::routes())
-            .merge(opds::routes())
-            .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
-            .with_state(state),
-    )
+    let development = state.config.development;
+    let routes = Router::new()
+        .merge(auth::routes())
+        .merge(series::routes())
+        .merge(chapters::routes())
+        .merge(settings::routes())
+        .merge(features::routes())
+        .merge(users::routes())
+        .merge(notifications::routes())
+        .merge(save_points::routes())
+        .merge(libraries::routes())
+        .merge(age_ratings::routes())
+        .merge(tags::routes())
+        .merge(persons::routes())
+        .merge(ranks::routes())
+        .merge(reads::routes())
+        .merge(user_categories::routes())
+        .merge(volumes::routes())
+        .merge(serie_links::routes())
+        .merge(uploads::routes())
+        .merge(issues::routes())
+        .merge(stats::routes())
+        .merge(opds::routes())
+        .merge(docs(development))
+        .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
+        .with_state(state);
+    pipeline::wrap(routes)
+}
+
+/// The OpenAPI document (`/openapi/v1.json`) and its Scalar UI (`/scalar`), as in C#; development only.
+fn docs(development: bool) -> Router<AppState> {
+    if !development {
+        return Router::new();
+    }
+    let document = crate::openapi::ApiDoc::openapi();
+    Router::new()
+        .route(
+            "/openapi/v1.json",
+            axum::routing::get({
+                let document = document.clone();
+                move || async move { axum::Json(document) }
+            }),
+        )
+        .merge(utoipa_scalar::Scalar::with_url(
+            "/scalar",
+            crate::openapi::ApiDoc::openapi(),
+        ))
 }

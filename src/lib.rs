@@ -13,6 +13,7 @@ pub mod import;
 pub mod issues;
 pub mod logging;
 pub mod opds;
+pub mod openapi;
 pub mod pipeline;
 pub mod rate_limit;
 pub mod routes;

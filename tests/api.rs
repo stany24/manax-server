@@ -95,6 +95,7 @@ struct Setup {
     peer: SocketAddr,
     trusted_proxies: Vec<Network>,
     pages: Option<RateLimiter>,
+    development: bool,
 }
 
 impl Default for Setup {
@@ -103,6 +104,7 @@ impl Default for Setup {
             peer: SocketAddr::from(([127, 0, 0, 1], 40000)),
             trusted_proxies: Vec::new(),
             pages: None,
+            development: false,
         }
     }
 }
@@ -118,6 +120,7 @@ impl Server {
             data_dir: dir.path().to_owned(),
             listen: "127.0.0.1:0".parse().unwrap(),
             trusted_proxies: setup.trusted_proxies,
+            development: setup.development,
         };
         let db = Database::open(&config.database_path()).unwrap();
         let save_point = dir.path().join("save");
@@ -355,6 +358,28 @@ async fn first_sign_in_claims_the_server() {
         .await
         .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
     server.sign_in("owner", PASSWORD).await;
+}
+
+#[tokio::test]
+async fn the_api_document_and_docs_ui_are_served_in_development_only() {
+    let server = Server::start().await;
+    for path in ["/openapi/v1.json", "/scalar"] {
+        server
+            .call(Method::GET, path, None, None)
+            .await
+            .assert_refused(StatusCode::NOT_FOUND, ErrorCode::EndpointDoesNotExist);
+    }
+    let server = Server::start_with(Setup {
+        development: true,
+        ..Setup::default()
+    })
+    .await;
+    let document: serde_json::Value = server.call(Method::GET, "/openapi/v1.json", None, None).await.json();
+    assert!(document["paths"]["/api/series/{id}"]["get"].is_object());
+    assert_eq!(
+        server.call(Method::GET, "/scalar", None, None).await.status,
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -1113,6 +1138,7 @@ async fn import_takes_over_the_csharp_database_and_its_files() {
         data_dir: dir.path().join("data"),
         listen: "127.0.0.1:0".parse().unwrap(),
         trusted_proxies: Vec::new(),
+        development: false,
     };
     let db = Database::open(&config.database_path()).unwrap();
     let imported = import::import(&db, &old).await.unwrap();

@@ -8,6 +8,7 @@ pub(crate) mod persons;
 mod reads;
 mod save_points;
 mod serie_edit;
+mod serie_links;
 mod serie_search;
 pub(crate) mod series;
 mod settings;
@@ -43,6 +44,7 @@ pub fn router(state: AppState) -> Router {
             .merge(persons::routes())
             .merge(reads::routes())
             .merge(volumes::routes())
+            .merge(serie_links::routes())
             .merge(uploads::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),

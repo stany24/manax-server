@@ -113,6 +113,13 @@ diesel::table! {
 }
 
 diesel::table! {
+    serie_links (directory) {
+        directory -> Text,
+        serie_id -> BigInt,
+    }
+}
+
+diesel::table! {
     similar_series (serie_id, similar_serie_id) {
         serie_id -> BigInt,
         similar_serie_id -> BigInt,
@@ -188,6 +195,7 @@ diesel::joinable!(libraries -> age_ratings (age_rating_id));
 diesel::joinable!(series -> age_ratings (age_rating_id));
 diesel::joinable!(series -> libraries (library_id));
 diesel::joinable!(series -> save_points (save_point_id));
+diesel::joinable!(serie_links -> series (serie_id));
 diesel::joinable!(serie_persons -> person_roles (person_role_id));
 diesel::joinable!(serie_persons -> persons (person_id));
 diesel::joinable!(serie_persons -> series (serie_id));
@@ -209,6 +217,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     persons,
     reads,
     save_points,
+    serie_links,
     serie_persons,
     serie_relations,
     serie_tags,

@@ -203,6 +203,26 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    user_categories (id) {
+        id -> BigInt,
+        user_id -> BigInt,
+        name -> Text,
+        order -> Integer,
+    }
+}
+
+diesel::table! {
+    user_category_series (user_category_id, serie_id) {
+        user_category_id -> BigInt,
+        serie_id -> BigInt,
+        added -> TimestamptzSqlite,
+    }
+}
+
+diesel::joinable!(user_categories -> users (user_id));
+diesel::joinable!(user_category_series -> user_categories (user_category_id));
+diesel::joinable!(user_category_series -> series (serie_id));
 diesel::joinable!(user_ranks -> ranks (rank_id));
 diesel::joinable!(user_ranks -> series (serie_id));
 diesel::joinable!(user_ranks -> users (user_id));
@@ -311,6 +331,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     similar_series,
     tags,
     user_permissions,
+    user_categories,
+    user_category_series,
     user_ranks,
     users,
     volumes,

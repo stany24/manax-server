@@ -11,6 +11,8 @@ pub struct Config {
     /// The reverse proxies whose `X-Forwarded-For` is trusted, loopback aside: `MANAX_KNOWN_PROXIES` (addresses) and
     /// `MANAX_KNOWN_NETWORKS` (CIDR), comma-separated. Only list your own: a trusted address can claim to be any client.
     pub trusted_proxies: Vec<Network>,
+    /// `MANAX_ENVIRONMENT=Development` (the C# `ASPNETCORE_ENVIRONMENT`): serves the OpenAPI document and its docs UI.
+    pub development: bool,
 }
 
 impl Config {
@@ -27,10 +29,13 @@ impl Config {
                 .map_err(|e| format!("{proxy}: {e}"))
         })?;
         trusted_proxies.extend(list("MANAX_KNOWN_NETWORKS", str::parse::<Network>)?);
+        let development =
+            std::env::var("MANAX_ENVIRONMENT").is_ok_and(|value| value.eq_ignore_ascii_case("Development"));
         Ok(Self {
             data_dir,
             listen,
             trusted_proxies,
+            development,
         })
     }
 

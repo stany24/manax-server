@@ -48,6 +48,7 @@ async fn sign_ins_and_panics_are_in_both_files_anonymized_in_the_second() {
         data_dir: dir.path().to_owned(),
         listen: "127.0.0.1:0".parse().unwrap(),
         trusted_proxies: Vec::new(),
+        development: false,
     };
     logging::init(&config).unwrap();
     let db = Database::open(&config.database_path()).unwrap();

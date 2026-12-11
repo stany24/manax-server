@@ -78,6 +78,7 @@ diesel::table! {
         status -> Integer,
         creation -> TimestamptzSqlite,
         last_modification -> TimestamptzSqlite,
+        poster_width -> Nullable<BigInt>,
     }
 }
 
@@ -189,6 +190,64 @@ diesel::table! {
 diesel::joinable!(alternative_titles -> series (serie_id));
 diesel::joinable!(reads -> chapters (chapter_id));
 diesel::joinable!(reads -> users (user_id));
+diesel::table! {
+    automatic_chapter_issues (chapter_id, problem) {
+        chapter_id -> BigInt,
+        problem -> Integer,
+        created_at -> TimestamptzSqlite,
+    }
+}
+
+diesel::table! {
+    automatic_serie_issues (serie_id, problem) {
+        serie_id -> BigInt,
+        problem -> Integer,
+        created_at -> TimestamptzSqlite,
+    }
+}
+
+diesel::table! {
+    reported_chapter_issue_types (id) {
+        id -> BigInt,
+        name -> Text,
+    }
+}
+
+diesel::table! {
+    reported_serie_issue_types (id) {
+        id -> BigInt,
+        name -> Text,
+    }
+}
+
+diesel::table! {
+    reported_chapter_issues (id) {
+        id -> BigInt,
+        created_at -> TimestamptzSqlite,
+        user_id -> Nullable<BigInt>,
+        chapter_id -> BigInt,
+        problem_id -> BigInt,
+    }
+}
+
+diesel::table! {
+    reported_serie_issues (id) {
+        id -> BigInt,
+        created_at -> TimestamptzSqlite,
+        user_id -> Nullable<BigInt>,
+        serie_id -> BigInt,
+        problem_id -> BigInt,
+    }
+}
+
+diesel::joinable!(automatic_chapter_issues -> chapters (chapter_id));
+diesel::joinable!(automatic_serie_issues -> series (serie_id));
+diesel::joinable!(reported_chapter_issues -> chapters (chapter_id));
+diesel::joinable!(reported_chapter_issues -> reported_chapter_issue_types (problem_id));
+diesel::joinable!(reported_chapter_issues -> users (user_id));
+diesel::joinable!(reported_serie_issues -> reported_serie_issue_types (problem_id));
+diesel::joinable!(reported_serie_issues -> series (serie_id));
+diesel::joinable!(reported_serie_issues -> users (user_id));
 diesel::joinable!(chapters -> series (serie_id));
 diesel::joinable!(chapters -> users (uploader_id));
 diesel::joinable!(libraries -> age_ratings (age_rating_id));
@@ -210,12 +269,18 @@ diesel::joinable!(volumes -> series (serie_id));
 diesel::allow_tables_to_appear_in_same_query!(
     age_ratings,
     alternative_titles,
+    automatic_chapter_issues,
+    automatic_serie_issues,
     chapters,
     libraries,
     login_attempts,
     person_roles,
     persons,
     reads,
+    reported_chapter_issue_types,
+    reported_chapter_issues,
+    reported_serie_issue_types,
+    reported_serie_issues,
     save_points,
     serie_links,
     serie_persons,

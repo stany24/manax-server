@@ -28,7 +28,7 @@ use crate::schema::{chapters, persons, save_points, series};
 use crate::state::AppState;
 use crate::tasks::BackgroundTask;
 use crate::visibility::{Visibility, visible_serie_ids, visible_series};
-use crate::{files, fix, images};
+use crate::{files, fix, images, issues};
 
 /// The largest image accepted.
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -175,7 +175,9 @@ async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Mul
         chapter,
         archive,
     };
-    queue(&state, Box::new(task), ErrorCode::ChapterUploadAlreadyQueued)
+    let queued = queue(&state, Box::new(task), ErrorCode::ChapterUploadAlreadyQueued)?;
+    issues::serie_changed(&state, serie_id);
+    Ok(queued)
 }
 
 /// The chapter is the one of the serie with this number.
@@ -206,7 +208,9 @@ async fn replace_chapter(State(state): State<AppState>, caller: Caller, form: Mu
         chapter,
         archive,
     };
-    queue(&state, Box::new(task), ErrorCode::ChapterReplacementAlreadyQueued)
+    let queued = queue(&state, Box::new(task), ErrorCode::ChapterReplacementAlreadyQueued)?;
+    issues::serie_changed(&state, serie_id);
+    Ok(queued)
 }
 
 /// The `file` field of the form, refused with `invalid` when there is none or it is too large.

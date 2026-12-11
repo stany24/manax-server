@@ -2,6 +2,7 @@ mod age_ratings;
 mod auth;
 pub(crate) mod chapters;
 mod features;
+mod issues;
 mod libraries;
 mod notifications;
 pub(crate) mod persons;
@@ -46,6 +47,7 @@ pub fn router(state: AppState) -> Router {
             .merge(volumes::routes())
             .merge(serie_links::routes())
             .merge(uploads::routes())
+            .merge(issues::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),
     )

@@ -7,9 +7,9 @@ use manax_library::dto::setting::SettingsDataDto;
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
-use crate::fix;
 use crate::settings::SettingsError;
 use crate::state::AppState;
+use crate::{fix, issues};
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/settings", get(read).put(write))
@@ -33,6 +33,7 @@ async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json
     };
     let json = serde_json::to_string(&wanted).unwrap_or_default();
     tracing::info!("{} changed the server settings to {json}", caller.log_name());
+    issues::settings_changed(&state, previous, wanted).await;
     fix::settings_changed(&state, previous, wanted).await;
     Ok(())
 }

@@ -9,7 +9,7 @@ use diesel::prelude::*;
 use diesel::r2d2::{ConnectionManager, CustomizeConnection, Pool, PoolError, PooledConnection};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
-use crate::schema::{age_ratings, person_roles};
+use crate::schema::{age_ratings, person_roles, reported_chapter_issue_types, reported_serie_issue_types};
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 const POOL_SIZE: u32 = 8;
@@ -96,6 +96,30 @@ fn seed(connection: &mut SqliteConnection) -> QueryResult<()> {
                 person_roles::name.eq("author"),
                 person_roles::name.eq("writer"),
                 person_roles::name.eq("artist"),
+            ])
+            .execute(connection)?;
+    }
+    seed_issue_types(connection)
+}
+
+fn seed_issue_types(connection: &mut SqliteConnection) -> QueryResult<()> {
+    let chapter_types: i64 = reported_chapter_issue_types::table.count().get_result(connection)?;
+    if chapter_types == 0 {
+        diesel::insert_into(reported_chapter_issue_types::table)
+            .values(&[
+                reported_chapter_issue_types::name.eq("Missing pages"),
+                reported_chapter_issue_types::name.eq("Wrong order"),
+                reported_chapter_issue_types::name.eq("Bad quality"),
+            ])
+            .execute(connection)?;
+    }
+    let serie_types: i64 = reported_serie_issue_types::table.count().get_result(connection)?;
+    if serie_types == 0 {
+        diesel::insert_into(reported_serie_issue_types::table)
+            .values(&[
+                reported_serie_issue_types::name.eq("Wrong description"),
+                reported_serie_issue_types::name.eq("Wrong poster"),
+                reported_serie_issue_types::name.eq("Wrong name"),
             ])
             .execute(connection)?;
     }

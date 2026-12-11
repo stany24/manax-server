@@ -12,6 +12,7 @@ pub mod images;
 pub mod import;
 pub mod issues;
 pub mod logging;
+pub mod opds;
 pub mod pipeline;
 pub mod rate_limit;
 pub mod routes;

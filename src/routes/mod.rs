@@ -5,6 +5,7 @@ mod features;
 mod issues;
 mod libraries;
 mod notifications;
+mod opds;
 pub(crate) mod persons;
 mod ranks;
 mod reads;
@@ -54,6 +55,7 @@ pub fn router(state: AppState) -> Router {
             .merge(uploads::routes())
             .merge(issues::routes())
             .merge(stats::routes())
+            .merge(opds::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),
     )

@@ -10,6 +10,8 @@ pub struct ApiError {
     pub status: StatusCode,
     pub code: ErrorCode,
     pub retry_after: Option<Duration>,
+    /// Asks the client for Basic credentials, for the readers of the OPDS catalog.
+    pub challenge: bool,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
@@ -20,6 +22,7 @@ impl ApiError {
             status,
             code,
             retry_after: None,
+            challenge: false,
         }
     }
 
@@ -50,6 +53,12 @@ impl ApiError {
 
     pub fn internal() -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalServerError)
+    }
+
+    /// Adds the `WWW-Authenticate` header asking for Basic credentials.
+    pub fn challenged(mut self) -> Self {
+        self.challenge = true;
+        self
     }
 
     pub fn retry_after(mut self, wait: Duration) -> Self {
@@ -98,6 +107,12 @@ impl IntoResponse for ApiError {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+        }
+        if self.challenge {
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Basic realm=\"Manax\", charset=\"UTF-8\""),
+            );
         }
         response
     }

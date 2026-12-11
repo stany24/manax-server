@@ -10,6 +10,7 @@ use axum::body::Bytes;
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::dto::chapter::{ChapterUploadFailedDto, NewChapterDto};
+use manax_library::dto::issue::IssueChapterAutomaticType;
 use manax_library::dto::permission::Permission;
 use manax_library::notification::Notification;
 use tokio::runtime::Handle;
@@ -18,6 +19,7 @@ use crate::db::{Connection, DbError};
 use crate::files;
 use crate::hub::{Audience, Rated};
 use crate::images::{self, ConvertedChapter};
+use crate::issues::set_chapter_issue;
 use crate::routes::chapters::Chapter;
 use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
@@ -120,6 +122,7 @@ impl BackgroundTask for NewChapter {
             return failed();
         }
         drop(held);
+        raise_too_small(&state, added.id, converted.min_page_width);
 
         // A chapter dated elsewhere (a migration) leaves a serie modified since alone.
         let dated = database(&state, move |connection| {
@@ -208,6 +211,7 @@ impl BackgroundTask for ReplaceChapter {
         let creation = not_later(chapter.creation, now).unwrap_or(creation);
         let last_modification = not_later(chapter.last_modification, now).unwrap_or(now);
         let pages = converted.pages as i64;
+        let min_page_width = converted.min_page_width;
         let saved = database(&state, move |connection| {
             diesel::update(chapters::table.find(chapter_id))
                 .set((
@@ -222,6 +226,7 @@ impl BackgroundTask for ReplaceChapter {
         });
         match saved {
             Ok(replaced) => {
+                raise_too_small(&state, chapter_id, min_page_width);
                 tracing::info!("chapter {number} of serie {serie_id} replaced ({pages} pages)");
                 state
                     .hub
@@ -232,6 +237,22 @@ impl BackgroundTask for ReplaceChapter {
                 failed();
             }
         }
+    }
+}
+
+/// Raises or clears the issue of a chapter whose narrowest page is `min_page_width` wide.
+fn raise_too_small(state: &AppState, chapter_id: i64, min_page_width: u32) {
+    let min = state.settings.current().min_chapter_width;
+    let set = database(state, move |connection| {
+        set_chapter_issue(
+            connection,
+            chapter_id,
+            IssueChapterAutomaticType::ImageTooSmall,
+            min_page_width < min,
+        )
+    });
+    if let Err(error) = set {
+        tracing::error!(chapter = chapter_id, %error, "the issue of a narrow chapter could not be saved");
     }
 }
 

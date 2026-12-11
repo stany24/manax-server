@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use diesel::prelude::*;
+use manax_library::dto::issue::IssueSerieAutomaticType;
 use manax_library::dto::setting::{ImageFormat, SettingsDataDto};
 use tokio::runtime::Handle;
 
 use crate::db::DbError;
+use crate::issues::set_serie_issue;
 use crate::routes::persons::poster_path;
 use crate::schema::{persons, save_points, series};
 use crate::state::AppState;
@@ -59,21 +61,80 @@ impl BackgroundTask for FixPoster {
         let Some(path) = serie_file(&self.state, self.serie_id, files::poster) else {
             return;
         };
+        if !path.is_file() {
+            self.record(PosterState::Missing);
+            return;
+        }
         let Some((bytes, version)) = read(&path) else {
             return;
         };
-        let rewritten = images::decode(&bytes).and_then(|image| {
+        let checked = images::decode(&bytes).and_then(|image| {
             let too_wide = image.width() > settings.max_poster_width;
-            if !too_wide && !self.quality_lowered && images::format_of(&bytes) == Some(settings.poster_format) {
-                return Ok(None);
-            }
             let image = images::shrink(image, settings.max_poster_width)?;
-            images::encode(&image, settings.poster_format, settings.poster_quality).map(Some)
+            let width = image.width();
+            if !too_wide && !self.quality_lowered && images::format_of(&bytes) == Some(settings.poster_format) {
+                return Ok((width, None));
+            }
+            images::encode(&image, settings.poster_format, settings.poster_quality).map(|bytes| (width, Some(bytes)))
         });
-        match rewritten {
-            Ok(Some(rewritten)) => replace_in_serie(&self.state, self.serie_id, files::poster, version, &rewritten),
-            Ok(None) => {}
-            Err(error) => tracing::warn!(serie = self.serie_id, %error, "the poster could not be opened"),
+        match checked {
+            Ok((width, rewritten)) => {
+                // Saved before the file is rewritten, so that a check of every poster meanwhile cannot undo it with
+                // the old width.
+                self.record(PosterState::Opened(width));
+                if let Some(rewritten) = rewritten {
+                    replace_in_serie(&self.state, self.serie_id, files::poster, version, &rewritten);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(serie = self.serie_id, %error, "the poster could not be opened");
+                self.record(PosterState::Unreadable);
+            }
+        }
+    }
+}
+
+/// What a check found of a serie's poster.
+enum PosterState {
+    Missing,
+    Unreadable,
+    /// Its width, once shrunk to the maximum.
+    Opened(u32),
+}
+
+impl FixPoster {
+    /// Stores the width of the poster and raises or clears its issues.
+    fn record(&self, found: PosterState) {
+        let serie_id = self.serie_id;
+        let min = i64::from(self.state.settings.current().min_poster_width);
+        let width = match found {
+            PosterState::Opened(width) => Some(i64::from(width)),
+            PosterState::Missing | PosterState::Unreadable => None,
+        };
+        let saved = Handle::current().block_on(self.state.db.run(move |connection| {
+            connection.immediate_transaction(|connection| -> Result<(), DbError> {
+                let updated = diesel::update(series::table.find(serie_id))
+                    .set(series::poster_width.eq(width))
+                    .execute(connection)?;
+                if updated == 0 {
+                    return Ok(());
+                }
+                let missing = matches!(found, PosterState::Missing);
+                let unreadable = matches!(found, PosterState::Unreadable);
+                set_serie_issue(connection, serie_id, IssueSerieAutomaticType::PosterMissing, missing)?;
+                set_serie_issue(
+                    connection,
+                    serie_id,
+                    IssueSerieAutomaticType::PosterCouldNotOpen,
+                    unreadable,
+                )?;
+                let too_small = width.is_some_and(|width| width < min);
+                set_serie_issue(connection, serie_id, IssueSerieAutomaticType::PosterTooSmall, too_small)?;
+                Ok(())
+            })
+        }));
+        if let Err(error) = saved {
+            tracing::error!(serie = serie_id, %error, "the poster issues could not be saved");
         }
     }
 }
@@ -258,7 +319,12 @@ pub async fn settings_changed(state: &AppState, old: SettingsDataDto, new: Setti
                 .collect();
             Ok((
                 having(banners, files::banner),
-                having(posters, files::poster),
+                // Every serie, the ones without a poster too: their issue is the missing poster.
+                if posters {
+                    all_series.iter().map(|(id, _)| *id).collect()
+                } else {
+                    Vec::new()
+                },
                 with_poster,
             ))
         })

@@ -22,13 +22,13 @@ use super::series::{is_visible, similar_pairs};
 use super::tags::store_serie_tags;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
-use crate::files;
 use crate::hub::Audience;
 use crate::logging::sanitize;
 use crate::schema::{age_ratings, alternative_titles, libraries, save_points, serie_relations, series, similar_series};
 use crate::state::AppState;
 use crate::storage::{self, SERIE_FOLDER_WAIT};
 use crate::visibility::{Visibility, visible_libraries, visible_serie_ids, visible_series};
+use crate::{files, issues};
 
 /// A serie named twice with two different types: a pair of series stands in one relation only.
 fn has_conflicting_relations(relations: &[SerieRelationDto]) -> bool {
@@ -181,6 +181,7 @@ pub async fn update(
         caller.log_name(),
         LogName::serie(id, sanitize(&title))
     );
+    issues::serie_changed(&state, id);
     // Similarity is symmetric, so the series on the other side of an added or removed link changed too.
     state
         .hub

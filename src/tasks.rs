@@ -56,6 +56,9 @@ pub enum TaskKey {
         number: u32,
         uploader_id: i64,
     },
+    SerieFix {
+        serie_id: i64,
+    },
     /// Any two replacements of a chapter are one task.
     ChapterReplacement {
         chapter_id: i64,

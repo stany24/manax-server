@@ -14,6 +14,7 @@ mod serie_links;
 mod serie_search;
 pub(crate) mod series;
 mod settings;
+mod stats;
 pub(crate) mod tags;
 mod uploads;
 mod user_categories;
@@ -52,6 +53,7 @@ pub fn router(state: AppState) -> Router {
             .merge(serie_links::routes())
             .merge(uploads::routes())
             .merge(issues::routes())
+            .merge(stats::routes())
             .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
             .with_state(state),
     )

@@ -1,0 +1,20 @@
+services:
+  manax-server:
+    image: manax-server
+    build:
+      context: .
+      additional_contexts:
+        library: ../manax-library
+    ports:
+      - "5246:5246"
+    # Above the server's 30 s shutdown timeout, given to the background tasks (uploads) to end.
+    stop_grace_period: 40s
+    volumes:
+      - manax-data:/data
+    # A save point must have the same path here as in the database: an imported one keeps the old server's paths.
+    #  - type: bind
+    #    source: /path/to/your/save-point
+    #    target: /media/save-point
+
+volumes:
+  manax-data:

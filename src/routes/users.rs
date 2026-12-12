@@ -360,8 +360,10 @@ async fn set_permissions(
         .run(move |connection| -> ApiResult<Vec<Permission>> {
             find(connection, id)?;
             // Checked after the user, as the C# server: a number that is no permission would never match.
+            // The retired save point codes a C# client sends back are dropped, not refused.
             let permissions = codes
                 .into_iter()
+                .filter(|code| !Permission::RETIRED.contains(code))
                 .map(Permission::from_code)
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(|| ApiError::bad_request(ErrorCode::InvalidPermissionData))?;

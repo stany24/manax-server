@@ -49,11 +49,9 @@ pub fn defaults(role: UserRole) -> Vec<Permission> {
         permissions.extend([
             ReadPermissions,
             WritePermissions,
-            ReadSavePoints,
             ReadServerSettings,
             WriteUsers,
             WriteServerSettings,
-            WriteSavePoints,
             WriteLibraries,
             WriteTags,
             WriteFeatures,
@@ -116,6 +114,6 @@ mod tests {
         let admin: BTreeSet<_> = defaults(UserRole::Admin).into_iter().collect();
         let user: BTreeSet<_> = defaults(UserRole::User).into_iter().collect();
         assert!(user.is_subset(&admin) && admin.is_subset(&owner));
-        assert_eq!((user.len(), admin.len(), owner.len()), (16, 28, 48));
+        assert_eq!((user.len(), admin.len(), owner.len()), (16, 28, 46));
     }
 }

@@ -1977,7 +1977,12 @@ async fn a_permission_change_revokes_the_access_tokens_of_the_user() {
     assert_eq!(server.series_status(&session.access_token).await, StatusCode::OK);
 
     let answer = server
-        .call(Method::PUT, &uri, Some(&owner.access_token), Some(json!([21, 2, 21])))
+        .call(
+            Method::PUT,
+            &uri,
+            Some(&owner.access_token),
+            Some(json!([21, 2, 21, 81, 82])),
+        )
         .await;
     assert_eq!(answer.status, StatusCode::OK);
     server
@@ -2161,8 +2166,8 @@ async fn missing_relative_duplicate_and_nested_save_points_are_refused() {
 async fn save_points_are_the_owners_alone() {
     let server = Server::start().await;
     server.sign_in("owner", PASSWORD).await;
-    let permissions = [Permission::ReadSavePoints, Permission::WriteSavePoints];
-    server.add_user("admin", PASSWORD, "Adult", &permissions).await;
+    // Every permission, yet not the owner.
+    server.add_user("admin", PASSWORD, "Adult", Permission::ALL).await;
     let admin = server.sign_in("admin", PASSWORD).await;
     server.set_role(admin.user.id, UserRole::Admin).await;
     let token = Some(admin.access_token.as_str());

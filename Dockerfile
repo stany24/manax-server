@@ -6,9 +6,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev
 WORKDIR /src
 COPY --from=library Cargo.toml /src/manax-library/
 COPY --from=library src /src/manax-library/src
+COPY --from=library benches /src/manax-library/benches
 COPY Cargo.toml Cargo.lock /src/manax-server/
 COPY src /src/manax-server/src
 COPY migrations /src/manax-server/migrations
+# Not built here, but Cargo refuses a manifest whose benchmarks are missing.
+COPY benches /src/manax-server/benches
 RUN cargo build --release --locked --manifest-path manax-server/Cargo.toml
 
 FROM debian:trixie-slim

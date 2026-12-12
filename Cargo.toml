@@ -31,6 +31,8 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 rustix = { version = "1.1.6", features = ["fs"] }
 
 [dev-dependencies]
+# Benchmarks (`cargo bench`), without the HTML reports and their plotting.
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 futures-util = "0.3"
 http-body-util = "0.1.5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -38,6 +40,14 @@ serde = "1.0.230"
 tempfile = "3.27.0"
 tokio-tungstenite = "0.30.0"
 tower = { version = "0.5.3", features = ["util"] }
+
+[[bench]]
+name = "media"
+harness = false
+
+[[bench]]
+name = "api"
+harness = false
 
 # Argon2 and image header reads are slow unoptimized: dependencies are built optimized even in debug.
 [profile.dev.package."*"]

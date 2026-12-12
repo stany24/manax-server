@@ -367,6 +367,15 @@ fn auth_refresh() {}
 fn auth_resume() {}
 
 #[utoipa::path(
+    get,
+    path = "/api/auth/claim",
+    tag = "auth",
+    description = "Whether the server has no user yet, so can be claimed.",
+    responses((status = 200, body = bool)),
+)]
+fn auth_claimable() {}
+
+#[utoipa::path(
     post,
     path = "/api/auth/claim",
     tag = "auth",
@@ -1094,6 +1103,17 @@ fn age_ratings_delete() {}
 fn notifications_connect() {}
 
 #[utoipa::path(
+    post,
+    path = "/api/filesystem",
+    tag = "save_points",
+    description = "The folders in a folder of the server, hidden ones left out; an empty path for the root. 400 when the path is relative or cannot be read.",
+    request_body = DirectoryRequestDto,
+    responses((status = 200, body = DirectoryListingDto)),
+    security(("bearer" = [])),
+)]
+fn filesystem_list() {}
+
+#[utoipa::path(
     get,
     path = "/api/save-points",
     tag = "save_points",
@@ -1345,7 +1365,7 @@ fn serie_links_candidates() {}
     tag = "uploads",
     description = "upload_chapter",
     request_body(content = Vec<u8>, content_type = "multipart/form-data"),
-    responses((status = 202)),
+    responses((status = 201)),
     security(("bearer" = [])),
 )]
 fn uploads_upload_chapter() {}
@@ -1356,7 +1376,7 @@ fn uploads_upload_chapter() {}
     tag = "uploads",
     description = "The chapter is the one of the serie with this number.",
     request_body(content = Vec<u8>, content_type = "multipart/form-data"),
-    responses((status = 202)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 fn uploads_replace_chapter() {}
@@ -1434,6 +1454,7 @@ fn uploads_set_person_poster() {}
         auth_login,
         auth_refresh,
         auth_resume,
+        auth_claimable,
         auth_claim_server,
         auth_logout,
         auth_logout_everywhere,
@@ -1501,6 +1522,7 @@ fn uploads_set_person_poster() {}
         age_ratings_update,
         age_ratings_delete,
         notifications_connect,
+        filesystem_list,
         save_points_list,
         save_points_create,
         save_points_deletions,

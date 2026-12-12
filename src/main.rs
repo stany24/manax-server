@@ -1,6 +1,5 @@
 use std::future::IntoFuture;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -8,10 +7,10 @@ use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
 use manax_server::features::Features;
 use manax_server::settings::Settings;
-use manax_server::{AppState, import, logging, router};
+use manax_server::{AppState, logging, router};
 
 const SWEEP_PERIOD: Duration = Duration::from_secs(5 * 60);
-/// From the stop signal, shared by the requests finishing and then the background tasks, which run on meanwhile.
+/// From the stop signal, for the requests to finish.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[tokio::main]
@@ -35,29 +34,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let mut arguments = std::env::args().skip(1);
-    match (arguments.next().as_deref(), arguments.next()) {
-        (None, _) | (Some("serve"), _) => serve(database, config).await,
-        (Some("import"), Some(old)) => match import::import(&database, &PathBuf::from(old), &config.data_dir).await {
-            Ok(imported) => {
-                tracing::info!(
-                    users = imported.users,
-                    series = imported.series,
-                    chapters = imported.chapters,
-                    "imported"
-                );
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                tracing::error!(%error, "import failed");
-                ExitCode::FAILURE
-            }
-        },
-        _ => {
-            eprintln!("usage: manax-server [serve | import <C# server database.db>]");
-            ExitCode::FAILURE
-        }
-    }
+    serve(database, config).await
 }
 
 async fn serve(database: Database, config: Config) -> ExitCode {
@@ -103,7 +80,6 @@ async fn serve(database: Database, config: Config) -> ExitCode {
         }
     };
     tracing::info!(%listen, "listening");
-    let tasks = state.tasks.clone();
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     let (signalled, deadline) = tokio::sync::oneshot::channel();
     let serving = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -116,16 +92,14 @@ async fn serve(database: Database, config: Config) -> ExitCode {
         Ok(deadline) => deadline,
         Err(_) => return served_code(served.await),
     };
-    let code = match tokio::time::timeout_at(deadline, &mut served).await {
+    match tokio::time::timeout_at(deadline, &mut served).await {
         Ok(result) => served_code(result),
         Err(_) => {
             tracing::warn!("requests still running at the shutdown timeout");
             served.abort();
             ExitCode::SUCCESS
         }
-    };
-    tasks.stop(deadline).await;
-    code
+    }
 }
 
 fn served_code(result: Result<std::io::Result<()>, tokio::task::JoinError>) -> ExitCode {

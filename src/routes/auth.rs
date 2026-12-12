@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
@@ -27,7 +27,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/auth/login", post(login))
         .route("/api/auth/refresh", post(refresh))
         .route("/api/auth/resume", post(resume))
-        .route("/api/auth/claim", post(claim_server))
+        .route("/api/auth/claim", get(claimable).post(claim_server))
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/logout-everywhere", post(logout_everywhere))
         .route("/api/me/password", put(change_password))
@@ -149,6 +149,15 @@ async fn login(
         })
         .await?;
     Ok(Json(result(tokens, user.into_dto())))
+}
+
+/// Whether the server has no user yet, so can be claimed. Not in the C# server.
+async fn claimable(State(state): State<AppState>) -> ApiResult<Json<bool>> {
+    let users = state
+        .db
+        .run(|connection| -> ApiResult<i64> { Ok(users::table.count().get_result(connection)?) })
+        .await?;
+    Ok(Json(users == 0))
 }
 
 /// Makes the first user, the owner, of a server with no user yet.

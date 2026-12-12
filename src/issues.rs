@@ -1,7 +1,10 @@
 //! The problems the server finds by itself (the C# `IssueService` and `FixService` checks). One row per chapter or
-//! serie and problem, raised and cleared by the checks. A check of one serie runs as a background task after an
+//! serie and problem, raised and cleared by the checks. A check of one serie runs after an
 //! upload or an edit; a change of the settings checks every chapter or serie from what the database holds, without
 //! opening any file.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
@@ -10,13 +13,13 @@ use manax_library::dto::issue::{IssueChapterAutomaticType, IssueSerieAutomaticTy
 use manax_library::dto::permission::Permission;
 use manax_library::dto::setting::SettingsDataDto;
 use manax_library::notification::Notification;
-use tokio::runtime::Handle;
 
 use crate::db::DbError;
+use crate::files;
 use crate::hub::Audience;
-use crate::schema::{chapters, series};
+use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
-use crate::tasks::{BackgroundTask, TaskKey, TaskPriority};
+use crate::visibility::{Visibility, visible_series};
 
 /// Raises the issue of a chapter, or clears it. Nothing changes for one already as wanted.
 pub fn set_chapter_issue(
@@ -121,17 +124,42 @@ pub fn check_chapter_widths(connection: &mut SqliteConnection, min: u32) -> Quer
     )
 }
 
-/// Series whose poster, as stored, is narrower than `min`. A serie without a width is left out.
-pub fn check_poster_widths(connection: &mut SqliteConnection, min: u32) -> QueryResult<()> {
-    set_all(
-        connection,
-        "automatic_serie_issues",
-        "serie_id",
-        "series",
-        "poster_width < ?",
-        IssueSerieAutomaticType::PosterTooSmall as i32,
-        i64::from(min),
-    )
+/// Stores the width of the poster of a serie, read from the header of its file, and raises or clears its issues.
+/// Blocking.
+fn check_poster(connection: &mut SqliteConnection, serie_id: i64, path: &Path, min: u32) -> QueryResult<()> {
+    let (missing, width) = match std::fs::read(path) {
+        Ok(bytes) => (false, imagesize::blob_size(&bytes).ok().map(|size| size.width as i64)),
+        Err(error) => (error.kind() == ErrorKind::NotFound, None),
+    };
+    connection.immediate_transaction(|connection| {
+        let updated = diesel::update(series::table.find(serie_id))
+            .set(series::poster_width.eq(width))
+            .execute(connection)?;
+        if updated == 0 {
+            return Ok(());
+        }
+        set_serie_issue(connection, serie_id, IssueSerieAutomaticType::PosterMissing, missing)?;
+        set_serie_issue(
+            connection,
+            serie_id,
+            IssueSerieAutomaticType::PosterCouldNotOpen,
+            !missing && width.is_none(),
+        )?;
+        let too_small = width.is_some_and(|width| width < i64::from(min));
+        set_serie_issue(connection, serie_id, IssueSerieAutomaticType::PosterTooSmall, too_small)
+    })
+}
+
+/// Checks the poster just written for a serie. A failure is only logged: the poster is stored.
+pub async fn poster_changed(state: &AppState, serie_id: i64, path: PathBuf) {
+    let min = state.settings.current().min_poster_width;
+    let checked = state
+        .db
+        .run(move |connection| check_poster(connection, serie_id, &path, min).map_err(DbError::from))
+        .await;
+    if let Err(error) = checked {
+        tracing::error!(serie = serie_id, %error, "the poster issues could not be saved");
+    }
 }
 
 /// Series whose description has more than `max` characters, and fewer than `min`.
@@ -159,7 +187,9 @@ pub fn check_descriptions(connection: &mut SqliteConnection, min: u32, max: u32)
 /// Checks again what a change of the settings affects, and tells the readers of issues which problems changed.
 pub async fn settings_changed(state: &AppState, old: SettingsDataDto, new: SettingsDataDto) {
     let chapters = new.min_chapter_width != old.min_chapter_width;
-    let posters = new.min_poster_width != old.min_poster_width;
+    let posters = new.min_poster_width != old.min_poster_width
+        || new.max_poster_width != old.max_poster_width
+        || new.poster_format != old.poster_format;
     let descriptions = new.min_description_length != old.min_description_length
         || new.max_description_length != old.max_description_length;
     if !chapters && !posters && !descriptions {
@@ -172,7 +202,14 @@ pub async fn settings_changed(state: &AppState, old: SettingsDataDto, new: Setti
                 check_chapter_widths(connection, new.min_chapter_width)?;
             }
             if posters {
-                check_poster_widths(connection, new.min_poster_width)?;
+                // Every serie, the ones without a poster too: their issue is the missing poster.
+                let all: Vec<(i64, String)> = visible_series(Visibility::Everything)
+                    .inner_join(save_points::table)
+                    .select((series::id, save_points::path))
+                    .load(connection)?;
+                for (id, save_point) in all {
+                    check_poster(connection, id, &files::poster(&save_point, id), new.min_poster_width)?;
+                }
             }
             if descriptions {
                 check_descriptions(connection, new.min_description_length, new.max_description_length)?;
@@ -209,37 +246,12 @@ pub async fn settings_changed(state: &AppState, old: SettingsDataDto, new: Setti
     }
 }
 
-/// Queues the check of what a serie holds: its missing chapters and its description.
-pub fn serie_changed(state: &AppState, serie_id: i64) {
-    state.tasks.add(Box::new(CheckSerie {
-        state: state.clone(),
-        serie_id,
-    }));
-}
-
-struct CheckSerie {
-    state: AppState,
-    serie_id: i64,
-}
-
-impl BackgroundTask for CheckSerie {
-    fn name(&self) -> &'static str {
-        "Serie fix"
-    }
-
-    fn priority(&self) -> TaskPriority {
-        TaskPriority::SerieFix
-    }
-
-    fn key(&self) -> TaskKey {
-        TaskKey::SerieFix {
-            serie_id: self.serie_id,
-        }
-    }
-
-    fn run(self: Box<Self>) {
-        let (serie_id, settings) = (self.serie_id, self.state.settings.current());
-        let checked = Handle::current().block_on(self.state.db.run(move |connection| {
+/// Checks what a serie holds: its missing chapters and its description. A failure is only logged.
+pub async fn serie_changed(state: &AppState, serie_id: i64) {
+    let settings = state.settings.current();
+    let checked = state
+        .db
+        .run(move |connection| {
             connection.immediate_transaction(|connection| -> Result<(), DbError> {
                 let Some(description) = series::table
                     .find(serie_id)
@@ -278,9 +290,9 @@ impl BackgroundTask for CheckSerie {
                 )?;
                 Ok(())
             })
-        }));
-        if let Err(error) = checked {
-            tracing::error!(serie = serie_id, %error, "the serie could not be checked for issues");
-        }
+        })
+        .await;
+    if let Err(error) = checked {
+        tracing::error!(serie = serie_id, %error, "the serie could not be checked for issues");
     }
 }

@@ -2,7 +2,7 @@
 //! reader stopped on, so a chapter is finished at its number of pages minus 1. A finished read is final until it is
 //! deleted. Reads of chapters hidden from the caller are neither read nor changed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -232,44 +232,54 @@ async fn continue_reading(
                 .collect();
             order.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
 
+            // Only the numbers of the chapters: whole rows are loaded for those returned alone.
             let serie_ids: Vec<i64> = order.iter().map(|&(serie_id, _, _)| serie_id).collect();
-            let mut by_serie: BTreeMap<i64, Vec<Chapter>> = BTreeMap::new();
-            for chapter in chapters::table
+            let mut by_serie: HashMap<i64, Vec<(i64, i64, i64)>> = HashMap::new();
+            for (serie_id, id, number, pages) in chapters::table
                 .filter(chapters::serie_id.eq_any(&serie_ids))
-                .order(chapters::number)
-                .select(Chapter::as_select())
-                .load(connection)?
+                .order((chapters::serie_id, chapters::number))
+                .select((
+                    chapters::serie_id,
+                    chapters::id,
+                    chapters::number,
+                    chapters::number_of_pages,
+                ))
+                .load::<(i64, i64, i64, i64)>(connection)?
             {
-                by_serie.entry(chapter.serie_id).or_default().push(chapter);
+                by_serie.entry(serie_id).or_default().push((id, number, pages));
             }
 
-            let mut items = Vec::new();
-            for (serie_id, _, position) in order {
-                if items.len() == count {
-                    break;
-                }
-                let Some(chapters) = by_serie.remove(&serie_id) else {
-                    continue;
-                };
-                let next = chapters.into_iter().find(|chapter| {
-                    chapter.number >= position
-                        && pages_read
-                            .get(&chapter.id)
-                            .is_none_or(|&(page, _)| page + 1 < chapter.number_of_pages)
-                });
-                if let Some(chapter) = next {
-                    let read = pages_read.get(&chapter.id).map(|&(page, date)| ReadDto {
-                        chapter_id: chapter.id,
+            let picked: Vec<(i64, Option<ReadDto>)> = order
+                .iter()
+                .filter_map(|&(serie_id, _, position)| {
+                    let &(id, _, _) = by_serie.get(&serie_id)?.iter().find(|&&(id, number, pages)| {
+                        number >= position && pages_read.get(&id).is_none_or(|&(page, _)| page + 1 < pages)
+                    })?;
+                    let read = pages_read.get(&id).map(|&(page, date)| ReadDto {
+                        chapter_id: id,
                         page: page as u32,
                         date,
                         user_id,
                     });
-                    items.push(ContinueReadingDto {
-                        chapter: chapter.into_dto(),
-                        read,
-                    });
-                }
-            }
+                    Some((id, read))
+                })
+                .take(count)
+                .collect();
+
+            let mut chapters: HashMap<i64, Chapter> = chapters::table
+                .filter(chapters::id.eq_any(picked.iter().map(|&(id, _)| id)))
+                .select(Chapter::as_select())
+                .load(connection)?
+                .into_iter()
+                .map(|chapter| (chapter.id, chapter))
+                .collect();
+            let items = picked
+                .into_iter()
+                .filter_map(|(id, read)| {
+                    let chapter = chapters.remove(&id)?.into_dto();
+                    Some(ContinueReadingDto { chapter, read })
+                })
+                .collect();
             Ok(items)
         })
         .await?;

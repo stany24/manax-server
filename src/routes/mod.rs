@@ -2,6 +2,7 @@ mod age_ratings;
 mod auth;
 pub(crate) mod chapters;
 mod features;
+mod filesystem;
 mod issues;
 mod libraries;
 mod notifications;
@@ -42,6 +43,7 @@ pub fn router(state: AppState) -> Router {
         .merge(chapters::routes())
         .merge(settings::routes())
         .merge(features::routes())
+        .merge(filesystem::routes())
         .merge(users::routes())
         .merge(notifications::routes())
         .merge(save_points::routes())

@@ -8,7 +8,6 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
@@ -46,7 +45,7 @@ use manax_server::schema::{
 };
 use manax_server::settings::Settings;
 use manax_server::storage::SerieFolders;
-use manax_server::{AppState, import, pipeline, router};
+use manax_server::{AppState, pipeline, router};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -492,6 +491,11 @@ async fn claim_makes_the_owner_once_with_a_valid_password() {
         let server = &server;
         async move { server.post_json("/api/auth/claim", None, body).await }
     };
+    let claimable = || async {
+        let response = server.call(Method::GET, "/api/auth/claim", None, None).await;
+        response.json::<bool>()
+    };
+    assert!(claimable().await);
     claim("short")
         .await
         .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidPassword);
@@ -502,6 +506,7 @@ async fn claim_makes_the_owner_once_with_a_valid_password() {
 
     let owner: UserLoginResultDto = claim(PASSWORD).await.json();
     assert_eq!(owner.user.role, UserRole::Owner);
+    assert!(!claimable().await);
     assert_eq!(server.series_status(&owner.access_token).await, StatusCode::OK);
 
     claim(PASSWORD)
@@ -511,6 +516,43 @@ async fn claim_makes_the_owner_once_with_a_valid_password() {
         server.attempt_kinds().await,
         [("Claim".to_owned(), true), ("Claim".to_owned(), false)]
     );
+}
+
+#[tokio::test]
+async fn folders_of_the_server_are_listed_for_the_save_point_picker() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let root = server.dir.path().join("listed");
+    for folder in ["b", "A", ".hidden"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("file"), "").unwrap();
+    let list = |path: String| {
+        let server = &server;
+        let token = owner.access_token.clone();
+        async move {
+            let body = json!({ "path": path });
+            server.post_json("/api/filesystem", Some(&token), body).await
+        }
+    };
+
+    let listing: Value = list(root.to_string_lossy().into_owned()).await.json();
+    let names: Vec<&str> = listing["directories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|directory| directory["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["A", "b"]);
+    assert_eq!(listing["parent"], server.dir.path().to_string_lossy().as_ref());
+
+    let top: Value = list(String::new()).await.json();
+    assert_eq!(top["path"], "/");
+    assert_eq!(top["parent"], Value::Null);
+
+    list("relative".to_owned())
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::SavePointPathDoesNotExist);
 }
 
 #[tokio::test]
@@ -1084,200 +1126,6 @@ async fn lookups_are_bounded() {
         )
         .await
         .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::TooManySeriesRequested);
-}
-
-/// The tables and columns of the C# server's database that the import reads, as EF Core writes them.
-fn csharp_database(path: &Path, save_point: &Path, password_hash: &str) {
-    let mut old = SqliteConnection::establish(&path.to_string_lossy()).unwrap();
-    old.batch_execute(
-        r#"CREATE TABLE "AgeRatings" ("Id" INTEGER PRIMARY KEY, "Name" TEXT, "Value" INTEGER);
-           CREATE TABLE "SavePoints" ("Id" INTEGER PRIMARY KEY, "Path" TEXT, "Creation" TEXT);
-           CREATE TABLE "Libraries" ("Id" INTEGER PRIMARY KEY, "Name" TEXT, "Creation" TEXT, "AgeRatingId" INTEGER);
-           CREATE TABLE "Users" ("Id" INTEGER PRIMARY KEY, "Username" TEXT, "PasswordHash" TEXT, "Role" INTEGER,
-               "Creation" TEXT, "LastLogin" TEXT, "AgeRatingId" INTEGER);
-           CREATE TABLE "UserPermissions" ("Id" INTEGER PRIMARY KEY, "UserId" INTEGER, "Permission" INTEGER);
-           CREATE TABLE "Series" ("Id" INTEGER PRIMARY KEY, "SavePointId" INTEGER, "LibraryId" INTEGER,
-               "AgeRatingId" INTEGER, "IsAgeRatingManual" INTEGER, "Title" TEXT, "Description" TEXT,
-               "Status" INTEGER, "Creation" TEXT, "LastModification" TEXT, "PosterWidth" INTEGER);
-           CREATE TABLE "AlternativeTitles" ("Id" INTEGER PRIMARY KEY, "SerieId" INTEGER, "Name" TEXT, "Language" TEXT);
-           CREATE TABLE "SerieRelations" ("SerieId" INTEGER, "RelatedSerieId" INTEGER, "RelationType" INTEGER);
-           CREATE TABLE "SimilarSeries" ("SerieId" INTEGER, "SimilarSerieId" INTEGER);
-           CREATE TABLE "SerieLinks" ("Directory" TEXT PRIMARY KEY, "SerieId" INTEGER);
-           CREATE TABLE "Tags" ("Id" INTEGER PRIMARY KEY, "Name" TEXT, "ColorArgb" INTEGER, "AgeRatingId" INTEGER);
-           CREATE TABLE "SerieTag" ("SeriesId" INTEGER, "TagsId" INTEGER);
-           CREATE TABLE "Persons" ("Id" INTEGER PRIMARY KEY, "FirstName" TEXT, "LastName" TEXT, "Pseudonym" TEXT,
-               "Description" TEXT);
-           CREATE TABLE "PersonRoles" ("Id" INTEGER PRIMARY KEY, "Name" TEXT);
-           CREATE TABLE "SeriePersons" ("SerieId" INTEGER, "PersonId" INTEGER, "PersonRoleId" INTEGER);
-           CREATE TABLE "Volumes" ("Id" INTEGER PRIMARY KEY, "SerieId" INTEGER, "StartIndex" INTEGER,
-               "EndIndex" INTEGER, "Title" TEXT);
-           CREATE TABLE "Reads" ("ChapterId" INTEGER, "UserId" INTEGER, "Date" TEXT, "Page" INTEGER);
-           CREATE TABLE "Ranks" ("Id" INTEGER PRIMARY KEY, "Value" INTEGER, "Name" TEXT);
-           CREATE TABLE "UserRanks" ("UserId" INTEGER, "SerieId" INTEGER, "RankId" INTEGER);
-           CREATE TABLE "UserCategories" ("Id" INTEGER PRIMARY KEY, "UserId" INTEGER, "Name" TEXT, "Order" INTEGER);
-           CREATE TABLE "UserCategorySeries" ("UserCategoryId" INTEGER, "SerieId" INTEGER, "Added" TEXT);
-           CREATE TABLE "AutomaticIssuesChapter" ("ChapterId" INTEGER, "Problem" INTEGER, "CreatedAt" TEXT);
-           CREATE TABLE "AutomaticIssuesSerie" ("SerieId" INTEGER, "Problem" INTEGER, "CreatedAt" TEXT);
-           CREATE TABLE "ReportedIssueChapterTypes" ("Id" INTEGER PRIMARY KEY, "Name" TEXT);
-           CREATE TABLE "ReportedIssueSerieTypes" ("Id" INTEGER PRIMARY KEY, "Name" TEXT);
-           CREATE TABLE "ReportedIssuesChapter" ("Id" INTEGER PRIMARY KEY, "CreatedAt" TEXT, "UserId" INTEGER,
-               "ChapterId" INTEGER, "ProblemId" INTEGER);
-           CREATE TABLE "ReportedIssuesSerie" ("Id" INTEGER PRIMARY KEY, "CreatedAt" TEXT, "UserId" INTEGER,
-               "SerieId" INTEGER, "ProblemId" INTEGER);
-           CREATE TABLE "Chapters" ("Id" INTEGER PRIMARY KEY, "SerieId" INTEGER, "UploaderId" INTEGER,
-               "Number" INTEGER, "Title" TEXT, "NumberOfPages" INTEGER, "MinPageWidth" INTEGER, "Creation" TEXT,
-               "LastModification" TEXT);
-           INSERT INTO "AgeRatings" VALUES (4, 'Kids', 3), (7, 'Mature', 21);
-           INSERT INTO "Libraries" VALUES (2, 'Manga', '2025-01-02 03:04:05', NULL);
-           INSERT INTO "UserPermissions" ("UserId", "Permission") VALUES (8, 11), (8, 21);
-           INSERT INTO "Series" VALUES (42, 5, 2, 7, 0, 'Imported', 'About it', 1, '2025-01-02 03:04:05.1234567',
-               '2025-02-03 04:05:06', 750);
-           INSERT INTO "Series" VALUES (43, 5, NULL, NULL, 0, 'Sequel', '', 1, '2025-01-02 03:04:05',
-               '2025-01-02 03:04:05', NULL);
-           INSERT INTO "Chapters" VALUES (100, 42, 8, 1, NULL, 1, 1, '2025-01-02 03:04:05', '2025-01-02 03:04:05');
-           INSERT INTO "AlternativeTitles" VALUES (1, 42, 'Importe', 'fr');
-           INSERT INTO "SerieRelations" VALUES (42, 43, 1);
-           INSERT INTO "SimilarSeries" VALUES (42, 43), (43, 42);
-           INSERT INTO "SerieLinks" VALUES ('/home/stan/scans/imported', 42);
-           INSERT INTO "Tags" VALUES (3, 'Action', -65536, NULL);
-           INSERT INTO "SerieTag" VALUES (42, 3);
-           INSERT INTO "Persons" VALUES (6, 'Ada', 'Lovelace', '', '');
-           INSERT INTO "PersonRoles" VALUES (4, 'penciller');
-           INSERT INTO "SeriePersons" VALUES (42, 6, 4);
-           INSERT INTO "Volumes" VALUES (9, 42, 1, 1, 'First');
-           INSERT INTO "Reads" VALUES (100, 8, '2025-03-04 05:06:07.1234567', 0);
-           INSERT INTO "Ranks" VALUES (30, 20, 'Best');
-           INSERT INTO "UserRanks" VALUES (8, 42, 30);
-           INSERT INTO "UserCategories" VALUES (11, 8, 'Later', 0);
-           INSERT INTO "UserCategorySeries" VALUES (11, 42, '2025-03-04 05:06:07');
-           INSERT INTO "AutomaticIssuesChapter" VALUES (100, 0, '2025-03-04 05:06:07');
-           INSERT INTO "AutomaticIssuesSerie" VALUES (42, 0, '2025-03-04 05:06:07');
-           INSERT INTO "ReportedIssueChapterTypes" VALUES (12, 'Blurry');
-           INSERT INTO "ReportedIssueSerieTypes" VALUES (13, 'Typo');
-           INSERT INTO "ReportedIssuesChapter" VALUES (14, '2025-03-04 05:06:07', 8, 100, 12);
-           INSERT INTO "ReportedIssuesSerie" VALUES (15, '2025-03-04 05:06:07', NULL, 42, 13);"#,
-    )
-    .unwrap();
-    diesel::sql_query(r#"INSERT INTO "SavePoints" VALUES (5, ?, '2025-01-02 03:04:05.1234567')"#)
-        .bind::<diesel::sql_types::Text, _>(save_point.to_string_lossy())
-        .execute(&mut old)
-        .unwrap();
-    diesel::sql_query(r#"INSERT INTO "Users" VALUES (8, 'stan', ?, 3, '2025-01-02 03:04:05.5', NULL, 7)"#)
-        .bind::<diesel::sql_types::Text, _>(password_hash)
-        .execute(&mut old)
-        .unwrap();
-}
-
-#[tokio::test]
-async fn import_takes_over_the_csharp_database_and_its_files() {
-    let dir = TempDir::new().unwrap();
-    let save_point = dir.path().join("library");
-    let folder = save_point.join("42");
-    std::fs::create_dir_all(&folder).unwrap();
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(folder.join("1.cbz")).unwrap());
-    zip.start_file("0.png", zip::write::SimpleFileOptions::default())
-        .unwrap();
-    zip.write_all(&png(7, 9)).unwrap();
-    zip.finish().unwrap();
-    let old = dir.path().join("database.db");
-    csharp_database(&old, &save_point, &password::hash(PASSWORD));
-    std::fs::write(
-        dir.path().join("settings.json"),
-        r#"{"MaxPosterWidth":900,"PosterFormat":0}"#,
-    )
-    .unwrap();
-    let features = r#"[{"Key":1,"Value":true}]"#;
-    std::fs::write(dir.path().join("features.json"), features).unwrap();
-    std::fs::create_dir(dir.path().join("persons")).unwrap();
-    std::fs::write(dir.path().join("persons/6"), png(3, 3)).unwrap();
-
-    let config = Config {
-        data_dir: dir.path().join("data"),
-        listen: "127.0.0.1:0".parse().unwrap(),
-        trusted_proxies: Vec::new(),
-        development: false,
-    };
-    let db = Database::open(&config.database_path()).unwrap();
-    let imported = import::import(&db, &old, &config.data_dir).await.unwrap();
-    assert_eq!((imported.users, imported.series, imported.chapters), (1, 2, 1));
-    let settings = settings_of(&config).current();
-    assert_eq!(
-        (settings.max_poster_width, settings.poster_format),
-        (900, ImageFormat::Jpeg)
-    );
-    assert_eq!(
-        std::fs::read_to_string(config.data_dir.join("features.json")).unwrap(),
-        features
-    );
-    assert_eq!(std::fs::read(config.data_dir.join("persons/6")).unwrap(), png(3, 3));
-    assert_every_table_imported(&config);
-    assert!(
-        import::import(&db, &old, &config.data_dir).await.is_err(),
-        "imports only into an empty database"
-    );
-
-    let state = AppState::new(db.clone(), config.clone(), settings_of(&config), features_of(&config));
-    let hub = state.hub.clone();
-    let folders = state.serie_folders.clone();
-    let app = router(state).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
-    let server = Server {
-        app,
-        hub,
-        folders,
-        db,
-        save_point,
-        save_point_id: 5,
-        dir,
-    };
-    let user = server.sign_in("stan", PASSWORD).await;
-    assert_eq!((user.user.id, user.user.role), (8, UserRole::Owner));
-    let token = Some(user.access_token.as_str());
-
-    let serie: SerieDto = server.call(Method::GET, "/api/series/42", token, None).await.json();
-    assert_eq!(serie.title, "Imported");
-    assert_eq!(serie.library_id, Some(2));
-    assert_eq!(serie.creation.to_rfc3339(), "2025-01-02T03:04:05.123+00:00");
-    assert_eq!(serie.chapter_count, 1);
-    let sizes: Vec<PageSizeDto> = server
-        .call(Method::GET, "/api/chapters/100/page-sizes", token, None)
-        .await
-        .json();
-    assert_eq!(sizes, [PageSizeDto { width: 7, height: 9 }]);
-}
-
-/// Every table has a row after the import, sessions and login attempts aside, and dates are written as Diesel does.
-fn assert_every_table_imported(config: &Config) {
-    #[derive(QueryableByName)]
-    struct Name {
-        #[diesel(sql_type = diesel::sql_types::Text)]
-        name: String,
-    }
-    #[derive(QueryableByName)]
-    struct Count {
-        #[diesel(sql_type = diesel::sql_types::BigInt)]
-        rows: i64,
-    }
-    let mut new = SqliteConnection::establish(&config.database_path().to_string_lossy()).unwrap();
-    let tables: Vec<Name> = diesel::sql_query(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '!_!_%' ESCAPE '!'
-         AND name NOT IN ('sessions', 'login_attempts')",
-    )
-    .load(&mut new)
-    .unwrap();
-    for Name { name } in tables {
-        let count: Count = diesel::sql_query(format!("SELECT COUNT(*) AS rows FROM {name}"))
-            .get_result(&mut new)
-            .unwrap();
-        assert!(count.rows > 0, "{name} is empty");
-    }
-    let date: Name = diesel::sql_query("SELECT date AS name FROM reads")
-        .get_result(&mut new)
-        .unwrap();
-    assert_eq!(date.name, "2025-03-04 05:06:07.123+00:00");
-    let similar: Count = diesel::sql_query("SELECT COUNT(*) AS rows FROM similar_series")
-        .get_result(&mut new)
-        .unwrap();
-    assert_eq!(similar.rows, 1);
 }
 
 fn raw(method: Method, uri: &str, content_type: Option<&str>, body: impl Into<Body>) -> Request<Body> {
@@ -2129,7 +1977,12 @@ async fn a_permission_change_revokes_the_access_tokens_of_the_user() {
     assert_eq!(server.series_status(&session.access_token).await, StatusCode::OK);
 
     let answer = server
-        .call(Method::PUT, &uri, Some(&owner.access_token), Some(json!([21, 2, 21])))
+        .call(
+            Method::PUT,
+            &uri,
+            Some(&owner.access_token),
+            Some(json!([21, 2, 21, 81, 82])),
+        )
         .await;
     assert_eq!(answer.status, StatusCode::OK);
     server
@@ -2310,28 +2163,32 @@ async fn missing_relative_duplicate_and_nested_save_points_are_refused() {
 }
 
 #[tokio::test]
-async fn save_points_need_their_permissions() {
+async fn save_points_are_the_owners_alone() {
     let server = Server::start().await;
     server.sign_in("owner", PASSWORD).await;
-    server
-        .add_user("reader", PASSWORD, "Adult", &[Permission::ReadSavePoints])
-        .await;
-    let reader = server.sign_in("reader", PASSWORD).await;
-    let token = Some(reader.access_token.as_str());
+    // Every permission, yet not the owner.
+    server.add_user("admin", PASSWORD, "Adult", Permission::ALL).await;
+    let admin = server.sign_in("admin", PASSWORD).await;
+    server.set_role(admin.user.id, UserRole::Admin).await;
+    let token = Some(admin.access_token.as_str());
 
-    let ids: Vec<i64> = server.call(Method::GET, "/api/save-points", token, None).await.json();
-    assert_eq!(ids, vec![server.save_point_id]);
-    let folder = server.dir.path().join("other");
-    std::fs::create_dir(&folder).unwrap();
-    server
-        .call(
-            Method::POST,
-            "/api/save-points",
-            token,
-            Some(json!({ "path": folder.to_string_lossy() })),
-        )
-        .await
-        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    let folder = json!({ "path": server.dir.path().to_string_lossy() });
+    let save_point = format!("/api/save-points/{}", server.save_point_id);
+    let preview = format!("{save_point}/deletion-preview");
+    for (method, uri, body) in [
+        (Method::GET, "/api/save-points", None),
+        (Method::POST, "/api/save-points", Some(folder.clone())),
+        (Method::GET, "/api/save-points/deletions", None),
+        (Method::GET, save_point.as_str(), None),
+        (Method::DELETE, save_point.as_str(), None),
+        (Method::GET, preview.as_str(), None),
+        (Method::POST, "/api/filesystem", Some(folder)),
+    ] {
+        server
+            .call(method, uri, token, body)
+            .await
+            .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    }
 }
 
 impl Server {
@@ -5479,86 +5336,14 @@ async fn volume_events_follow_the_age_rating_of_their_serie() {
 fn picture(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
     let red = image::Rgb([200, 30, 30]);
     let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(width, height, red));
-    images::encode(&image, format, 90).unwrap()
-}
-
-/// Waits for a background task to have rewritten the file in this format, then gives its width.
-async fn converted_width(path: &Path, format: ImageFormat) -> u32 {
-    for _ in 0..500 {
-        let bytes = std::fs::read(path).unwrap();
-        if images::format_of(&bytes) == Some(format) {
-            return images::decode(&bytes).unwrap().width();
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("{} was not converted to {format:?}", path.display());
-}
-
-#[tokio::test]
-async fn a_change_of_the_settings_converts_the_stored_images() {
-    let server = Server::start().await;
-    let owner = server.sign_in("owner", PASSWORD).await;
-    let token = Some(owner.access_token.as_str());
-    let serie = server.add_serie("With", Some("Adult")).await;
-    server.add_serie("Without", None).await;
-    let folder = server.save_point.join(serie.to_string());
-    std::fs::create_dir_all(&folder).unwrap();
-    let (poster, banner) = (folder.join("poster"), folder.join("banner"));
-    std::fs::write(&poster, picture(1000, 500, ImageFormat::Png)).unwrap();
-    std::fs::write(&banner, picture(1000, 200, ImageFormat::Png)).unwrap();
-    let person: i64 = server
-        .db
-        .run(|c| {
-            diesel::insert_into(persons::table)
-                .values((
-                    persons::first_name.eq("Ann"),
-                    persons::last_name.eq(""),
-                    persons::pseudonym.eq(""),
-                    persons::description.eq(""),
-                ))
-                .returning(persons::id)
-                .get_result(c)
-                .map_err(DbError::from)
-        })
-        .await
-        .unwrap();
-    let person_poster = server.dir.path().join("persons").join(person.to_string());
-    std::fs::create_dir_all(person_poster.parent().unwrap()).unwrap();
-    std::fs::write(&person_poster, picture(900, 900, ImageFormat::Png)).unwrap();
-
-    let put = async |settings: SettingsDataDto| {
-        let body = Some(serde_json::to_value(settings).unwrap());
-        let answer = server.call(Method::PUT, "/api/settings", token, body).await;
-        assert_eq!(answer.status, StatusCode::OK);
+    let format = match format {
+        ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        ImageFormat::Png => image::ImageFormat::Png,
+        ImageFormat::Webp => image::ImageFormat::WebP,
     };
-
-    // Another format converts them all; only the poster of a serie is shrunk.
-    let jpeg = SettingsDataDto {
-        poster_format: ImageFormat::Jpeg,
-        banner_format: ImageFormat::Jpeg,
-        ..SettingsDataDto::default()
-    };
-    put(jpeg).await;
-    assert_eq!(converted_width(&poster, ImageFormat::Jpeg).await, 800);
-    assert_eq!(converted_width(&banner, ImageFormat::Jpeg).await, 1000);
-    assert_eq!(converted_width(&person_poster, ImageFormat::Jpeg).await, 900);
-
-    // A smaller maximum width shrinks the posters of series, and leaves the rest as it is.
-    let kept = std::fs::read(&banner).unwrap();
-    put(SettingsDataDto {
-        max_poster_width: 400,
-        min_poster_width: 300,
-        ..jpeg
-    })
-    .await;
-    for _ in 0..500 {
-        if images::decode(&std::fs::read(&poster).unwrap()).unwrap().width() == 400 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(images::decode(&std::fs::read(&poster).unwrap()).unwrap().width(), 400);
-    assert_eq!(std::fs::read(&banner).unwrap(), kept);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, format).unwrap();
+    bytes.into_inner()
 }
 
 /// A `PUT` of the image as the `file` of a form.
@@ -5580,7 +5365,7 @@ async fn upload(server: &Server, uri: &str, token: &str, image: &[u8], only_when
 fn stored_width(path: &Path) -> u32 {
     let bytes = std::fs::read(path).unwrap();
     assert_eq!(images::format_of(&bytes), Some(ImageFormat::Webp), "{}", path.display());
-    images::decode(&bytes).unwrap().width()
+    image::load_from_memory(&bytes).unwrap().width()
 }
 
 #[tokio::test]
@@ -5591,8 +5376,8 @@ async fn posters_and_banners_are_uploaded_and_replaced() {
     let folder = server.save_point.join(serie.to_string());
     std::fs::create_dir_all(&folder).unwrap();
     let person = server.create_person(&token, "One").await;
-    let first = picture(40, 60, ImageFormat::Png);
-    let second = picture(50, 60, ImageFormat::Jpeg);
+    let first = picture(40, 60, ImageFormat::Webp);
+    let second = picture(50, 60, ImageFormat::Webp);
 
     for (kind, exists) in [
         ("poster", ErrorCode::PosterAlreadyExists),
@@ -5612,7 +5397,8 @@ async fn posters_and_banners_are_uploaded_and_replaced() {
             upload(&server, &uri, &token, &second, false).await.status,
             StatusCode::OK
         );
-        assert_eq!(stored_width(&folder.join(kind)), 50);
+        // Stored as sent.
+        assert_eq!(std::fs::read(folder.join(kind)).unwrap(), second);
     }
 
     let uri = format!("/api/persons/{person}/poster");
@@ -5622,18 +5408,15 @@ async fn posters_and_banners_are_uploaded_and_replaced() {
         assert_eq!(stored_width(&stored), width);
     }
 
-    // A poster wider than the settings allow is shrunk in the background.
-    let wide = picture(1000, 500, ImageFormat::Png);
+    // Neither another format nor a poster wider than the settings allow is taken.
+    let wide = picture(SettingsDataDto::default().max_poster_width + 1, 10, ImageFormat::Webp);
+    let png = picture(40, 60, ImageFormat::Png);
     let uri = format!("/api/series/{serie}/poster");
-    assert_eq!(upload(&server, &uri, &token, &wide, false).await.status, StatusCode::OK);
-    let max = SettingsDataDto::default().max_poster_width;
-    for _ in 0..500 {
-        if stored_width(&folder.join("poster")) == max {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    for bytes in [&wide, &png] {
+        upload(&server, &uri, &token, bytes, false)
+            .await
+            .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidPosterData);
     }
-    assert_eq!(stored_width(&folder.join("poster")), max);
 }
 
 #[tokio::test]
@@ -5644,7 +5427,7 @@ async fn invalid_and_unwanted_uploads_are_refused() {
     let person = server.create_person(&token, "One").await;
     server.add_user("nobody", PASSWORD, "Adult", &[]).await;
     let nobody = server.sign_in("nobody", PASSWORD).await.access_token;
-    let image = picture(40, 60, ImageFormat::Png);
+    let image = picture(40, 60, ImageFormat::Webp);
     let too_large = vec![0; 20 * 1024 * 1024 + 1];
 
     for (uri, invalid) in [
@@ -5831,9 +5614,9 @@ async fn a_serie_folder_gone_stops_the_deletion() {
 async fn post_chapter(server: &Server, uri: &str, token: &str, fields: &[(&str, String)], pages: usize) -> Answer {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for page in 0..pages {
-        zip.start_file(format!("{page}.png"), zip::write::SimpleFileOptions::default())
+        zip.start_file(format!("{page}.webp"), zip::write::SimpleFileOptions::default())
             .unwrap();
-        zip.write_all(&picture(40, 60, ImageFormat::Png)).unwrap();
+        zip.write_all(&picture(40, 60, ImageFormat::Webp)).unwrap();
     }
     let archive = zip.finish().unwrap().into_inner();
 
@@ -5858,38 +5641,28 @@ async fn post_chapter(server: &Server, uri: &str, token: &str, fields: &[(&str, 
     server.send(request.body(Body::from(body)).unwrap()).await
 }
 
-/// Polls the chapter of the serie until it has this many pages.
+/// The chapter of the serie with this many pages.
 async fn chapter_with_pages(server: &Server, serie: i64, pages: i64) -> (i64, chrono::DateTime<chrono::Utc>) {
-    for _ in 0..500 {
-        let found = server
-            .db
-            .run(move |c| {
-                chapters::table
-                    .filter(chapters::serie_id.eq(serie))
-                    .filter(chapters::number_of_pages.eq(pages))
-                    .select((chapters::id, chapters::creation))
-                    .first(c)
-                    .optional()
-                    .map_err(DbError::from)
-            })
-            .await
-            .unwrap();
-        if let Some(found) = found {
-            return found;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("no chapter of {pages} pages");
+    server
+        .db
+        .run(move |c| {
+            chapters::table
+                .filter(chapters::serie_id.eq(serie))
+                .filter(chapters::number_of_pages.eq(pages))
+                .select((chapters::id, chapters::creation))
+                .first(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
-async fn chapters_are_uploaded_and_replaced_in_the_background() {
+async fn chapters_are_uploaded_and_replaced() {
     let server = Server::start().await;
     let token = server.sign_in("owner", PASSWORD).await.access_token;
     let serie = server.add_serie("Serie", None).await;
     std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
-    let address = server.listen().await;
-    let mut socket = connect(address, &token).await;
     let fields = [("SerieId", serie.to_string()), ("Number", "1".to_owned())];
     let mut dated = fields.to_vec();
     dated.push(("Creation", "2020-01-02T03:04:05Z".to_owned()));
@@ -5897,8 +5670,8 @@ async fn chapters_are_uploaded_and_replaced_in_the_background() {
     post_chapter(&server, "/api/chapters/replacements", &token, &fields, 1)
         .await
         .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
-    let accepted = post_chapter(&server, "/api/chapters", &token, &dated, 2).await;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let added = post_chapter(&server, "/api/chapters", &token, &dated, 2).await;
+    assert_eq!(added.status, StatusCode::CREATED);
     let (id, creation) = chapter_with_pages(&server, serie, 2).await;
     assert_eq!(creation.to_rfc3339(), "2020-01-02T03:04:05+00:00");
     let sizes = server
@@ -5915,23 +5688,15 @@ async fn chapters_are_uploaded_and_replaced_in_the_background() {
         .await
         .assert_refused(StatusCode::CONFLICT, ErrorCode::ChapterAlreadyExists);
 
-    let accepted = post_chapter(&server, "/api/chapters/replacements", &token, &fields, 3).await;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED);
-    let (replaced, kept) = chapter_with_pages(&server, serie, 3).await;
-    assert_eq!((replaced, kept), (id, creation));
+    let replaced = post_chapter(&server, "/api/chapters/replacements", &token, &fields, 3).await;
+    assert_eq!(replaced.status, StatusCode::OK);
+    assert_eq!(chapter_with_pages(&server, serie, 3).await, (id, creation));
 
-    // An archive without a page fails in the background.
+    // An archive without a page is refused.
     let fields = [("serieId", serie.to_string()), ("number", "2".to_owned())];
-    let accepted = post_chapter(&server, "/api/chapters", &token, &fields, 0).await;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED);
-    let mut seen = Vec::new();
-    while !["ChapterAdded", "ChapterUpdated", "ChapterUploadFailed", "SerieUpdated"]
-        .iter()
-        .all(|kind| seen.contains(&kind.to_string()))
-    {
-        let event = next(&mut socket).await.expect("closed");
-        seen.push(format!("{:?}", event.kind()));
-    }
+    post_chapter(&server, "/api/chapters", &token, &fields, 0)
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidChapterData);
 
     let missing = [("SerieId", "999".to_owned()), ("Number", "1".to_owned())];
     post_chapter(&server, "/api/chapters", &token, &missing, 1)
@@ -6537,7 +6302,7 @@ async fn a_poster_raises_and_clears_its_issues() {
     assert_eq!(server.serie_problems(&token, serie, &[1]).await, [1]);
 
     // 40 pixels wide is under the minimum: PosterTooSmall is 2.
-    let created = upload(&server, &uri, &token, &picture(40, 60, ImageFormat::Png), true).await;
+    let created = upload(&server, &uri, &token, &picture(40, 60, ImageFormat::Webp), true).await;
     assert_eq!(created.status, StatusCode::CREATED);
     assert_eq!(server.serie_problems(&token, serie, &[2]).await, [2]);
 

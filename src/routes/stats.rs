@@ -45,39 +45,47 @@ async fn self_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<
     let stats = state
         .db
         .run(move |connection| -> ApiResult<UserStatsDto> {
-            let visible: Vec<(i64, i64, i64)> = chapters::table
+            let chapters_total: i64 = chapters::table
                 .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select((chapters::id, chapters::serie_id, chapters::number_of_pages))
-                .load(connection)?;
+                .count()
+                .get_result(connection)?;
             let series_total: i64 = visible_series(visibility).count().get_result(connection)?;
-            let given: Vec<(i64, i64, DateTime<Utc>)> = reads::table
+            // The reads of visible chapters, each with the serie and number of pages of its chapter.
+            let given: Vec<(i64, i64, DateTime<Utc>, i64, i64)> = reads::table
+                .inner_join(chapters::table)
                 .filter(reads::user_id.eq(user_id))
+                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
                 .order(reads::chapter_id)
-                .select((reads::chapter_id, reads::page, reads::date))
+                .select((
+                    reads::chapter_id,
+                    reads::page,
+                    reads::date,
+                    chapters::serie_id,
+                    chapters::number_of_pages,
+                ))
                 .load(connection)?;
-            let started: HashMap<i64, i64> = given.iter().map(|&(chapter, page, _)| (chapter, page)).collect();
 
             // A chapter is read once the reader stopped on its last page, as the page is 0-based.
-            let mut chapters_total = 0;
             let mut chapters_read = 0;
-            // Per serie: chapters, chapters read, chapters started.
-            let mut per_serie: HashMap<i64, (i64, i64, i64)> = HashMap::new();
-            let mut visible_chapters = HashSet::new();
-            for (id, serie_id, pages) in visible {
-                visible_chapters.insert(id);
-                chapters_total += 1;
-                let entry = per_serie.entry(serie_id).or_default();
-                entry.0 += 1;
-                if let Some(&page) = started.get(&id) {
-                    entry.2 += 1;
-                    if page + 1 >= pages {
-                        entry.1 += 1;
-                        chapters_read += 1;
-                    }
+            // Per started serie: chapters read.
+            let mut started: HashMap<i64, i64> = HashMap::new();
+            for &(_, page, _, serie_id, pages) in &given {
+                let read = started.entry(serie_id).or_default();
+                if page + 1 >= pages {
+                    *read += 1;
+                    chapters_read += 1;
                 }
             }
-            let series_completed = per_serie.values().filter(|(all, read, _)| read == all).count() as i64;
-            let series_started = per_serie.values().filter(|(_, _, any)| *any > 0).count() as i64;
+            // Only a started serie can be completed.
+            let series_completed = chapters::table
+                .filter(chapters::serie_id.eq_any(started.keys()))
+                .group_by(chapters::serie_id)
+                .select((chapters::serie_id, count_star()))
+                .load::<(i64, i64)>(connection)?
+                .into_iter()
+                .filter(|(serie_id, all)| started.get(serie_id) == Some(all))
+                .count() as i64;
+            let series_started = started.len() as i64;
 
             let rank_counts: Vec<(i64, i64, String, i64)> = user_ranks::table
                 .inner_join(ranks::table)
@@ -108,8 +116,7 @@ async fn self_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<
                     .collect(),
                 reads: given
                     .into_iter()
-                    .filter(|(chapter, _, _)| visible_chapters.contains(chapter))
-                    .map(|(chapter_id, page, date)| ReadDto {
+                    .map(|(chapter_id, page, date, _, _)| ReadDto {
                         chapter_id,
                         page: page as u32,
                         date,

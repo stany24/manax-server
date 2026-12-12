@@ -7,16 +7,20 @@ use manax_library::dto::setting::SettingsDataDto;
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
+use crate::issues;
 use crate::settings::SettingsError;
 use crate::state::AppState;
-use crate::{fix, issues};
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/settings", get(read).put(write))
 }
 
 async fn read(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<SettingsDataDto>> {
-    caller.require(Permission::ReadServerSettings)?;
+    // Uploaders convert their images to the settings before sending them.
+    caller
+        .require(Permission::ReadServerSettings)
+        .or_else(|_| caller.require(Permission::WritePersons))
+        .or_else(|_| caller.require(Permission::UploadChapter))?;
     Ok(Json(state.settings.current()))
 }
 
@@ -34,6 +38,5 @@ async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json
     let json = serde_json::to_string(&wanted).unwrap_or_default();
     tracing::info!("{} changed the server settings to {json}", caller.log_name());
     issues::settings_changed(&state, previous, wanted).await;
-    fix::settings_changed(&state, previous, wanted).await;
     Ok(())
 }

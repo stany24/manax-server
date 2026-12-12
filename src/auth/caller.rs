@@ -5,6 +5,7 @@ use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
+use manax_library::dto::user::UserRole;
 use manax_library::logging::LogName;
 
 use super::basic;
@@ -35,6 +36,27 @@ impl Caller {
 
     pub fn require(&self, permission: Permission) -> ApiResult<()> {
         if self.token.permissions.contains(&permission) {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden())
+        }
+    }
+
+    /// Refuses all but the owner, whatever their permissions. The role is read as stored.
+    pub async fn require_owner(&self, state: &AppState) -> ApiResult<()> {
+        let user_id = self.token.user_id;
+        let role: Option<i32> = state
+            .db
+            .run(move |connection| {
+                users::table
+                    .find(user_id)
+                    .select(users::role)
+                    .first(connection)
+                    .optional()
+                    .map_err(ApiError::from)
+            })
+            .await?;
+        if role == Some(UserRole::Owner as i32) {
             Ok(())
         } else {
             Err(ApiError::forbidden())

@@ -12,7 +12,6 @@ use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use diesel::result::DatabaseErrorKind;
 use manax_library::ErrorCode;
-use manax_library::dto::permission::Permission;
 use manax_library::dto::save_point::{
     SavePointCreateDto, SavePointDeletionDto, SavePointDeletionPreviewDto, SavePointDto,
 };
@@ -53,7 +52,7 @@ impl SavePoint {
 }
 
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
-    caller.require(Permission::ReadSavePoints)?;
+    caller.require_owner(&state).await?;
     let ids = state
         .db
         .run(|connection| -> ApiResult<_> {
@@ -67,7 +66,7 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 }
 
 async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<SavePointDto>> {
-    caller.require(Permission::ReadSavePoints)?;
+    caller.require_owner(&state).await?;
     let save_point = state
         .db
         .run(move |connection| -> ApiResult<_> {
@@ -84,7 +83,7 @@ async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
 
 /// The deletions running, so that a client which missed their notifications can catch up.
 async fn deletions(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<SavePointDeletionDto>>> {
-    caller.require(Permission::ReadSavePoints)?;
+    caller.require_owner(&state).await?;
     Ok(Json(state.save_point_deletions.current().into_iter().collect()))
 }
 
@@ -94,7 +93,7 @@ async fn deletion_preview(
     caller: Caller,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<SavePointDeletionPreviewDto>> {
-    caller.require(Permission::WriteSavePoints)?;
+    caller.require_owner(&state).await?;
     let check = check_deletion(&state, id, true).await?;
     let size = check.sizes.values().sum::<u64>();
     Ok(Json(SavePointDeletionPreviewDto {
@@ -107,7 +106,7 @@ async fn deletion_preview(
 /// Starts moving the series of the save point to the others, after which it is deleted. A 202 means started: the
 /// progress and the outcome are notified. 400 with the reason when refused, 409 while another deletion runs.
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteSavePoints)?;
+    caller.require_owner(&state).await?;
     // A client giving up drops this future while the series are measured: nothing is started then.
     let check = check_deletion(&state, id, false).await?;
     let in_progress = || ApiError::conflict(ErrorCode::SavePointDeletionInProgress);
@@ -207,7 +206,7 @@ async fn create(
     caller: Caller,
     Json(wanted): Json<SavePointCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
-    caller.require(Permission::WriteSavePoints)?;
+    caller.require_owner(&state).await?;
     let requested = FsPath::new(&wanted.path);
     if !requested.is_absolute() {
         return Err(ApiError::bad_request(ErrorCode::SavePointPathDoesNotExist));

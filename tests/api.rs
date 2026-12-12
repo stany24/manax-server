@@ -2158,28 +2158,32 @@ async fn missing_relative_duplicate_and_nested_save_points_are_refused() {
 }
 
 #[tokio::test]
-async fn save_points_need_their_permissions() {
+async fn save_points_are_the_owners_alone() {
     let server = Server::start().await;
     server.sign_in("owner", PASSWORD).await;
-    server
-        .add_user("reader", PASSWORD, "Adult", &[Permission::ReadSavePoints])
-        .await;
-    let reader = server.sign_in("reader", PASSWORD).await;
-    let token = Some(reader.access_token.as_str());
+    let permissions = [Permission::ReadSavePoints, Permission::WriteSavePoints];
+    server.add_user("admin", PASSWORD, "Adult", &permissions).await;
+    let admin = server.sign_in("admin", PASSWORD).await;
+    server.set_role(admin.user.id, UserRole::Admin).await;
+    let token = Some(admin.access_token.as_str());
 
-    let ids: Vec<i64> = server.call(Method::GET, "/api/save-points", token, None).await.json();
-    assert_eq!(ids, vec![server.save_point_id]);
-    let folder = server.dir.path().join("other");
-    std::fs::create_dir(&folder).unwrap();
-    server
-        .call(
-            Method::POST,
-            "/api/save-points",
-            token,
-            Some(json!({ "path": folder.to_string_lossy() })),
-        )
-        .await
-        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    let folder = json!({ "path": server.dir.path().to_string_lossy() });
+    let save_point = format!("/api/save-points/{}", server.save_point_id);
+    let preview = format!("{save_point}/deletion-preview");
+    for (method, uri, body) in [
+        (Method::GET, "/api/save-points", None),
+        (Method::POST, "/api/save-points", Some(folder.clone())),
+        (Method::GET, "/api/save-points/deletions", None),
+        (Method::GET, save_point.as_str(), None),
+        (Method::DELETE, save_point.as_str(), None),
+        (Method::GET, preview.as_str(), None),
+        (Method::POST, "/api/filesystem", Some(folder)),
+    ] {
+        server
+            .call(method, uri, token, body)
+            .await
+            .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    }
 }
 
 impl Server {

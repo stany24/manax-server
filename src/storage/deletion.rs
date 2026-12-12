@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use diesel::prelude::*;
-use manax_library::dto::permission::Permission;
 use manax_library::dto::save_point::SavePointDeletionDto;
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
@@ -219,9 +218,7 @@ impl Mover {
         } else {
             Notification::SavePointDeletionFailed(self.progress)
         };
-        self.state
-            .hub
-            .notify(Audience::Permission(Permission::ReadSavePoints), notification);
+        self.state.hub.notify(Audience::Owner, notification);
     }
 
     fn delete(&mut self) -> ApiResult<bool> {
@@ -251,7 +248,7 @@ impl Mover {
     fn publish(&self) {
         *self.state.save_point_deletions.lock() = Some(self.progress.clone());
         self.state.hub.notify(
-            Audience::Permission(Permission::ReadSavePoints),
+            Audience::Owner,
             Notification::SavePointDeletionProgress(self.progress.clone()),
         );
     }

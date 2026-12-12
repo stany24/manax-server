@@ -17,6 +17,7 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::person::PersonDto;
 use manax_library::dto::serie::SerieDto;
 use manax_library::dto::tag::TagDto;
+use manax_library::dto::user::UserRole;
 use manax_library::notification::{Notification, NotificationType};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
@@ -37,6 +38,8 @@ const BACKLOG: usize = 256;
 pub enum Audience {
     /// Every connection of the user.
     User(i64),
+    /// The owner of the server.
+    Owner,
     /// The users holding the permission.
     Permission(Permission),
     /// The users holding the permission who may see the content, at its stored age rating when the event goes out.
@@ -392,6 +395,16 @@ fn resolve_send(
         } else {
             Vec::new()
         }),
+        (Audience::Owner, notification) => {
+            let users = users::table
+                .filter(users::id.eq_any(users))
+                .filter(users::role.eq(UserRole::Owner as i32))
+                .select(users::id)
+                .load::<i64>(connection)?
+                .into_iter()
+                .collect();
+            Ok(vec![Outgoing { users, notification }])
+        }
         (Audience::Permission(permission), notification) => {
             let users = holding(connection, permission, users)?;
             Ok(vec![Outgoing { users, notification }])

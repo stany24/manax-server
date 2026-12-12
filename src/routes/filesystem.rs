@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
+use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
 use manax_library::ErrorCode;
-use manax_library::dto::permission::Permission;
 use manax_library::dto::save_point::{DirectoryDto, DirectoryListingDto, DirectoryRequestDto};
 
 use crate::auth::Caller;
@@ -18,8 +18,12 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/api/filesystem", post(list))
 }
 
-async fn list(caller: Caller, Json(wanted): Json<DirectoryRequestDto>) -> ApiResult<Json<DirectoryListingDto>> {
-    caller.require(Permission::WriteSavePoints)?;
+async fn list(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(wanted): Json<DirectoryRequestDto>,
+) -> ApiResult<Json<DirectoryListingDto>> {
+    caller.require_owner(&state).await?;
     let requested = if wanted.path.is_empty() {
         "/".to_owned()
     } else {

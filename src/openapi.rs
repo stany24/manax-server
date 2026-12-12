@@ -367,6 +367,15 @@ fn auth_refresh() {}
 fn auth_resume() {}
 
 #[utoipa::path(
+    get,
+    path = "/api/auth/claim",
+    tag = "auth",
+    description = "Whether the server has no user yet, so can be claimed.",
+    responses((status = 200, body = bool)),
+)]
+fn auth_claimable() {}
+
+#[utoipa::path(
     post,
     path = "/api/auth/claim",
     tag = "auth",
@@ -1434,6 +1443,7 @@ fn uploads_set_person_poster() {}
         auth_login,
         auth_refresh,
         auth_resume,
+        auth_claimable,
         auth_claim_server,
         auth_logout,
         auth_logout_everywhere,

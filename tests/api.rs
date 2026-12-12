@@ -491,6 +491,11 @@ async fn claim_makes_the_owner_once_with_a_valid_password() {
         let server = &server;
         async move { server.post_json("/api/auth/claim", None, body).await }
     };
+    let claimable = || async {
+        let response = server.call(Method::GET, "/api/auth/claim", None, None).await;
+        response.json::<bool>()
+    };
+    assert!(claimable().await);
     claim("short")
         .await
         .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidPassword);
@@ -501,6 +506,7 @@ async fn claim_makes_the_owner_once_with_a_valid_password() {
 
     let owner: UserLoginResultDto = claim(PASSWORD).await.json();
     assert_eq!(owner.user.role, UserRole::Owner);
+    assert!(!claimable().await);
     assert_eq!(server.series_status(&owner.access_token).await, StatusCode::OK);
 
     claim(PASSWORD)

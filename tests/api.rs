@@ -519,6 +519,43 @@ async fn claim_makes_the_owner_once_with_a_valid_password() {
 }
 
 #[tokio::test]
+async fn folders_of_the_server_are_listed_for_the_save_point_picker() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let root = server.dir.path().join("listed");
+    for folder in ["b", "A", ".hidden"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("file"), "").unwrap();
+    let list = |path: String| {
+        let server = &server;
+        let token = owner.access_token.clone();
+        async move {
+            let body = json!({ "path": path });
+            server.post_json("/api/filesystem", Some(&token), body).await
+        }
+    };
+
+    let listing: Value = list(root.to_string_lossy().into_owned()).await.json();
+    let names: Vec<&str> = listing["directories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|directory| directory["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["A", "b"]);
+    assert_eq!(listing["parent"], server.dir.path().to_string_lossy().as_ref());
+
+    let top: Value = list(String::new()).await.json();
+    assert_eq!(top["path"], "/");
+    assert_eq!(top["parent"], Value::Null);
+
+    list("relative".to_owned())
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::SavePointPathDoesNotExist);
+}
+
+#[tokio::test]
 async fn resume_refreshes_and_counts_as_a_sign_in() {
     let server = Server::start().await;
     let owner = server.sign_in("owner", PASSWORD).await;

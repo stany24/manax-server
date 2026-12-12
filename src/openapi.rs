@@ -1103,6 +1103,17 @@ fn age_ratings_delete() {}
 fn notifications_connect() {}
 
 #[utoipa::path(
+    post,
+    path = "/api/filesystem",
+    tag = "save_points",
+    description = "The folders in a folder of the server, hidden ones left out; an empty path for the root. 400 when the path is relative or cannot be read.",
+    request_body = DirectoryRequestDto,
+    responses((status = 200, body = DirectoryListingDto)),
+    security(("bearer" = [])),
+)]
+fn filesystem_list() {}
+
+#[utoipa::path(
     get,
     path = "/api/save-points",
     tag = "save_points",
@@ -1511,6 +1522,7 @@ fn uploads_set_person_poster() {}
         age_ratings_update,
         age_ratings_delete,
         notifications_connect,
+        filesystem_list,
         save_points_list,
         save_points_create,
         save_points_deletions,

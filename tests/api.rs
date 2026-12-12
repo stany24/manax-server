@@ -8,7 +8,6 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
@@ -46,7 +45,7 @@ use manax_server::schema::{
 };
 use manax_server::settings::Settings;
 use manax_server::storage::SerieFolders;
-use manax_server::{AppState, import, pipeline, router};
+use manax_server::{AppState, pipeline, router};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -1084,200 +1083,6 @@ async fn lookups_are_bounded() {
         )
         .await
         .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::TooManySeriesRequested);
-}
-
-/// The tables and columns of the C# server's database that the import reads, as EF Core writes them.
-fn csharp_database(path: &Path, save_point: &Path, password_hash: &str) {
-    let mut old = SqliteConnection::establish(&path.to_string_lossy()).unwrap();
-    old.batch_execute(
-        r#"CREATE TABLE "AgeRatings" ("Id" INTEGER PRIMARY KEY, "Name" TEXT, "Value" INTEGER);
-           CREATE TABLE "SavePoints" ("Id" INTEGER PRIMARY KEY, "Path" TEXT, "Creation" TEXT);
-           CREATE TABLE "Libraries" ("Id" INTEGER PRIMARY KEY, "Name" TEXT, "Creation" TEXT, "AgeRatingId" INTEGER);
-           CREATE TABLE "Users" ("Id" INTEGER PRIMARY KEY, "Username" TEXT, "PasswordHash" TEXT, "Role" INTEGER,
-               "Creation" TEXT, "LastLogin" TEXT, "AgeRatingId" INTEGER);
-           CREATE TABLE "UserPermissions" ("Id" INTEGER PRIMARY KEY, "UserId" INTEGER, "Permission" INTEGER);
-           CREATE TABLE "Series" ("Id" INTEGER PRIMARY KEY, "SavePointId" INTEGER, "LibraryId" INTEGER,
-               "AgeRatingId" INTEGER, "IsAgeRatingManual" INTEGER, "Title" TEXT, "Description" TEXT,
-               "Status" INTEGER, "Creation" TEXT, "LastModification" TEXT, "PosterWidth" INTEGER);
-           CREATE TABLE "AlternativeTitles" ("Id" INTEGER PRIMARY KEY, "SerieId" INTEGER, "Name" TEXT, "Language" TEXT);
-           CREATE TABLE "SerieRelations" ("SerieId" INTEGER, "RelatedSerieId" INTEGER, "RelationType" INTEGER);
-           CREATE TABLE "SimilarSeries" ("SerieId" INTEGER, "SimilarSerieId" INTEGER);
-           CREATE TABLE "SerieLinks" ("Directory" TEXT PRIMARY KEY, "SerieId" INTEGER);
-           CREATE TABLE "Tags" ("Id" INTEGER PRIMARY KEY, "Name" TEXT, "ColorArgb" INTEGER, "AgeRatingId" INTEGER);
-           CREATE TABLE "SerieTag" ("SeriesId" INTEGER, "TagsId" INTEGER);
-           CREATE TABLE "Persons" ("Id" INTEGER PRIMARY KEY, "FirstName" TEXT, "LastName" TEXT, "Pseudonym" TEXT,
-               "Description" TEXT);
-           CREATE TABLE "PersonRoles" ("Id" INTEGER PRIMARY KEY, "Name" TEXT);
-           CREATE TABLE "SeriePersons" ("SerieId" INTEGER, "PersonId" INTEGER, "PersonRoleId" INTEGER);
-           CREATE TABLE "Volumes" ("Id" INTEGER PRIMARY KEY, "SerieId" INTEGER, "StartIndex" INTEGER,
-               "EndIndex" INTEGER, "Title" TEXT);
-           CREATE TABLE "Reads" ("ChapterId" INTEGER, "UserId" INTEGER, "Date" TEXT, "Page" INTEGER);
-           CREATE TABLE "Ranks" ("Id" INTEGER PRIMARY KEY, "Value" INTEGER, "Name" TEXT);
-           CREATE TABLE "UserRanks" ("UserId" INTEGER, "SerieId" INTEGER, "RankId" INTEGER);
-           CREATE TABLE "UserCategories" ("Id" INTEGER PRIMARY KEY, "UserId" INTEGER, "Name" TEXT, "Order" INTEGER);
-           CREATE TABLE "UserCategorySeries" ("UserCategoryId" INTEGER, "SerieId" INTEGER, "Added" TEXT);
-           CREATE TABLE "AutomaticIssuesChapter" ("ChapterId" INTEGER, "Problem" INTEGER, "CreatedAt" TEXT);
-           CREATE TABLE "AutomaticIssuesSerie" ("SerieId" INTEGER, "Problem" INTEGER, "CreatedAt" TEXT);
-           CREATE TABLE "ReportedIssueChapterTypes" ("Id" INTEGER PRIMARY KEY, "Name" TEXT);
-           CREATE TABLE "ReportedIssueSerieTypes" ("Id" INTEGER PRIMARY KEY, "Name" TEXT);
-           CREATE TABLE "ReportedIssuesChapter" ("Id" INTEGER PRIMARY KEY, "CreatedAt" TEXT, "UserId" INTEGER,
-               "ChapterId" INTEGER, "ProblemId" INTEGER);
-           CREATE TABLE "ReportedIssuesSerie" ("Id" INTEGER PRIMARY KEY, "CreatedAt" TEXT, "UserId" INTEGER,
-               "SerieId" INTEGER, "ProblemId" INTEGER);
-           CREATE TABLE "Chapters" ("Id" INTEGER PRIMARY KEY, "SerieId" INTEGER, "UploaderId" INTEGER,
-               "Number" INTEGER, "Title" TEXT, "NumberOfPages" INTEGER, "MinPageWidth" INTEGER, "Creation" TEXT,
-               "LastModification" TEXT);
-           INSERT INTO "AgeRatings" VALUES (4, 'Kids', 3), (7, 'Mature', 21);
-           INSERT INTO "Libraries" VALUES (2, 'Manga', '2025-01-02 03:04:05', NULL);
-           INSERT INTO "UserPermissions" ("UserId", "Permission") VALUES (8, 11), (8, 21);
-           INSERT INTO "Series" VALUES (42, 5, 2, 7, 0, 'Imported', 'About it', 1, '2025-01-02 03:04:05.1234567',
-               '2025-02-03 04:05:06', 750);
-           INSERT INTO "Series" VALUES (43, 5, NULL, NULL, 0, 'Sequel', '', 1, '2025-01-02 03:04:05',
-               '2025-01-02 03:04:05', NULL);
-           INSERT INTO "Chapters" VALUES (100, 42, 8, 1, NULL, 1, 1, '2025-01-02 03:04:05', '2025-01-02 03:04:05');
-           INSERT INTO "AlternativeTitles" VALUES (1, 42, 'Importe', 'fr');
-           INSERT INTO "SerieRelations" VALUES (42, 43, 1);
-           INSERT INTO "SimilarSeries" VALUES (42, 43), (43, 42);
-           INSERT INTO "SerieLinks" VALUES ('/home/stan/scans/imported', 42);
-           INSERT INTO "Tags" VALUES (3, 'Action', -65536, NULL);
-           INSERT INTO "SerieTag" VALUES (42, 3);
-           INSERT INTO "Persons" VALUES (6, 'Ada', 'Lovelace', '', '');
-           INSERT INTO "PersonRoles" VALUES (4, 'penciller');
-           INSERT INTO "SeriePersons" VALUES (42, 6, 4);
-           INSERT INTO "Volumes" VALUES (9, 42, 1, 1, 'First');
-           INSERT INTO "Reads" VALUES (100, 8, '2025-03-04 05:06:07.1234567', 0);
-           INSERT INTO "Ranks" VALUES (30, 20, 'Best');
-           INSERT INTO "UserRanks" VALUES (8, 42, 30);
-           INSERT INTO "UserCategories" VALUES (11, 8, 'Later', 0);
-           INSERT INTO "UserCategorySeries" VALUES (11, 42, '2025-03-04 05:06:07');
-           INSERT INTO "AutomaticIssuesChapter" VALUES (100, 0, '2025-03-04 05:06:07');
-           INSERT INTO "AutomaticIssuesSerie" VALUES (42, 0, '2025-03-04 05:06:07');
-           INSERT INTO "ReportedIssueChapterTypes" VALUES (12, 'Blurry');
-           INSERT INTO "ReportedIssueSerieTypes" VALUES (13, 'Typo');
-           INSERT INTO "ReportedIssuesChapter" VALUES (14, '2025-03-04 05:06:07', 8, 100, 12);
-           INSERT INTO "ReportedIssuesSerie" VALUES (15, '2025-03-04 05:06:07', NULL, 42, 13);"#,
-    )
-    .unwrap();
-    diesel::sql_query(r#"INSERT INTO "SavePoints" VALUES (5, ?, '2025-01-02 03:04:05.1234567')"#)
-        .bind::<diesel::sql_types::Text, _>(save_point.to_string_lossy())
-        .execute(&mut old)
-        .unwrap();
-    diesel::sql_query(r#"INSERT INTO "Users" VALUES (8, 'stan', ?, 3, '2025-01-02 03:04:05.5', NULL, 7)"#)
-        .bind::<diesel::sql_types::Text, _>(password_hash)
-        .execute(&mut old)
-        .unwrap();
-}
-
-#[tokio::test]
-async fn import_takes_over_the_csharp_database_and_its_files() {
-    let dir = TempDir::new().unwrap();
-    let save_point = dir.path().join("library");
-    let folder = save_point.join("42");
-    std::fs::create_dir_all(&folder).unwrap();
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(folder.join("1.cbz")).unwrap());
-    zip.start_file("0.png", zip::write::SimpleFileOptions::default())
-        .unwrap();
-    zip.write_all(&png(7, 9)).unwrap();
-    zip.finish().unwrap();
-    let old = dir.path().join("database.db");
-    csharp_database(&old, &save_point, &password::hash(PASSWORD));
-    std::fs::write(
-        dir.path().join("settings.json"),
-        r#"{"MaxPosterWidth":900,"PosterFormat":0}"#,
-    )
-    .unwrap();
-    let features = r#"[{"Key":1,"Value":true}]"#;
-    std::fs::write(dir.path().join("features.json"), features).unwrap();
-    std::fs::create_dir(dir.path().join("persons")).unwrap();
-    std::fs::write(dir.path().join("persons/6"), png(3, 3)).unwrap();
-
-    let config = Config {
-        data_dir: dir.path().join("data"),
-        listen: "127.0.0.1:0".parse().unwrap(),
-        trusted_proxies: Vec::new(),
-        development: false,
-    };
-    let db = Database::open(&config.database_path()).unwrap();
-    let imported = import::import(&db, &old, &config.data_dir).await.unwrap();
-    assert_eq!((imported.users, imported.series, imported.chapters), (1, 2, 1));
-    let settings = settings_of(&config).current();
-    assert_eq!(
-        (settings.max_poster_width, settings.poster_format),
-        (900, ImageFormat::Jpeg)
-    );
-    assert_eq!(
-        std::fs::read_to_string(config.data_dir.join("features.json")).unwrap(),
-        features
-    );
-    assert_eq!(std::fs::read(config.data_dir.join("persons/6")).unwrap(), png(3, 3));
-    assert_every_table_imported(&config);
-    assert!(
-        import::import(&db, &old, &config.data_dir).await.is_err(),
-        "imports only into an empty database"
-    );
-
-    let state = AppState::new(db.clone(), config.clone(), settings_of(&config), features_of(&config));
-    let hub = state.hub.clone();
-    let folders = state.serie_folders.clone();
-    let app = router(state).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
-    let server = Server {
-        app,
-        hub,
-        folders,
-        db,
-        save_point,
-        save_point_id: 5,
-        dir,
-    };
-    let user = server.sign_in("stan", PASSWORD).await;
-    assert_eq!((user.user.id, user.user.role), (8, UserRole::Owner));
-    let token = Some(user.access_token.as_str());
-
-    let serie: SerieDto = server.call(Method::GET, "/api/series/42", token, None).await.json();
-    assert_eq!(serie.title, "Imported");
-    assert_eq!(serie.library_id, Some(2));
-    assert_eq!(serie.creation.to_rfc3339(), "2025-01-02T03:04:05.123+00:00");
-    assert_eq!(serie.chapter_count, 1);
-    let sizes: Vec<PageSizeDto> = server
-        .call(Method::GET, "/api/chapters/100/page-sizes", token, None)
-        .await
-        .json();
-    assert_eq!(sizes, [PageSizeDto { width: 7, height: 9 }]);
-}
-
-/// Every table has a row after the import, sessions and login attempts aside, and dates are written as Diesel does.
-fn assert_every_table_imported(config: &Config) {
-    #[derive(QueryableByName)]
-    struct Name {
-        #[diesel(sql_type = diesel::sql_types::Text)]
-        name: String,
-    }
-    #[derive(QueryableByName)]
-    struct Count {
-        #[diesel(sql_type = diesel::sql_types::BigInt)]
-        rows: i64,
-    }
-    let mut new = SqliteConnection::establish(&config.database_path().to_string_lossy()).unwrap();
-    let tables: Vec<Name> = diesel::sql_query(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '!_!_%' ESCAPE '!'
-         AND name NOT IN ('sessions', 'login_attempts')",
-    )
-    .load(&mut new)
-    .unwrap();
-    for Name { name } in tables {
-        let count: Count = diesel::sql_query(format!("SELECT COUNT(*) AS rows FROM {name}"))
-            .get_result(&mut new)
-            .unwrap();
-        assert!(count.rows > 0, "{name} is empty");
-    }
-    let date: Name = diesel::sql_query("SELECT date AS name FROM reads")
-        .get_result(&mut new)
-        .unwrap();
-    assert_eq!(date.name, "2025-03-04 05:06:07.123+00:00");
-    let similar: Count = diesel::sql_query("SELECT COUNT(*) AS rows FROM similar_series")
-        .get_result(&mut new)
-        .unwrap();
-    assert_eq!(similar.rows, 1);
 }
 
 fn raw(method: Method, uri: &str, content_type: Option<&str>, body: impl Into<Body>) -> Request<Body> {

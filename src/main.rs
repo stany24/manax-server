@@ -1,6 +1,5 @@
 use std::future::IntoFuture;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -8,7 +7,7 @@ use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
 use manax_server::features::Features;
 use manax_server::settings::Settings;
-use manax_server::{AppState, import, logging, router};
+use manax_server::{AppState, logging, router};
 
 const SWEEP_PERIOD: Duration = Duration::from_secs(5 * 60);
 /// From the stop signal, for the requests to finish.
@@ -35,29 +34,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let mut arguments = std::env::args().skip(1);
-    match (arguments.next().as_deref(), arguments.next()) {
-        (None, _) | (Some("serve"), _) => serve(database, config).await,
-        (Some("import"), Some(old)) => match import::import(&database, &PathBuf::from(old), &config.data_dir).await {
-            Ok(imported) => {
-                tracing::info!(
-                    users = imported.users,
-                    series = imported.series,
-                    chapters = imported.chapters,
-                    "imported"
-                );
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                tracing::error!(%error, "import failed");
-                ExitCode::FAILURE
-            }
-        },
-        _ => {
-            eprintln!("usage: manax-server [serve | import <C# server database.db>]");
-            ExitCode::FAILURE
-        }
-    }
+    serve(database, config).await
 }
 
 async fn serve(database: Database, config: Config) -> ExitCode {

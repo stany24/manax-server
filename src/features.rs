@@ -18,17 +18,14 @@ pub struct Features {
     enabled: RwLock<BTreeMap<i32, bool>>,
 }
 
-/// The entries of the file, written like the C# server's (`[{"Key":3,"Value":true}]`) so either reads the other's.
+/// The entries of the file (`[{"key":3,"value":true}]`).
 fn parse(bytes: &[u8]) -> Option<Vec<(i64, bool)>> {
     let Value::Array(entries) = serde_json::from_slice(bytes).ok()? else {
         return None;
     };
     entries
         .iter()
-        .map(|entry| {
-            let field = |pascal: &str, camel: &str| entry.get(pascal).or_else(|| entry.get(camel));
-            Some((field("Key", "key")?.as_i64()?, field("Value", "value")?.as_bool()?))
-        })
+        .map(|entry| Some((entry.get("key")?.as_i64()?, entry.get("value")?.as_bool()?)))
         .collect()
 }
 
@@ -125,7 +122,7 @@ impl Features {
 fn save(path: &Path, enabled: &BTreeMap<i32, bool>) -> io::Result<()> {
     let stored: Vec<Value> = enabled
         .iter()
-        .map(|(key, value)| json!({"Key": key, "Value": value}))
+        .map(|(key, value)| json!({"key": key, "value": value}))
         .collect();
     let json = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
     let partial = path.with_extension("json.partial");
@@ -178,11 +175,11 @@ mod tests {
     }
 
     #[test]
-    fn the_csharp_file_is_read_and_unknown_keys_dropped() {
+    fn unknown_keys_are_dropped() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("features.json"),
-            r#"[{"Key":3,"Value":true},{"Key":0,"Value":false},{"Key":9,"Value":true}]"#,
+            r#"[{"key":3,"value":true},{"key":0,"value":false},{"key":9,"value":true}]"#,
         )
         .unwrap();
         let features = Features::load(dir.path()).unwrap();
@@ -192,12 +189,12 @@ mod tests {
     }
 
     #[test]
-    fn the_file_is_written_like_the_csharp_server() {
+    fn the_file_holds_every_feature() {
         let dir = tempfile::tempdir().unwrap();
         let features = Features::load(dir.path()).unwrap();
         features.set(&[feature(FeatureType::AgeRating, true)]).unwrap();
         let stored: Value = serde_json::from_slice(&std::fs::read(dir.path().join("features.json")).unwrap()).unwrap();
-        assert_eq!(stored[3], json!({"Key": 3, "Value": true}));
+        assert_eq!(stored[3], json!({"key": 3, "value": true}));
     }
 
     #[test]

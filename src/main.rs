@@ -38,7 +38,7 @@ async fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
     match (arguments.next().as_deref(), arguments.next()) {
         (None, _) | (Some("serve"), _) => serve(database, config).await,
-        (Some("import"), Some(old)) => match import::import(&database, &PathBuf::from(old)).await {
+        (Some("import"), Some(old)) => match import::import(&database, &PathBuf::from(old), &config.data_dir).await {
             Ok(imported) => {
                 tracing::info!(
                     users = imported.users,

@@ -181,7 +181,7 @@ pub async fn update(
         caller.log_name(),
         LogName::serie(id, sanitize(&title))
     );
-    issues::serie_changed(&state, id);
+    issues::serie_changed(&state, id).await;
     // Similarity is symmetric, so the series on the other side of an added or removed link changed too.
     state
         .hub

@@ -6,7 +6,6 @@ pub mod db;
 pub mod error;
 pub mod features;
 pub mod files;
-pub mod fix;
 pub mod hub;
 pub mod images;
 pub mod import;
@@ -21,7 +20,6 @@ pub mod schema;
 pub mod settings;
 pub mod state;
 pub mod storage;
-pub mod tasks;
 pub mod visibility;
 
 pub use routes::router;

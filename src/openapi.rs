@@ -1345,7 +1345,7 @@ fn serie_links_candidates() {}
     tag = "uploads",
     description = "upload_chapter",
     request_body(content = Vec<u8>, content_type = "multipart/form-data"),
-    responses((status = 202)),
+    responses((status = 201)),
     security(("bearer" = [])),
 )]
 fn uploads_upload_chapter() {}
@@ -1356,7 +1356,7 @@ fn uploads_upload_chapter() {}
     tag = "uploads",
     description = "The chapter is the one of the serie with this number.",
     request_body(content = Vec<u8>, content_type = "multipart/form-data"),
-    responses((status = 202)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 fn uploads_replace_chapter() {}

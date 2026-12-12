@@ -5479,86 +5479,14 @@ async fn volume_events_follow_the_age_rating_of_their_serie() {
 fn picture(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
     let red = image::Rgb([200, 30, 30]);
     let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(width, height, red));
-    images::encode(&image, format, 90).unwrap()
-}
-
-/// Waits for a background task to have rewritten the file in this format, then gives its width.
-async fn converted_width(path: &Path, format: ImageFormat) -> u32 {
-    for _ in 0..500 {
-        let bytes = std::fs::read(path).unwrap();
-        if images::format_of(&bytes) == Some(format) {
-            return images::decode(&bytes).unwrap().width();
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("{} was not converted to {format:?}", path.display());
-}
-
-#[tokio::test]
-async fn a_change_of_the_settings_converts_the_stored_images() {
-    let server = Server::start().await;
-    let owner = server.sign_in("owner", PASSWORD).await;
-    let token = Some(owner.access_token.as_str());
-    let serie = server.add_serie("With", Some("Adult")).await;
-    server.add_serie("Without", None).await;
-    let folder = server.save_point.join(serie.to_string());
-    std::fs::create_dir_all(&folder).unwrap();
-    let (poster, banner) = (folder.join("poster"), folder.join("banner"));
-    std::fs::write(&poster, picture(1000, 500, ImageFormat::Png)).unwrap();
-    std::fs::write(&banner, picture(1000, 200, ImageFormat::Png)).unwrap();
-    let person: i64 = server
-        .db
-        .run(|c| {
-            diesel::insert_into(persons::table)
-                .values((
-                    persons::first_name.eq("Ann"),
-                    persons::last_name.eq(""),
-                    persons::pseudonym.eq(""),
-                    persons::description.eq(""),
-                ))
-                .returning(persons::id)
-                .get_result(c)
-                .map_err(DbError::from)
-        })
-        .await
-        .unwrap();
-    let person_poster = server.dir.path().join("persons").join(person.to_string());
-    std::fs::create_dir_all(person_poster.parent().unwrap()).unwrap();
-    std::fs::write(&person_poster, picture(900, 900, ImageFormat::Png)).unwrap();
-
-    let put = async |settings: SettingsDataDto| {
-        let body = Some(serde_json::to_value(settings).unwrap());
-        let answer = server.call(Method::PUT, "/api/settings", token, body).await;
-        assert_eq!(answer.status, StatusCode::OK);
+    let format = match format {
+        ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        ImageFormat::Png => image::ImageFormat::Png,
+        ImageFormat::Webp => image::ImageFormat::WebP,
     };
-
-    // Another format converts them all; only the poster of a serie is shrunk.
-    let jpeg = SettingsDataDto {
-        poster_format: ImageFormat::Jpeg,
-        banner_format: ImageFormat::Jpeg,
-        ..SettingsDataDto::default()
-    };
-    put(jpeg).await;
-    assert_eq!(converted_width(&poster, ImageFormat::Jpeg).await, 800);
-    assert_eq!(converted_width(&banner, ImageFormat::Jpeg).await, 1000);
-    assert_eq!(converted_width(&person_poster, ImageFormat::Jpeg).await, 900);
-
-    // A smaller maximum width shrinks the posters of series, and leaves the rest as it is.
-    let kept = std::fs::read(&banner).unwrap();
-    put(SettingsDataDto {
-        max_poster_width: 400,
-        min_poster_width: 300,
-        ..jpeg
-    })
-    .await;
-    for _ in 0..500 {
-        if images::decode(&std::fs::read(&poster).unwrap()).unwrap().width() == 400 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(images::decode(&std::fs::read(&poster).unwrap()).unwrap().width(), 400);
-    assert_eq!(std::fs::read(&banner).unwrap(), kept);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, format).unwrap();
+    bytes.into_inner()
 }
 
 /// A `PUT` of the image as the `file` of a form.
@@ -5580,7 +5508,7 @@ async fn upload(server: &Server, uri: &str, token: &str, image: &[u8], only_when
 fn stored_width(path: &Path) -> u32 {
     let bytes = std::fs::read(path).unwrap();
     assert_eq!(images::format_of(&bytes), Some(ImageFormat::Webp), "{}", path.display());
-    images::decode(&bytes).unwrap().width()
+    image::load_from_memory(&bytes).unwrap().width()
 }
 
 #[tokio::test]
@@ -5591,8 +5519,8 @@ async fn posters_and_banners_are_uploaded_and_replaced() {
     let folder = server.save_point.join(serie.to_string());
     std::fs::create_dir_all(&folder).unwrap();
     let person = server.create_person(&token, "One").await;
-    let first = picture(40, 60, ImageFormat::Png);
-    let second = picture(50, 60, ImageFormat::Jpeg);
+    let first = picture(40, 60, ImageFormat::Webp);
+    let second = picture(50, 60, ImageFormat::Webp);
 
     for (kind, exists) in [
         ("poster", ErrorCode::PosterAlreadyExists),
@@ -5612,7 +5540,8 @@ async fn posters_and_banners_are_uploaded_and_replaced() {
             upload(&server, &uri, &token, &second, false).await.status,
             StatusCode::OK
         );
-        assert_eq!(stored_width(&folder.join(kind)), 50);
+        // Stored as sent.
+        assert_eq!(std::fs::read(folder.join(kind)).unwrap(), second);
     }
 
     let uri = format!("/api/persons/{person}/poster");
@@ -5622,18 +5551,15 @@ async fn posters_and_banners_are_uploaded_and_replaced() {
         assert_eq!(stored_width(&stored), width);
     }
 
-    // A poster wider than the settings allow is shrunk in the background.
-    let wide = picture(1000, 500, ImageFormat::Png);
+    // Neither another format nor a poster wider than the settings allow is taken.
+    let wide = picture(SettingsDataDto::default().max_poster_width + 1, 10, ImageFormat::Webp);
+    let png = picture(40, 60, ImageFormat::Png);
     let uri = format!("/api/series/{serie}/poster");
-    assert_eq!(upload(&server, &uri, &token, &wide, false).await.status, StatusCode::OK);
-    let max = SettingsDataDto::default().max_poster_width;
-    for _ in 0..500 {
-        if stored_width(&folder.join("poster")) == max {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    for bytes in [&wide, &png] {
+        upload(&server, &uri, &token, bytes, false)
+            .await
+            .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidPosterData);
     }
-    assert_eq!(stored_width(&folder.join("poster")), max);
 }
 
 #[tokio::test]
@@ -5644,7 +5570,7 @@ async fn invalid_and_unwanted_uploads_are_refused() {
     let person = server.create_person(&token, "One").await;
     server.add_user("nobody", PASSWORD, "Adult", &[]).await;
     let nobody = server.sign_in("nobody", PASSWORD).await.access_token;
-    let image = picture(40, 60, ImageFormat::Png);
+    let image = picture(40, 60, ImageFormat::Webp);
     let too_large = vec![0; 20 * 1024 * 1024 + 1];
 
     for (uri, invalid) in [
@@ -5831,9 +5757,9 @@ async fn a_serie_folder_gone_stops_the_deletion() {
 async fn post_chapter(server: &Server, uri: &str, token: &str, fields: &[(&str, String)], pages: usize) -> Answer {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for page in 0..pages {
-        zip.start_file(format!("{page}.png"), zip::write::SimpleFileOptions::default())
+        zip.start_file(format!("{page}.webp"), zip::write::SimpleFileOptions::default())
             .unwrap();
-        zip.write_all(&picture(40, 60, ImageFormat::Png)).unwrap();
+        zip.write_all(&picture(40, 60, ImageFormat::Webp)).unwrap();
     }
     let archive = zip.finish().unwrap().into_inner();
 
@@ -5858,38 +5784,28 @@ async fn post_chapter(server: &Server, uri: &str, token: &str, fields: &[(&str, 
     server.send(request.body(Body::from(body)).unwrap()).await
 }
 
-/// Polls the chapter of the serie until it has this many pages.
+/// The chapter of the serie with this many pages.
 async fn chapter_with_pages(server: &Server, serie: i64, pages: i64) -> (i64, chrono::DateTime<chrono::Utc>) {
-    for _ in 0..500 {
-        let found = server
-            .db
-            .run(move |c| {
-                chapters::table
-                    .filter(chapters::serie_id.eq(serie))
-                    .filter(chapters::number_of_pages.eq(pages))
-                    .select((chapters::id, chapters::creation))
-                    .first(c)
-                    .optional()
-                    .map_err(DbError::from)
-            })
-            .await
-            .unwrap();
-        if let Some(found) = found {
-            return found;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("no chapter of {pages} pages");
+    server
+        .db
+        .run(move |c| {
+            chapters::table
+                .filter(chapters::serie_id.eq(serie))
+                .filter(chapters::number_of_pages.eq(pages))
+                .select((chapters::id, chapters::creation))
+                .first(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
-async fn chapters_are_uploaded_and_replaced_in_the_background() {
+async fn chapters_are_uploaded_and_replaced() {
     let server = Server::start().await;
     let token = server.sign_in("owner", PASSWORD).await.access_token;
     let serie = server.add_serie("Serie", None).await;
     std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
-    let address = server.listen().await;
-    let mut socket = connect(address, &token).await;
     let fields = [("SerieId", serie.to_string()), ("Number", "1".to_owned())];
     let mut dated = fields.to_vec();
     dated.push(("Creation", "2020-01-02T03:04:05Z".to_owned()));
@@ -5897,8 +5813,8 @@ async fn chapters_are_uploaded_and_replaced_in_the_background() {
     post_chapter(&server, "/api/chapters/replacements", &token, &fields, 1)
         .await
         .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
-    let accepted = post_chapter(&server, "/api/chapters", &token, &dated, 2).await;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let added = post_chapter(&server, "/api/chapters", &token, &dated, 2).await;
+    assert_eq!(added.status, StatusCode::CREATED);
     let (id, creation) = chapter_with_pages(&server, serie, 2).await;
     assert_eq!(creation.to_rfc3339(), "2020-01-02T03:04:05+00:00");
     let sizes = server
@@ -5915,23 +5831,15 @@ async fn chapters_are_uploaded_and_replaced_in_the_background() {
         .await
         .assert_refused(StatusCode::CONFLICT, ErrorCode::ChapterAlreadyExists);
 
-    let accepted = post_chapter(&server, "/api/chapters/replacements", &token, &fields, 3).await;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED);
-    let (replaced, kept) = chapter_with_pages(&server, serie, 3).await;
-    assert_eq!((replaced, kept), (id, creation));
+    let replaced = post_chapter(&server, "/api/chapters/replacements", &token, &fields, 3).await;
+    assert_eq!(replaced.status, StatusCode::OK);
+    assert_eq!(chapter_with_pages(&server, serie, 3).await, (id, creation));
 
-    // An archive without a page fails in the background.
+    // An archive without a page is refused.
     let fields = [("serieId", serie.to_string()), ("number", "2".to_owned())];
-    let accepted = post_chapter(&server, "/api/chapters", &token, &fields, 0).await;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED);
-    let mut seen = Vec::new();
-    while !["ChapterAdded", "ChapterUpdated", "ChapterUploadFailed", "SerieUpdated"]
-        .iter()
-        .all(|kind| seen.contains(&kind.to_string()))
-    {
-        let event = next(&mut socket).await.expect("closed");
-        seen.push(format!("{:?}", event.kind()));
-    }
+    post_chapter(&server, "/api/chapters", &token, &fields, 0)
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidChapterData);
 
     let missing = [("SerieId", "999".to_owned()), ("Number", "1".to_owned())];
     post_chapter(&server, "/api/chapters", &token, &missing, 1)
@@ -6537,7 +6445,7 @@ async fn a_poster_raises_and_clears_its_issues() {
     assert_eq!(server.serie_problems(&token, serie, &[1]).await, [1]);
 
     // 40 pixels wide is under the minimum: PosterTooSmall is 2.
-    let created = upload(&server, &uri, &token, &picture(40, 60, ImageFormat::Png), true).await;
+    let created = upload(&server, &uri, &token, &picture(40, 60, ImageFormat::Webp), true).await;
     assert_eq!(created.status, StatusCode::CREATED);
     assert_eq!(server.serie_problems(&token, serie, &[2]).await, [2]);
 

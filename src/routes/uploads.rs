@@ -1,6 +1,6 @@
 //! Chapters, posters and banners sent as `multipart/form-data` with the content as `file` (the C# `UploadController`
-//! and `PersonController`). Images are converted to the formats of the settings before the answer; a chapter is queued
-//! and answered 202, converted in the background ([`crate::chapter_upload`]).
+//! and `PersonController`). Clients convert to the formats and widths of the settings: what does not match is refused
+//! ([`crate::images`]). Chapters are stored before the answer ([`crate::chapter_upload`]).
 
 use axum::extract::multipart::{Multipart, MultipartError};
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -19,16 +19,15 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use crate::auth::caller::Caller;
-use crate::chapter_upload::{NewChapter, ReplaceChapter};
+use crate::chapter_upload;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
 use crate::logging::sanitize;
 use crate::routes::persons::poster_path;
 use crate::schema::{chapters, persons, save_points, series};
 use crate::state::AppState;
-use crate::tasks::BackgroundTask;
 use crate::visibility::{Visibility, visible_serie_ids, visible_series};
-use crate::{files, fix, images, issues};
+use crate::{files, images, issues};
 
 /// The largest image accepted.
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -36,8 +35,6 @@ const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_BODY_BYTES: usize = 30_000_000;
 /// The largest chapter upload, form included.
 const MAX_CHAPTER_BYTES: usize = 300 * 1024 * 1024;
-/// Chapter uploads are refused while this many tasks wait, each holding its archive in memory.
-const MAX_WAITING_TASKS: usize = 12;
 
 pub fn routes() -> Router<AppState> {
     let chapters = Router::new()
@@ -121,30 +118,9 @@ async fn read_chapter(mut form: Multipart) -> ApiResult<(NewChapterDto, Bytes)> 
     Ok((chapter, file.ok_or_else(invalid)?))
 }
 
-/// 202 once queued. `queued` is the refusal when an equal task is there already: the uploader, told it was taken, may
-/// let go of its copy.
-fn queue(state: &AppState, task: Box<dyn BackgroundTask>, queued: ErrorCode) -> ApiResult<StatusCode> {
-    if state.tasks.add(task) {
-        Ok(StatusCode::ACCEPTED)
-    } else if state.tasks.is_stopping() {
-        Err(ApiError::busy())
-    } else {
-        Err(ApiError::conflict(queued))
-    }
-}
-
-/// Checked once the form is read, so that the 503 reaches a client still sending.
-fn check_not_busy(state: &AppState) -> ApiResult<()> {
-    if state.tasks.waiting_count() >= MAX_WAITING_TASKS {
-        return Err(ApiError::busy());
-    }
-    Ok(())
-}
-
 async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Multipart) -> ApiResult<StatusCode> {
     caller.require(Permission::UploadChapter)?;
     let (chapter, archive) = read_chapter(form).await?;
-    check_not_busy(&state)?;
     let (serie_id, number) = (chapter.serie_id, chapter.number);
     tracing::info!("{} uploading chapter {number} to serie {serie_id}", caller.log_name());
     let visibility = caller.visibility;
@@ -169,22 +145,15 @@ async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Mul
             }
         })
         .await?;
-    let task = NewChapter {
-        state: state.clone(),
-        uploader_id: caller.user_id(),
-        chapter,
-        archive,
-    };
-    let queued = queue(&state, Box::new(task), ErrorCode::ChapterUploadAlreadyQueued)?;
-    issues::serie_changed(&state, serie_id);
-    Ok(queued)
+    chapter_upload::add(&state, caller.user_id(), chapter, archive).await?;
+    issues::serie_changed(&state, serie_id).await;
+    Ok(StatusCode::CREATED)
 }
 
 /// The chapter is the one of the serie with this number.
 async fn replace_chapter(State(state): State<AppState>, caller: Caller, form: Multipart) -> ApiResult<StatusCode> {
     caller.require(Permission::UploadChapter)?;
     let (chapter, archive) = read_chapter(form).await?;
-    check_not_busy(&state)?;
     let (serie_id, number) = (chapter.serie_id, chapter.number);
     tracing::info!("{} replacing chapter {number} of serie {serie_id}", caller.log_name());
     let visibility = caller.visibility;
@@ -201,16 +170,9 @@ async fn replace_chapter(State(state): State<AppState>, caller: Caller, form: Mu
                 .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
         })
         .await?;
-    let task = ReplaceChapter {
-        state: state.clone(),
-        uploader_id: caller.user_id(),
-        chapter_id,
-        chapter,
-        archive,
-    };
-    let queued = queue(&state, Box::new(task), ErrorCode::ChapterReplacementAlreadyQueued)?;
-    issues::serie_changed(&state, serie_id);
-    Ok(queued)
+    chapter_upload::replace(&state, chapter_id, chapter, archive).await?;
+    issues::serie_changed(&state, serie_id).await;
+    Ok(StatusCode::OK)
 }
 
 /// The `file` field of the form, refused with `invalid` when there is none or it is too large.
@@ -229,18 +191,19 @@ async fn read_file(mut form: Multipart, invalid: ErrorCode) -> ApiResult<Upload>
     Err(ApiError::bad_request(invalid))
 }
 
-/// Decoding and encoding are long: done on a blocking thread, before anything is held.
-async fn convert(upload: Upload, format: ImageFormat, quality: u32, invalid: ErrorCode) -> ApiResult<Vec<u8>> {
+/// The image as it was sent, when it has the format and is no wider than the settings ask.
+fn check(upload: Upload, format: ImageFormat, max_width: Option<u32>, invalid: ErrorCode) -> ApiResult<Bytes> {
     let Upload { file_name, bytes } = upload;
-    tokio::task::spawn_blocking(move || images::convert(&bytes, format, quality))
-        .await?
-        .map_err(|error| {
-            tracing::warn!(%error, "the image {} could not be converted", LogName::file(file_name));
-            ApiError::bad_request(invalid)
-        })
+    match images::check(&bytes, format, max_width) {
+        Ok(_) => Ok(bytes),
+        Err(error) => {
+            tracing::warn!(%error, "the image {} was refused", LogName::file(file_name));
+            Err(ApiError::bad_request(invalid))
+        }
+    }
 }
 
-async fn write(path: std::path::PathBuf, bytes: Vec<u8>) -> ApiResult<()> {
+async fn write(path: std::path::PathBuf, bytes: Bytes) -> ApiResult<()> {
     let shown = LogName::path(path.to_string_lossy());
     tokio::task::spawn_blocking(move || files::write_atomically(&path, &bytes))
         .await?
@@ -313,29 +276,29 @@ async fn set_serie_image(
         Image::Banner => files::banner,
     };
 
-    // Checked before the image is converted, then again once the folder is held.
+    // Checked before the folder is held, then again once it is.
     let save_point = save_point_of(&state, caller.visibility, id).await?;
     check_absent(&file(&save_point, id), only_when_absent, image)?;
     let settings = state.settings.current();
-    let (format, quality) = match image {
-        Image::Poster => (settings.poster_format, settings.poster_quality),
-        Image::Banner => (settings.banner_format, settings.banner_quality),
+    let (format, max_width) = match image {
+        Image::Poster => (settings.poster_format, Some(settings.max_poster_width)),
+        Image::Banner => (settings.banner_format, None),
     };
-    let converted = convert(upload, format, quality, image.invalid()).await?;
+    let checked = check(upload, format, max_width, image.invalid())?;
 
     let held = state.serie_folders.hold(id).await?;
     let path = file(&save_point_of(&state, caller.visibility, id).await?, id);
     check_absent(&path, only_when_absent, image)?;
     let created = !path.exists();
-    write(path, converted).await?;
+    write(path.clone(), checked).await?;
+    if matches!(image, Image::Poster) {
+        issues::poster_changed(&state, id, path).await;
+    }
     drop(held);
     tracing::info!("{} set the {} of serie {id}", caller.log_name(), image.name());
 
     let notification = match image {
-        Image::Poster => {
-            fix::poster_uploaded(&state, id);
-            Notification::PosterUpdated(id)
-        }
+        Image::Poster => Notification::PosterUpdated(id),
         Image::Banner => Notification::BannerUpdated(id),
     };
     state.hub.notify(
@@ -379,11 +342,15 @@ async fn set_person_poster(
     let upload = read_file(form, ErrorCode::InvalidPersonPosterData).await?;
     find_person(&state, id).await?;
     let settings = state.settings.current();
-    let (format, quality) = (settings.poster_format, settings.poster_quality);
-    let converted = convert(upload, format, quality, ErrorCode::InvalidPersonPosterData).await?;
+    let checked = check(
+        upload,
+        settings.poster_format,
+        Some(settings.max_poster_width),
+        ErrorCode::InvalidPersonPosterData,
+    )?;
 
     let held = state.person_posters.acquire(id).await;
-    // Deleted while the image was converted: its poster would be left behind.
+    // Deleted meanwhile: its poster would be left behind.
     find_person(&state, id).await?;
     let path = poster_path(&state.config.data_dir, id);
     if let Some(folder) = path.parent() {
@@ -392,7 +359,7 @@ async fn set_person_poster(
             ApiError::internal()
         })?;
     }
-    write(path, converted).await?;
+    write(path, checked).await?;
     drop(held);
     tracing::info!("{} set the poster of person {id}", caller.log_name());
     state.hub.notify(

@@ -2,6 +2,7 @@
 
 Axum API on SQLite through Diesel. Config by env: see [src/config.rs](src/config.rs). `manax-server import <database.db>` copies the C# server's data into an empty database ([src/import.rs](src/import.rs)): every table but sessions and login attempts, ids kept, and `settings.json` (fields renamed to camelCase), `features.json` and `persons/` from the folder holding the database. A new table needs its statement there.
 
+- Docker: [Dockerfile](Dockerfile) and [compose.yaml](compose.yaml); `../manax-library` is the `library` build context. Port 5246, data in the `manax-data` volume at `/data`, save points bind mounted at the paths stored in the database, uid 1654 as the C# image. `stop_grace_period` stays above `SHUTDOWN_TIMEOUT`. Importing: `docker compose run --rm -v /path/to/old-copy:/import manax-server import /import/database.db`, before `up` (a copy of the old data folder, writable by uid 1654: SQLite cannot open a WAL database from a read-only folder).
 - Consumers: ManaxWeb is not supported (decided in #29): no cookie sessions (`/api/auth/web/*`), no web pages served. ManaxMihon reads OPDS with Basic auth and reports progress with `POST api/auth/login` and `api/me/reads`; keep both working.
 - Database: [src/db.rs](src/db.rs). Request code does its queries inside `Database::run`, on a blocking thread.
 - Schema: [migrations/](migrations/) and [src/schema.rs](src/schema.rs). Keep them in step; ids are `BigInt`.

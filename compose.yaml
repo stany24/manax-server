@@ -11,7 +11,7 @@ services:
     stop_grace_period: 40s
     volumes:
       - manax-data:/data
-    # A save point must have the same path here as in the database: an imported one keeps the old server's paths.
+    # A save point must have the same path here as in the database.
     #  - type: bind
     #    source: /path/to/your/save-point
     #    target: /media/save-point

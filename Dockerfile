@@ -15,7 +15,7 @@ FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/manax-server/target/release/manax-server /usr/local/bin/
 # Database, settings and logs live in the volume so they survive a new image.
-# The uid is the one of the C# image (`$APP_UID`), so that a volume or save point it wrote stays writable.
+# The server runs unprivileged: save points must be writable by this uid.
 ENV MANAX_DATA_DIR=/data
 RUN mkdir /data && chown 1654:1654 /data
 USER 1654:1654

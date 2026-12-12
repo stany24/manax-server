@@ -8,7 +8,6 @@ pub mod features;
 pub mod files;
 pub mod hub;
 pub mod images;
-pub mod import;
 pub mod issues;
 pub mod logging;
 pub mod opds;

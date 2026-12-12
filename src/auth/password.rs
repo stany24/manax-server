@@ -1,5 +1,4 @@
-//! Argon2id with the C# server's parameters and format (`base64(salt):base64(hash)`), so imported users keep their
-//! passwords.
+//! Argon2id, stored as `base64(salt):base64(hash)`.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine;

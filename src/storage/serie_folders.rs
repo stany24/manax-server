@@ -8,7 +8,7 @@ use tokio::sync::{Mutex as FolderMutex, OwnedMutexGuard};
 
 use crate::error::{ApiError, ApiResult};
 
-/// How long a request waits for the folder of a serie before answering 503 `ServerBusy`, as in the C# server.
+/// How long a request waits for the folder of a serie before answering 503 `ServerBusy`.
 pub const SERIE_FOLDER_WAIT: Duration = Duration::from_secs(3);
 
 /// Held while the folder of a serie is written to or moved, so that a move to another save point can neither miss a

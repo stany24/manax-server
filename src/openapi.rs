@@ -839,7 +839,7 @@ fn features_set_many() {}
     put,
     path = "/api/features/{key}",
     tag = "features",
-    description = "The key is the feature's number or, like the C# route, its name.",
+    description = "The key is the feature's number or its name.",
     params(("key" = i32, Path)),
     request_body = bool,
     responses((status = 200)),

@@ -1,4 +1,4 @@
-//! The catalog of the series as OPDS 1.2 feeds (`opds/v1.2`, the C# `OpdsController`), for the readers that speak it
+//! The catalog of the series as OPDS 1.2 feeds (`opds/v1.2`), for the readers that speak it
 //! (KOReader, Panels, Moon+...). They sign in with HTTP Basic authentication ([`crate::auth::basic`]). Not part of the
 //! JSON API: the documents are Atom ([`crate::opds`]), and the files are the API's. What the age rating of the user
 //! hides stays hidden.
@@ -405,7 +405,7 @@ async fn tags_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<R
     Ok(simple_feed("urn:manax:tags", "Tags", "tags", entries))
 }
 
-/// The query string of a request, decoded, in the order given. Names are matched ignoring their case, as ASP.NET does.
+/// The query string of a request, decoded, in the order given. Names are matched ignoring their case.
 struct Params(Vec<(String, String)>);
 
 impl Params {

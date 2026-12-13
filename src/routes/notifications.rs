@@ -1,4 +1,4 @@
-//! The push channel endpoint (the C# `NotificationHub`): a WebSocket, authenticated at its handshake like any
+//! The push channel endpoint: a WebSocket, authenticated at its handshake like any
 //! request. `Connected` goes first, then the events [`crate::hub`] hands the connection, until either side closes it
 //! or the session signs out.
 //!

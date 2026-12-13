@@ -1,5 +1,4 @@
-//! Turning an uploaded archive into a chapter (the C# `FixNewChapterBackGroundTask` and
-//! `ReplaceChapterBackGroundTask`, done in the request). The archive is checked before the folder of the serie is
+//! Turning an uploaded archive into a chapter, done in the request. The archive is checked before the folder of the serie is
 //! held, which only writing the file and its row needs, and stored as it was sent.
 
 use std::io::Cursor;

@@ -1,6 +1,5 @@
-//! What every request goes through around the routes, as the C# server's middlewares: refusals as status plus
-//! `ErrorCode`, whatever layer refuses; panics as 500 with a trace id; cross-origin requests blocked. Also what the C#
-//! server does not have: a time limit on requests.
+//! What every request goes through around the routes: refusals as status plus `ErrorCode`, whatever layer refuses;
+//! panics as 500 with a trace id; cross-origin requests blocked; a time limit on requests.
 
 use std::any::Any;
 use std::time::Duration;
@@ -56,7 +55,7 @@ struct Panicked {
 }
 
 /// The refusals of the framework (a body that cannot be read, a method a route does not take...) answer the
-/// `ErrorCode` of their status, like the C# server's status code pages; what was refused is logged. The answers of an
+/// `ErrorCode` of their status; what was refused is logged. The answers of an
 /// `ApiError` are left as they are.
 pub async fn refusals(request: Request, next: Next) -> Response {
     let method = request.method().clone();
@@ -111,9 +110,9 @@ pub fn panicked(payload: Box<dyn Any + Send + 'static>) -> Response {
     response
 }
 
-/// Cross-origin requests are blocked, as the C# server's `StrictNoCrossOrigin` policy: no origin is allowed, so no
+/// Cross-origin requests are blocked: no origin is allowed, so no
 /// answer carries `Access-Control-Allow-*` headers and a browser keeps it from the page. A preflight is answered 204
-/// without them, as ASP.NET does.
+/// without them.
 pub async fn no_cross_origin(request: Request, next: Next) -> Response {
     let headers = request.headers();
     if request.method() == Method::OPTIONS
@@ -125,7 +124,7 @@ pub async fn no_cross_origin(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-// A random GUID, as the C# server's.
+// A random GUID.
 fn trace_id() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("no random source");

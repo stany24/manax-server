@@ -1,4 +1,4 @@
-//! Statistics: the signed-in user's reading (`api/me/stats`) and the server's (`api/stats`, C# `StatsController`).
+//! Statistics: the signed-in user's reading (`api/me/stats`) and the server's (`api/stats`).
 //! The user's figures cover what they may see; the server's are the whole server's, except the libraries named and
 //! the never read series listed, which the caller may see.
 

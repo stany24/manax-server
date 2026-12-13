@@ -1,4 +1,4 @@
-//! Persons and person roles (the C# `PersonController` and `PersonRoleController`). Neither is age-rated: a reader gets
+//! Persons and person roles. Neither is age-rated: a reader gets
 //! the credits of a person on the series they may see only. Deleting either removes its credits from every serie,
 //! hidden ones included.
 
@@ -41,7 +41,7 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-/// Where the picture of a person is kept: `{data dir}/persons/{id}`, as on the C# server.
+/// Where the picture of a person is kept: `{data dir}/persons/{id}`.
 pub(crate) fn poster_path(data_dir: &FilePath, id: i64) -> PathBuf {
     data_dir.join("persons").join(id.to_string())
 }

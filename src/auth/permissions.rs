@@ -8,7 +8,7 @@ use manax_library::dto::user::UserRole;
 
 use crate::schema::user_permissions;
 
-/// What a new user of the role gets, as the C# `GetDefaultPermissionsForRole`: each role has those of the one below.
+/// What a new user of the role gets: each role has those of the one below.
 pub fn defaults(role: UserRole) -> Vec<Permission> {
     use Permission::*;
     let mut permissions = vec![

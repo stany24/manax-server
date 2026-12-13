@@ -1,4 +1,4 @@
-//! Per-address token buckets, as the C# server's pages policy: a burst of `capacity` requests, then one more every
+//! Per-address token buckets: a burst of `capacity` requests, then one more every
 //! `period`. Up to `queue` requests over the limit wait for their token; past that, 429 `TooManyRequests` with the
 //! time until a request would be let in at once as `Retry-After`.
 

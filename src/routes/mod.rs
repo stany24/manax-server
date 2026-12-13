@@ -71,7 +71,7 @@ pub fn router(state: AppState) -> Router {
     pipeline::wrap(routes)
 }
 
-/// The OpenAPI document (`/openapi/v1.json`) and its Scalar UI (`/scalar`), as in C#; development only.
+/// The OpenAPI document (`/openapi/v1.json`) and its Scalar UI (`/scalar`); development only.
 fn docs(development: bool) -> Router<AppState> {
     if !development {
         return Router::new();

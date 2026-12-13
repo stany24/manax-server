@@ -1,4 +1,4 @@
-//! Volumes (the C# `VolumeController`). A volume groups the chapters of a serie numbered in its range; the volumes of
+//! Volumes. A volume groups the chapters of a serie numbered in its range; the volumes of
 //! a serie never overlap, checked in the transaction storing them. Volumes of a serie hidden from the caller are not
 //! found.
 

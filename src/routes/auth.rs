@@ -183,7 +183,7 @@ fn signed_in(
     Ok((tokens.sign_in(connection, user.id)?, user))
 }
 
-/// Whether the server has no user yet, so can be claimed. Not in the C# server.
+/// Whether the server has no user yet, so can be claimed.
 async fn claimable(State(state): State<AppState>) -> ApiResult<Json<bool>> {
     let users = state
         .db

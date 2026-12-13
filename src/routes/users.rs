@@ -365,8 +365,8 @@ async fn set_permissions(
                 if !can_manage(connection, caller_id, Some(id), user.role(), user.role())? {
                     return Err(refused_role());
                 }
-                // Checked after the user, as the C# server: a number that is no permission would never match.
-                // The retired save point codes a C# client sends back are dropped, not refused.
+                // Checked after the user: a number that is no permission would never match.
+                // The retired save point codes are dropped, not refused.
                 let permissions = codes
                     .into_iter()
                     .filter(|code| !Permission::RETIRED.contains(code))

@@ -2,7 +2,7 @@
 ALTER TABLE series
     ADD COLUMN poster_width INTEGER;
 
--- Problems the server found. One row per problem (the C# `Problem` enum numbers), raised and cleared by checks.
+-- Problems the server found. One row per problem (by its number), raised and cleared by checks.
 CREATE TABLE automatic_chapter_issues
 (
     chapter_id INTEGER NOT NULL REFERENCES chapters (id) ON DELETE CASCADE,

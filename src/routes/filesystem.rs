@@ -1,5 +1,4 @@
-//! The folders of the server, for picking a save point (Komga's `api/v1/filesystem`, folders only). Not in the C#
-//! server.
+//! The folders of the server, for picking a save point (Komga's `api/v1/filesystem`, folders only).
 
 use std::path::Path;
 

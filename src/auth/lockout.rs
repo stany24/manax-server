@@ -1,4 +1,4 @@
-//! Sign-in throttling, as on the C# server: after `FREE_ATTEMPTS` failures in a row, each further one doubles the
+//! Sign-in throttling: after `FREE_ATTEMPTS` failures in a row, each further one doubles the
 //! wait, up to an hour. Counted per username and address, and per address alone, over sign-ins and password changes.
 
 use axum::http::StatusCode;
@@ -16,7 +16,7 @@ const MAX_LOCKOUT_SECONDS: f64 = 3600.0;
 /// How long the attempts are kept, as the log files: far past any lockout.
 pub const HISTORY: chrono::TimeDelta = chrono::TimeDelta::days(30);
 
-/// What an attempt was, stored as the C# server's `Type`.
+/// What an attempt was, stored by name in `kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttemptKind {
     Login,

@@ -92,7 +92,7 @@ pub fn verify(password: &str, stored: &str) -> bool {
     hash_with_salt(password, &salt).is_some_and(|actual| constant_time_eq(&actual, &expected))
 }
 
-/// The C# server's production rule for a new password: 14 characters or more, a lowercase and an uppercase letter,
+/// The rule for a new password: 14 characters or more, a lowercase and an uppercase letter,
 /// and a digit or a special character.
 pub fn is_valid(password: &str) -> bool {
     password.chars().count() >= MIN_LENGTH
@@ -105,7 +105,7 @@ pub fn is_valid(password: &str) -> bool {
 
 const GENERATED_LENGTH: usize = 14;
 
-/// A random password that passes `is_valid`, as the C# `PasswordGenerator` makes them: 14 characters, at least one
+/// A random password that passes `is_valid`: 14 characters, at least one
 /// lowercase and one uppercase letter, a digit and a special character.
 pub fn generate() -> String {
     const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn new_passwords_follow_the_csharp_rule() {
+    fn new_passwords_follow_the_rule() {
         assert!(is_valid("Correct-horse-battery"));
         assert!(is_valid("Correcthorsebattery7"));
         assert!(!is_valid(""));

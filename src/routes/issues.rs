@@ -1,4 +1,4 @@
-//! Issues (the C# `IssueController` and `IssueTypeController`): the problems the server found by itself (`AutomaticIssues`
+//! Issues: the problems the server found by itself (`AutomaticIssues`
 //! feature) and those users reported (`ReportedIssues`), on chapters and on series. Issues on content hidden from the
 //! caller are neither listed, reported nor closed. Types of reported problems are seeded ([db.rs](../db.rs)).
 

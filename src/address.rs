@@ -33,7 +33,7 @@ impl FromRequestParts<AppState> for ClientAddress {
     }
 }
 
-/// The client behind `peer`. As ASP.NET does by default, only the last hop of `X-Forwarded-For` is taken: the one the
+/// The client behind `peer`. Only the last hop of `X-Forwarded-For` is taken: the one the
 /// trusted proxy added. A header that cannot be read leaves the peer.
 pub fn resolve(peer: IpAddr, headers: &HeaderMap, trusted: &[Network]) -> IpAddr {
     let peer = peer.to_canonical();

@@ -1,4 +1,4 @@
-//! The push channel's fan-out (the C# `NotificationService`). Request handlers raise events with [`Hub::notify`] and
+//! The push channel's fan-out. Request handlers raise events with [`Hub::notify`] and
 //! its siblings, which never wait and never fail. One background task works out who gets each event, in the order
 //! they were raised: a client applies them as they arrive, so an update overtaken by the deletion that followed it
 //! would bring the deleted item back. Permissions and age ratings are read from the database as the event goes out.
@@ -491,7 +491,7 @@ fn stored_rating(connection: &mut Connection, content: Rated) -> QueryResult<Opt
     }
 }
 
-/// What a set of users may see (the C# `AgeRatingAudience`), looked up once for all of them.
+/// What a set of users may see, looked up once for all of them.
 struct AgeRatingAudience {
     /// The value of every age rating by id; `None` while the age rating is off, as everyone sees everything then.
     ratings: Option<HashMap<i64, i64>>,

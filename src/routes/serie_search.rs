@@ -1,4 +1,4 @@
-//! `POST api/series/search`, the C# `SerieQueries.Matching`. Tags hidden from the caller match no filter. Rank filters
+//! `POST api/series/search`. Tags hidden from the caller match no filter. Rank filters
 //! are the caller's own ranks.
 
 use std::collections::HashMap;
@@ -140,7 +140,7 @@ pub(super) fn filtered(visibility: Visibility, search: &Search, user_id: i64) ->
     }
     let text = search.query.trim();
     if !text.is_empty() {
-        // LIKE ignores the case of ASCII letters only, as on the C# server.
+        // LIKE ignores the case of ASCII letters only.
         let pattern = format!("%{}%", escape_like(text));
         query = query.filter(
             series::title

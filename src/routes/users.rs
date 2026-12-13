@@ -133,7 +133,7 @@ async fn create(
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
     }
     let password = request.password;
-    let hash = tokio::task::spawn_blocking(move || password::hash(&password)).await?;
+    let hash = state.passwords.hash(password).await?;
 
     let ratings_on = state.features.is_enabled(FeatureType::AgeRating);
     let caller_id = caller.user_id();
@@ -268,7 +268,7 @@ async fn reset_password(
 
     let generated = password::generate();
     let new_password = generated.clone();
-    let hash = tokio::task::spawn_blocking(move || password::hash(&new_password)).await?;
+    let hash = state.passwords.hash(new_password).await?;
     let tokens = state.tokens.clone();
     state
         .db

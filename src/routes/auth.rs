@@ -13,9 +13,11 @@ use manax_library::logging::LogName;
 use crate::address::ClientAddress;
 use crate::auth::lockout::AttemptKind;
 use crate::auth::permissions;
-use crate::auth::tokens::TokenPair;
+use crate::auth::tokens::{Refreshed, TokenPair, TokenStore};
 use crate::auth::{Caller, lockout, password};
+use crate::db::Connection;
 use crate::error::{ApiError, ApiResult};
+use crate::hub::Hub;
 use crate::logging::sanitize;
 use crate::schema::{age_ratings, users};
 use crate::state::AppState;
@@ -79,76 +81,97 @@ async fn login(
 ) -> ApiResult<Json<UserLoginResultDto>> {
     let origin = address.to_string();
     let username = request.username.clone();
-    let found = state
+    let begun = state
         .db
-        .run(move |connection| -> ApiResult<Option<Option<User>>> {
-            let users: i64 = users::table.count().get_result(connection)?;
-            if users == 0 {
-                return Ok(None);
+        .run({
+            let origin = origin.clone();
+            move |connection| -> ApiResult<Option<(lockout::Begun, Option<User>)>> {
+                let users: i64 = users::table.count().get_result(connection)?;
+                if users == 0 {
+                    return Ok(None);
+                }
+                let attempt = lockout::begin(connection, AttemptKind::Login, &username, &origin)?;
+                let user = users::table
+                    .filter(users::username.eq(&username))
+                    .select(User::as_select())
+                    .first(connection)
+                    .optional()?;
+                Ok(Some((attempt, user)))
             }
-            if let Some(wait) = lockout::check(connection, &username, &origin)? {
-                tracing::warn!(
-                    "{} from {} refused: locked out for {}s",
-                    LogName::typed_user(sanitize(&username)),
-                    LogName::address(&origin),
-                    wait.as_secs()
-                );
-                return Err(
-                    ApiError::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyLoginAttempts).retry_after(wait),
-                );
-            }
-            let user = users::table
-                .filter(users::username.eq(&username))
-                .select(User::as_select())
-                .first(connection)
-                .optional()?;
-            Ok(Some(user))
         })
         .await?;
-    let Some(user) = found else {
-        return claim(&state, request, address.to_string()).await;
+    let (attempt, user) = match begun {
+        None => return claim(&state, request, origin).await,
+        Some((Err(wait), _)) => {
+            return Err(locked_out(
+                LogName::typed_user(sanitize(&request.username)),
+                &origin,
+                wait,
+            ));
+        }
+        Some((Ok(attempt), user)) => (attempt, user),
     };
 
     let stored = user
         .as_ref()
         .map_or(password::DUMMY_HASH, |user| &user.password_hash)
         .to_owned();
-    let password = request.password;
-    let valid = tokio::task::spawn_blocking(move || password::verify(&password, &stored)).await?;
+    let valid = state.passwords.verify(request.password, stored).await?;
 
-    let origin = address.to_string();
-    let username = request.username;
     let tokens = state.tokens.clone();
+    let username = request.username;
     let (tokens, user) = state
         .db
-        .run(move |connection| -> ApiResult<(TokenPair, User)> {
-            let mut user = match user {
-                Some(user) if valid => user,
-                user => {
-                    lockout::record(connection, AttemptKind::Login, &username, &origin, false)?;
-                    let name = match user {
-                        Some(user) => LogName::user(user.id, sanitize(&user.username)),
-                        None => LogName::typed_user(sanitize(&username)),
-                    };
-                    tracing::warn!("Failed login attempt for {} from {}", name, LogName::address(&origin));
-                    return Err(ApiError::unauthorized(ErrorCode::BadCredentials));
-                }
-            };
-            lockout::record(connection, AttemptKind::Login, &username, &origin, true)?;
-            let now = Utc::now();
-            diesel::update(users::table.find(user.id))
-                .set(users::last_login.eq(now))
-                .execute(connection)?;
-            user.last_login = Some(now);
-            tracing::info!(
-                "User {} logged in successfully from {}",
-                LogName::user(user.id, sanitize(&user.username)),
-                LogName::address(&origin)
-            );
-            Ok((tokens.sign_in(connection, user.id)?, user))
-        })
+        .run(move |connection| signed_in(connection, &tokens, user, valid, attempt, &username, &origin))
         .await?;
     Ok(Json(result(tokens, user.into_dto())))
+}
+
+/// Logs an attempt refused by the lockout, and answers it.
+fn locked_out(name: LogName, origin: &str, wait: std::time::Duration) -> ApiError {
+    tracing::warn!(
+        "{} from {} refused: locked out for {}s",
+        name,
+        LogName::address(origin),
+        wait.as_secs()
+    );
+    lockout::refusal(wait)
+}
+
+/// Settles the attempt of a sign-in whose password was checked, and opens the session when it was right.
+fn signed_in(
+    connection: &mut Connection,
+    tokens: &TokenStore,
+    user: Option<User>,
+    valid: bool,
+    attempt: i64,
+    username: &str,
+    origin: &str,
+) -> ApiResult<(TokenPair, User)> {
+    let mut user = match user {
+        Some(user) if valid => user,
+        user => {
+            // Stored as a failure already.
+            let name = match user {
+                Some(user) => LogName::user(user.id, sanitize(&user.username)),
+                None => LogName::typed_user(sanitize(username)),
+            };
+            tracing::warn!("Failed login attempt for {} from {}", name, LogName::address(origin));
+            return Err(ApiError::unauthorized(ErrorCode::BadCredentials));
+        }
+    };
+    lockout::succeed(connection, attempt)?;
+    let now = Utc::now();
+    diesel::update(users::table.find(user.id))
+        .set(users::last_login.eq(now))
+        .execute(connection)?;
+    user.last_login = Some(now);
+    tracing::info!(
+        "User {} logged in successfully from {}",
+        LogName::user(user.id, sanitize(&user.username)),
+        LogName::address(origin)
+    );
+    Ok((tokens.sign_in(connection, user.id)?, user))
 }
 
 /// Whether the server has no user yet, so can be claimed. Not in the C# server.
@@ -177,8 +200,16 @@ async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiRe
     if username.is_empty() || username.chars().count() > MAX_USERNAME_LENGTH {
         return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
     }
-    let password = request.password;
-    let hash = tokio::task::spawn_blocking(move || password::hash(&password)).await?;
+    // A claimed server answers without the cost of a hash; the transaction below checks again.
+    let claimed = state
+        .db
+        .run(|connection| -> ApiResult<bool> { Ok(users::table.count().get_result::<i64>(connection)? != 0) })
+        .await?;
+    let hash = if claimed {
+        None
+    } else {
+        Some(state.passwords.hash(request.password).await?)
+    };
 
     let tokens = state.tokens.clone();
     let (tokens, user) = state
@@ -187,9 +218,9 @@ async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiRe
             // None when the server is already claimed.
             let user = connection.immediate_transaction(|connection| -> ApiResult<Option<User>> {
                 let users: i64 = users::table.count().get_result(connection)?;
-                if users != 0 {
+                let Some(hash) = hash.as_ref().filter(|_| users == 0) else {
                     return Ok(None);
-                }
+                };
                 let rating: i64 = age_ratings::table
                     .order(age_ratings::value.desc())
                     .select(age_ratings::id)
@@ -198,7 +229,7 @@ async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiRe
                 let user = diesel::insert_into(users::table)
                     .values((
                         users::username.eq(&username),
-                        users::password_hash.eq(&hash),
+                        users::password_hash.eq(hash),
                         users::role.eq(UserRole::Owner as i32),
                         users::creation.eq(now),
                         users::last_login.eq(now),
@@ -230,18 +261,40 @@ async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiRe
     Ok(Json(result(tokens, user.into_dto())))
 }
 
+/// The pair a refresh token is traded for, 401 `InvalidToken` when refused. A token presented again ends its session.
+fn trade(
+    connection: &mut Connection,
+    tokens: &TokenStore,
+    hub: &Hub,
+    refresh: &str,
+    origin: &str,
+) -> ApiResult<TokenPair> {
+    match tokens.refresh(connection, refresh)? {
+        Refreshed::Pair(pair) => Ok(pair),
+        Refreshed::Refused => Err(ApiError::unauthorized(ErrorCode::InvalidToken)),
+        Refreshed::Reused { user_id, session_id } => {
+            hub.disconnect_session(session_id);
+            tracing::warn!(
+                "A refresh token already used was presented again from {}: session {session_id} of user {user_id} ended",
+                LogName::address(origin)
+            );
+            Err(ApiError::unauthorized(ErrorCode::InvalidToken))
+        }
+    }
+}
+
 async fn refresh(
     State(state): State<AppState>,
+    ClientAddress(address): ClientAddress,
     Json(request): Json<TokenRefreshRequestDto>,
 ) -> ApiResult<Json<UserLoginResultDto>> {
-    let tokens = state.tokens.clone();
+    let origin = address.to_string();
+    let (tokens, hub) = (state.tokens.clone(), state.hub.clone());
     let (tokens, user) = state
         .db
         .run(move |connection| -> ApiResult<(TokenPair, User)> {
             let refused = || ApiError::unauthorized(ErrorCode::InvalidToken);
-            let tokens = tokens
-                .refresh(connection, &request.refresh_token)?
-                .ok_or_else(refused)?;
+            let tokens = trade(connection, &tokens, &hub, &request.refresh_token, &origin)?;
             let user = users::table
                 .find(tokens.user_id)
                 .select(User::as_select())
@@ -262,14 +315,12 @@ async fn resume(
     Json(request): Json<TokenRefreshRequestDto>,
 ) -> ApiResult<Json<UserLoginResultDto>> {
     let origin = address.to_string();
-    let tokens = state.tokens.clone();
+    let (tokens, hub) = (state.tokens.clone(), state.hub.clone());
     let (tokens, user) = state
         .db
         .run(move |connection| -> ApiResult<(TokenPair, User)> {
             let refused = || ApiError::unauthorized(ErrorCode::InvalidToken);
-            let tokens = tokens
-                .refresh(connection, &request.refresh_token)?
-                .ok_or_else(refused)?;
+            let tokens = trade(connection, &tokens, &hub, &request.refresh_token, &origin)?;
             let mut user = users::table
                 .find(tokens.user_id)
                 .select(User::as_select())
@@ -349,57 +400,50 @@ async fn change_password(
 ) -> ApiResult<Json<UserLoginResultDto>> {
     let origin = address.to_string();
     let user_id = caller.user_id();
-    let user = state
+    let begun = state
         .db
-        .run(move |connection| -> ApiResult<User> {
-            let user = users::table
-                .find(user_id)
-                .select(User::as_select())
-                .first(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::unauthorized(ErrorCode::TokenRequired))?;
-            if let Some(wait) = lockout::check(connection, &user.username, &origin)? {
-                tracing::warn!(
-                    "{} from {} refused: locked out for {}s",
-                    LogName::user(user.id, sanitize(&user.username)),
-                    LogName::address(&origin),
-                    wait.as_secs()
-                );
-                return Err(
-                    ApiError::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyLoginAttempts).retry_after(wait),
-                );
+        .run({
+            let origin = origin.clone();
+            move |connection| -> ApiResult<(User, lockout::Begun)> {
+                let user = users::table
+                    .find(user_id)
+                    .select(User::as_select())
+                    .first(connection)
+                    .optional()?
+                    .ok_or_else(|| ApiError::unauthorized(ErrorCode::TokenRequired))?;
+                let attempt = lockout::begin(connection, AttemptKind::PasswordChange, &user.username, &origin)?;
+                Ok((user, attempt))
             }
-            Ok(user)
         })
         .await?;
+    let name = |user: &User| LogName::user(user.id, sanitize(&user.username));
+    let (user, attempt) = match begun {
+        (user, Err(wait)) => return Err(locked_out(name(&user), &origin, wait)),
+        (user, Ok(attempt)) => (user, attempt),
+    };
 
-    let stored = user.password_hash.clone();
-    let current = request.current_password;
-    let valid = tokio::task::spawn_blocking(move || password::verify(&current, &stored)).await?;
+    let valid = state
+        .passwords
+        .verify(request.current_password, user.password_hash.clone())
+        .await?;
     if !valid {
-        let origin = address.to_string();
-        let username = user.username.clone();
-        state
-            .db
-            .run(move |connection| {
-                lockout::record(connection, AttemptKind::PasswordChange, &username, &origin, false)
-                    .map_err(ApiError::from)
-            })
-            .await?;
+        // Stored as a failure already.
         tracing::warn!(
             "Wrong current password given by {} from {}",
-            LogName::user(user.id, sanitize(&user.username)),
-            LogName::address(address.to_string())
+            name(&user),
+            LogName::address(&origin)
         );
         return Err(ApiError::unauthorized(ErrorCode::BadCredentials));
     }
+    state
+        .db
+        .run(move |connection| lockout::succeed(connection, attempt).map_err(ApiError::from))
+        .await?;
     if !password::is_valid(&request.new_password) {
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
     }
-    let new_password = request.new_password;
-    let hash = tokio::task::spawn_blocking(move || password::hash(&new_password)).await?;
+    let hash = state.passwords.hash(request.new_password).await?;
 
-    let origin = address.to_string();
     let tokens = state.tokens.clone();
     let (tokens, user) = state
         .db
@@ -407,7 +451,6 @@ async fn change_password(
             diesel::update(users::table.find(user.id))
                 .set(users::password_hash.eq(&hash))
                 .execute(connection)?;
-            lockout::record(connection, AttemptKind::PasswordChange, &user.username, &origin, true)?;
             tokens.sign_out_user(connection, user.id)?;
             Ok((tokens.sign_in(connection, user.id)?, user))
         })

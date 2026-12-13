@@ -422,7 +422,7 @@ async fn signing_out_ends_the_session() {
 }
 
 #[tokio::test]
-async fn refresh_rotates_and_accepts_the_previous_token_until_the_new_one_is_used() {
+async fn refresh_tokens_are_good_for_one_refresh_and_a_reuse_ends_the_session() {
     let server = Server::start().await;
     let refresh = |token: String| {
         let body = json!({ "refreshToken": token });
@@ -430,23 +430,33 @@ async fn refresh_rotates_and_accepts_the_previous_token_until_the_new_one_is_use
         async move { server.call(Method::POST, "/api/auth/refresh", None, Some(body)).await }
     };
     let first = server.sign_in("owner", PASSWORD).await.refresh_token;
+    let other_device = server.sign_in("owner", PASSWORD).await;
 
     let second: UserLoginResultDto = refresh(first.clone()).await.json();
+    let third: UserLoginResultDto = refresh(second.refresh_token.clone()).await.json();
     let series = server
-        .call(Method::GET, "/api/series", Some(&second.access_token), None)
+        .call(Method::GET, "/api/series", Some(&third.access_token), None)
         .await;
     assert_eq!(series.status, StatusCode::OK);
 
-    // The answer carrying `second` was lost: `first` still works, and `second` no longer does.
-    let third: UserLoginResultDto = refresh(first.clone()).await.json();
+    // `second` was traded already: one of its holders stole it, so the session ends for both.
     refresh(second.refresh_token)
         .await
         .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken);
-
-    let _fourth: UserLoginResultDto = refresh(third.refresh_token).await.json();
+    server
+        .call(Method::GET, "/api/series", Some(&third.access_token), None)
+        .await
+        .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken);
+    refresh(third.refresh_token)
+        .await
+        .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken);
+    // Older tokens are unknown by then.
     refresh(first)
         .await
         .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken);
+
+    // The user's other sessions go on.
+    let _renewed: UserLoginResultDto = refresh(other_device.refresh_token).await.json();
 }
 
 impl Server {
@@ -721,6 +731,25 @@ async fn repeated_failures_lock_sign_in_out() {
     locked.assert_refused(StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyLoginAttempts);
     let wait: u64 = locked.headers[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
     assert!((1..=30).contains(&wait), "Retry-After {wait}");
+}
+
+/// Guesses sent at once take their turn: each reads the failures recorded before it, so the lockout stops them as it
+/// stops guesses sent one after the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn guesses_sent_at_once_are_locked_out_as_well() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let answers = futures_util::future::join_all((0..20).map(|_| server.login("owner", "wrong"))).await;
+    let statuses: Vec<StatusCode> = answers.iter().map(|answer| answer.status).collect();
+    let refused = statuses
+        .iter()
+        .filter(|status| **status == StatusCode::UNAUTHORIZED)
+        .count();
+    let locked = statuses
+        .iter()
+        .filter(|status| **status == StatusCode::TOO_MANY_REQUESTS)
+        .count();
+    assert_eq!((refused, locked), (6, 14), "{statuses:?}");
 }
 
 #[tokio::test]

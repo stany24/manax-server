@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::auth::basic::BasicSignIn;
+use crate::auth::password::Turns;
 use crate::auth::tokens::TokenStore;
 use crate::config::Config;
 use crate::db::Database;
@@ -17,6 +18,8 @@ pub struct AppState {
     pub tokens: Arc<TokenStore>,
     /// The sign-ins of the OPDS catalog's readers, by HTTP Basic authentication.
     pub basic: Arc<BasicSignIn>,
+    /// Taken by anything hashing or checking a password: one at a time.
+    pub passwords: Turns,
     pub config: Arc<Config>,
     pub settings: Arc<Settings>,
     /// The optional features; `AgeRating` hides the series rated above a user's age rating.
@@ -44,6 +47,7 @@ impl AppState {
             db,
             tokens: Arc::new(TokenStore::default()),
             basic: Arc::new(BasicSignIn::default()),
+            passwords: Turns::default(),
             config: Arc::new(config),
             settings: Arc::new(settings),
             pages: Arc::new(RateLimiter::pages()),

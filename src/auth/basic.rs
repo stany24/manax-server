@@ -4,15 +4,15 @@
 //! The password is checked as a login is, lockout included, and recorded as a `Login`. The result is remembered for a
 //! few minutes, as a reader sends the password with every request. The key is a digest of the user, the password and
 //! the stored hash, with a secret of this process: changing the password ends it, and the cache holds no list of
-//! password hashes. Passwords are checked one at a time: each costs far more memory than a request, so any number at
-//! once would exhaust the server, and the lockout would be read by all of them before any failure was recorded.
+//! password hashes. Basic sign-ins are checked one at a time, as a reader sends its first requests at once: the next
+//! one waiting finds the first's result remembered, rather than each storing an attempt of its own. Their Argon2 also
+//! takes a permit of the server's [`password::Turns`].
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::extract::FromRequestParts;
-use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use base64::Engine;
@@ -171,6 +171,17 @@ pub async fn sign_in(state: &AppState, parts: &mut Parts) -> ApiResult<AccessTok
     })
 }
 
+/// Logs a sign-in refused by the lockout, and answers it.
+fn locked_out(username: &str, origin: &str, wait: std::time::Duration) -> ApiError {
+    tracing::warn!(
+        "Sign-in of {} from {} to the OPDS catalog refused: locked out for {}s",
+        LogName::typed_user(sanitize(username)),
+        LogName::address(origin),
+        wait.as_secs()
+    );
+    lockout::refusal(wait)
+}
+
 /// Checks the password, as a login does: the lockout first, the attempt stored, a failure refused with a challenge.
 async fn verify(
     state: &AppState,
@@ -181,40 +192,31 @@ async fn verify(
     origin: String,
 ) -> ApiResult<()> {
     let (name, address) = (username.clone(), origin.clone());
-    let locked = state
+    let attempt = state
         .db
-        .run(move |connection| lockout::check(connection, &name, &address).map_err(ApiError::from))
-        .await?;
-    if let Some(wait) = locked {
-        tracing::warn!(
-            "Sign-in of {} from {} to the OPDS catalog refused: locked out for {}s",
-            LogName::typed_user(sanitize(&username)),
-            LogName::address(&origin),
-            wait.as_secs()
-        );
-        return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyLoginAttempts).retry_after(wait));
-    }
+        .run(move |connection| lockout::begin(connection, AttemptKind::Login, &name, &address).map_err(ApiError::from))
+        .await?
+        .map_err(|wait| locked_out(&username, &origin, wait))?;
 
     // Checked against a dummy hash for a user that does not exist, so the time taken does not tell.
     let stored = user
         .map_or(password::DUMMY_HASH, |user| user.password_hash.as_str())
         .to_owned();
-    let valid = tokio::task::spawn_blocking(move || password::verify(&password, &stored)).await?;
-    let user_id = user.map(|user| (user.id, user.username.clone()));
+    let valid = state.passwords.verify(password, stored).await?;
+    let user_id = user.map(|user| user.id);
     let success = user_id.is_some() && valid;
-    let (name, address) = (username.clone(), origin.clone());
-    state
-        .db
-        .run(move |connection| -> ApiResult<()> {
-            lockout::record(connection, AttemptKind::Login, &name, &address, success)?;
-            if let (true, Some((id, _))) = (success, &user_id) {
+    if let (true, Some(id)) = (success, user_id) {
+        state
+            .db
+            .run(move |connection| -> ApiResult<()> {
+                lockout::succeed(connection, attempt)?;
                 diesel::update(users::table.find(id))
                     .set(users::last_login.eq(Utc::now()))
                     .execute(connection)?;
-            }
-            Ok(())
-        })
-        .await?;
+                Ok(())
+            })
+            .await?;
+    }
     let (Some(key), true) = (key, success) else {
         let name = match user {
             Some(user) => LogName::user(user.id, sanitize(&user.username)),

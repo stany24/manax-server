@@ -16,6 +16,7 @@ pub mod pipeline;
 pub mod rate_limit;
 pub mod routes;
 pub mod schema;
+pub mod server;
 pub mod settings;
 pub mod state;
 pub mod storage;

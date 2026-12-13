@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
 use crate::auth::basic::BasicSignIn;
+use crate::auth::password::Turns;
 use crate::auth::tokens::TokenStore;
 use crate::config::Config;
 use crate::db::Database;
 use crate::features::Features;
+use crate::files::PageIndexes;
 use crate::hub::Hub;
 use crate::rate_limit::RateLimiter;
 use crate::settings::Settings;
@@ -17,6 +19,8 @@ pub struct AppState {
     pub tokens: Arc<TokenStore>,
     /// The sign-ins of the OPDS catalog's readers, by HTTP Basic authentication.
     pub basic: Arc<BasicSignIn>,
+    /// Taken by anything hashing or checking a password: one at a time.
+    pub passwords: Turns,
     pub config: Arc<Config>,
     pub settings: Arc<Settings>,
     /// The optional features; `AgeRating` hides the series rated above a user's age rating.
@@ -25,6 +29,8 @@ pub struct AppState {
     pub hub: Hub,
     /// The chapter pages, per client address.
     pub pages: Arc<RateLimiter>,
+    /// The page order of the chapter archives read last.
+    pub page_indexes: Arc<PageIndexes>,
     /// Held by anything writing in the folder of a serie.
     pub serie_folders: SerieFolders,
     /// The save point deletion running, if any.
@@ -44,9 +50,11 @@ impl AppState {
             db,
             tokens: Arc::new(TokenStore::default()),
             basic: Arc::new(BasicSignIn::default()),
+            passwords: Turns::default(),
             config: Arc::new(config),
             settings: Arc::new(settings),
             pages: Arc::new(RateLimiter::pages()),
+            page_indexes: Arc::default(),
             serie_folders: SerieFolders::default(),
             person_posters: SerieFolders::default(),
             save_point_deletions: SavePointDeletions::default(),

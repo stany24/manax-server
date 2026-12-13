@@ -1,7 +1,8 @@
-//! What every request goes through around the routes, as the C# server's middlewares: refusals as status plus
-//! `ErrorCode`, whatever layer refuses; panics as 500 with a trace id; cross-origin requests blocked.
+//! What every request goes through around the routes: refusals as status plus `ErrorCode`, whatever layer refuses;
+//! panics as 500 with a trace id; cross-origin requests blocked; a time limit on requests.
 
 use std::any::Any;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -11,6 +12,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use tower_http::catch_panic::CatchPanicLayer;
+use tower_http::timeout::{RequestBodyTimeoutLayer, TimeoutLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::error::{Answered, ApiError};
@@ -21,10 +23,24 @@ pub const TRACE_ID_HEADER: HeaderName = HeaderName::from_static("x-trace-id");
 /// Most of a refusal's text kept for the log.
 const REFUSAL_TEXT_LIMIT: usize = 4096;
 
-/// Puts the routes behind the pipeline. From the outside in: the trace, [`refusals`], [`panicked`] and
-/// [`no_cross_origin`].
+/// How long most requests have to answer, their body read included (see [`time_limit`]).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a request body may go without sending anything: past it, reading it fails.
+pub const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Gives the routes `limit` to answer, until the response headers (a streamed body is not timed): past it, 503
+/// `ServerBusy`, and the handler is dropped. Work it handed to a blocking thread (`Database::run`,
+/// `spawn_blocking`) still runs to its end, a transaction included: the client may find it done.
+pub fn time_limit<S: Clone + Send + Sync + 'static>(routes: Router<S>, limit: Duration) -> Router<S> {
+    routes.layer(TimeoutLayer::with_status_code(StatusCode::SERVICE_UNAVAILABLE, limit))
+}
+
+/// Puts the routes behind the pipeline. From the outside in: the trace, [`refusals`], [`panicked`],
+/// [`no_cross_origin`] and the request body's idle timeout ([`BODY_IDLE_TIMEOUT`]). The routes bring their own
+/// [`time_limit`], inside [`refusals`].
 pub fn wrap(routes: Router) -> Router {
     routes
+        .layer(RequestBodyTimeoutLayer::new(BODY_IDLE_TIMEOUT))
         .layer(axum::middleware::from_fn(no_cross_origin))
         .layer(CatchPanicLayer::custom(panicked))
         .layer(axum::middleware::from_fn(refusals))
@@ -39,7 +55,7 @@ struct Panicked {
 }
 
 /// The refusals of the framework (a body that cannot be read, a method a route does not take...) answer the
-/// `ErrorCode` of their status, like the C# server's status code pages; what was refused is logged. The answers of an
+/// `ErrorCode` of their status; what was refused is logged. The answers of an
 /// `ApiError` are left as they are.
 pub async fn refusals(request: Request, next: Next) -> Response {
     let method = request.method().clone();
@@ -94,9 +110,9 @@ pub fn panicked(payload: Box<dyn Any + Send + 'static>) -> Response {
     response
 }
 
-/// Cross-origin requests are blocked, as the C# server's `StrictNoCrossOrigin` policy: no origin is allowed, so no
+/// Cross-origin requests are blocked: no origin is allowed, so no
 /// answer carries `Access-Control-Allow-*` headers and a browser keeps it from the page. A preflight is answered 204
-/// without them, as ASP.NET does.
+/// without them.
 pub async fn no_cross_origin(request: Request, next: Next) -> Response {
     let headers = request.headers();
     if request.method() == Method::OPTIONS
@@ -108,7 +124,7 @@ pub async fn no_cross_origin(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-// A random GUID, as the C# server's.
+// A random GUID.
 fn trace_id() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("no random source");

@@ -1,0 +1,1 @@
+DROP INDEX ix_login_attempts_timestamp;

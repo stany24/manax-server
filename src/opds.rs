@@ -1,4 +1,4 @@
-//! The Atom documents of the OPDS 1.2 catalog, as the C# `OpdsXml`, with the page streaming extension (PSE) that lets a
+//! The Atom documents of the OPDS 1.2 catalog, with the page streaming extension (PSE) that lets a
 //! reader fetch the pages of a chapter one by one instead of downloading its archive first.
 
 use chrono::{DateTime, Utc};

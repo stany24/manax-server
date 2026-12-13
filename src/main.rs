@@ -1,11 +1,11 @@
-use std::future::IntoFuture;
-use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use manax_server::auth::lockout;
 use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
 use manax_server::features::Features;
+use manax_server::server::{self, Limits};
 use manax_server::settings::Settings;
 use manax_server::{AppState, logging, router};
 
@@ -69,6 +69,13 @@ async fn serve(database: Database, config: Config) -> ExitCode {
             {
                 tracing::warn!(%error, "token sweep failed");
             }
+            if let Err(error) = sweeper
+                .db
+                .run(|connection| lockout::sweep(connection, chrono::Utc::now()).map_err(DbError::from))
+                .await
+            {
+                tracing::warn!(%error, "login attempt sweep failed");
+            }
         }
     });
 
@@ -80,13 +87,14 @@ async fn serve(database: Database, config: Config) -> ExitCode {
         }
     };
     tracing::info!(%listen, "listening");
-    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    let trusted = state.config.trusted_proxies.clone();
+    let app = router(state);
     let (signalled, deadline) = tokio::sync::oneshot::channel();
-    let serving = axum::serve(listener, app).with_graceful_shutdown(async move {
+    let serving = server::serve(listener, app, Limits::default(), trusted, async move {
         shutdown().await;
         let _ = signalled.send(tokio::time::Instant::now() + SHUTDOWN_TIMEOUT);
     });
-    let mut served = tokio::spawn(serving.into_future());
+    let mut served = tokio::spawn(serving);
     // Dropped without a deadline: the server ended before any stop signal.
     let deadline = match deadline.await {
         Ok(deadline) => deadline,

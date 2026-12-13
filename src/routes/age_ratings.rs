@@ -1,4 +1,4 @@
-//! Age ratings (the C# `AgeRatingController`), gated by the `AgeRating` feature, and the automatic rating of series
+//! Age ratings, gated by the `AgeRating` feature, and the automatic rating of series
 //! ([`refresh_series`]).
 
 use std::collections::{BTreeMap, HashMap};
@@ -154,7 +154,7 @@ pub fn refresh_series(connection: &mut SqliteConnection, which: SeriesToRate) ->
     Ok(changed)
 }
 
-/// The higher of the two ratings by value, the library's on a tie (C#'s `Serie.ComputeAgeRating`).
+/// The higher of the two ratings by value, the library's on a tie.
 fn highest(values: &HashMap<i64, i64>, tag: Option<i64>, library: Option<i64>) -> Option<i64> {
     match (tag, library) {
         (Some(tag), Some(library)) => {

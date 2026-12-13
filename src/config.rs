@@ -11,7 +11,7 @@ pub struct Config {
     /// The reverse proxies whose `X-Forwarded-For` is trusted, loopback aside: `MANAX_KNOWN_PROXIES` (addresses) and
     /// `MANAX_KNOWN_NETWORKS` (CIDR), comma-separated. Only list your own: a trusted address can claim to be any client.
     pub trusted_proxies: Vec<Network>,
-    /// `MANAX_ENVIRONMENT=Development` (the C# `ASPNETCORE_ENVIRONMENT`): serves the OpenAPI document and its docs UI.
+    /// `MANAX_ENVIRONMENT=Development`: serves the OpenAPI document and its docs UI.
     pub development: bool,
 }
 

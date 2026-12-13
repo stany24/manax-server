@@ -2,9 +2,11 @@
 //! extension}` (`.cbz`), whose pages are `{index}.{image extension}`.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fs::{File, Metadata};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use axum::body::Body;
@@ -80,17 +82,121 @@ pub(crate) fn sorted_pages<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Resul
     Ok(pages)
 }
 
-/// Blocking: reads the page `number` (from 0) and the media type of its image.
-pub fn read_page(path: &Path, number: usize) -> Result<(Vec<u8>, &'static str), PageError> {
-    let mut archive = open(path)?;
-    let (index, name) = sorted_pages(&mut archive)?
-        .into_iter()
-        .nth(number)
-        .ok_or(PageError::NoPage)?;
-    let mut entry = archive.by_index(index)?;
+/// Where a page lies in its chapter archive.
+#[derive(Clone, Copy, Debug)]
+struct PageEntry {
+    index: usize,
+    media_type: &'static str,
+}
+
+/// A file's modification time and length: a cached page order counts only while both are the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    modified: SystemTime,
+    length: u64,
+}
+
+impl Stamp {
+    fn of(metadata: &Metadata) -> Self {
+        Self {
+            modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            length: metadata.len(),
+        }
+    }
+}
+
+/// The page order of the chapter archives read last, so a page request neither decodes nor sorts the names of every
+/// page again. Bounded: the least recently used chapter goes first.
+#[derive(Default)]
+pub struct PageIndexes {
+    inner: Mutex<IndexesInner>,
+}
+
+#[derive(Default)]
+struct IndexesInner {
+    entries: HashMap<PathBuf, Indexed>,
+    /// Counts the uses, to tell which entry was used last.
+    clock: u64,
+}
+
+struct Indexed {
+    stamp: Stamp,
+    pages: Arc<[PageEntry]>,
+    used: u64,
+}
+
+impl PageIndexes {
+    /// The chapters whose page order is kept.
+    const CAPACITY: usize = 64;
+
+    fn get(&self, path: &Path, stamp: Stamp) -> Option<Arc<[PageEntry]>> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.clock += 1;
+        let clock = inner.clock;
+        let indexed = inner.entries.get_mut(path).filter(|indexed| indexed.stamp == stamp)?;
+        indexed.used = clock;
+        Some(indexed.pages.clone())
+    }
+
+    fn insert(&self, path: &Path, stamp: Stamp, pages: Arc<[PageEntry]>) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.clock += 1;
+        let used = inner.clock;
+        if inner.entries.len() >= Self::CAPACITY
+            && !inner.entries.contains_key(path)
+            && let Some(oldest) = inner
+                .entries
+                .iter()
+                .min_by_key(|(_, indexed)| indexed.used)
+                .map(|(path, _)| path.clone())
+        {
+            inner.entries.remove(&oldest);
+        }
+        inner.entries.insert(path.to_owned(), Indexed { stamp, pages, used });
+    }
+}
+
+/// Blocking: answers the page `number` (from 0) with ETag and Last-Modified, those of its chapter archive: 304 when
+/// the client's copy is current, without reading the archive.
+pub fn serve_page(
+    path: &Path,
+    number: usize,
+    request_headers: &HeaderMap,
+    indexes: &PageIndexes,
+) -> Result<Response, PageError> {
+    let file = File::open(path)?;
+    // Of the opened file: it stays the one read even if it is replaced meanwhile.
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(PageError::NoFile);
+    }
+    let validators = Validators::of(&metadata);
+    if validators.is_current(request_headers) {
+        return Ok((StatusCode::NOT_MODIFIED, validators.headers()).into_response());
+    }
+
+    let stamp = Stamp::of(&metadata);
+    let mut archive = ZipArchive::new(BufReader::new(file))?;
+    let pages = match indexes.get(path, stamp) {
+        Some(pages) => pages,
+        None => {
+            let pages: Arc<[PageEntry]> = sorted_pages(&mut archive)?
+                .into_iter()
+                .map(|(index, name)| PageEntry {
+                    index,
+                    media_type: media_type_of(&name),
+                })
+                .collect();
+            indexes.insert(path, stamp, pages.clone());
+            pages
+        }
+    };
+    let page = *pages.get(number).ok_or(PageError::NoPage)?;
+    let mut entry = archive.by_index(page.index)?;
     let mut bytes = Vec::with_capacity(entry.size() as usize);
     entry.read_to_end(&mut bytes)?;
-    Ok((bytes, media_type_of(&name)))
+    let content_type = [(header::CONTENT_TYPE, HeaderValue::from_static(page.media_type))];
+    Ok((validators.headers(), content_type, Body::from(bytes)).into_response())
 }
 
 /// Blocking: the size of every page, from its header alone. 0×0 for a page whose header cannot be read.
@@ -437,6 +543,67 @@ mod tests {
             assert_eq!(byte_range(value, 10), expected, "{value}");
         }
         assert_eq!(byte_range("bytes=-1", 0), Unsatisfiable);
+    }
+
+    fn write_chapter(path: &Path, pages: &[(&str, &[u8])], modified: SystemTime) {
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in pages {
+            zip.start_file(*name, options).unwrap();
+            std::io::Write::write_all(&mut zip, bytes).unwrap();
+        }
+        zip.finish().unwrap().set_modified(modified).unwrap();
+    }
+
+    fn body_of(response: Response) -> Vec<u8> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let body = runtime.block_on(axum::body::to_bytes(response.into_body(), usize::MAX));
+        body.unwrap().to_vec()
+    }
+
+    #[test]
+    fn a_rewritten_chapter_is_indexed_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("1.cbz");
+        let indexes = PageIndexes::default();
+        let page = |number| body_of(serve_page(&path, number, &HeaderMap::new(), &indexes).unwrap());
+
+        let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        write_chapter(&path, &[("10.png", b"ten"), ("2.png", b"two")], modified);
+        assert_eq!(page(0), b"two");
+        assert_eq!(page(1), b"ten");
+
+        // Same length, names swapped: only the modification time tells.
+        write_chapter(&path, &[("2.png", b"ten"), ("10.png", b"two")], modified);
+        assert_eq!(page(0), b"two", "the cached order, still current by its stamp");
+        write_chapter(
+            &path,
+            &[("2.png", b"ten"), ("10.png", b"two")],
+            modified + std::time::Duration::from_secs(1),
+        );
+        assert_eq!(page(0), b"ten");
+        assert!(matches!(
+            serve_page(&path, 2, &HeaderMap::new(), &indexes),
+            Err(PageError::NoPage)
+        ));
+    }
+
+    #[test]
+    fn the_least_recently_used_chapter_goes_first() {
+        let indexes = PageIndexes::default();
+        let stamp = Stamp {
+            modified: SystemTime::UNIX_EPOCH,
+            length: 1,
+        };
+        let path = |number: usize| PathBuf::from(format!("{number}.cbz"));
+        for number in 0..PageIndexes::CAPACITY {
+            indexes.insert(&path(number), stamp, Arc::new([]));
+        }
+        assert!(indexes.get(&path(0), stamp).is_some());
+        indexes.insert(&path(PageIndexes::CAPACITY), stamp, Arc::new([]));
+        assert!(indexes.get(&path(0), stamp).is_some());
+        assert!(indexes.get(&path(1), stamp).is_none());
+        assert!(indexes.get(&path(PageIndexes::CAPACITY), stamp).is_some());
     }
 
     #[test]

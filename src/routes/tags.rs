@@ -1,4 +1,4 @@
-//! Tags (the C# `TagController`). A tag is age-rated itself: one hidden from the caller is not found, and is left out
+//! Tags. A tag is age-rated itself: one hidden from the caller is not found, and is left out
 //! of the series they get. Names are unique across the hidden ones too. The series not rated by hand follow the
 //! highest rating of their tags and library.
 

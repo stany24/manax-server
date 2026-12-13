@@ -1,5 +1,4 @@
-//! Chapters, posters and banners sent as `multipart/form-data` with the content as `file` (the C# `UploadController`
-//! and `PersonController`). Clients convert to the formats and widths of the settings: what does not match is refused
+//! Chapters, posters and banners sent as `multipart/form-data` with the content as `file`. Clients convert to the formats and widths of the settings: what does not match is refused
 //! ([`crate::images`]). Chapters are stored before the answer ([`crate::chapter_upload`]).
 
 use axum::extract::multipart::{Multipart, MultipartError};
@@ -31,7 +30,7 @@ use crate::{files, images, issues};
 
 /// The largest image accepted.
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
-/// The largest request, as large as the C# server's Kestrel lets one be.
+/// The largest request.
 const MAX_BODY_BYTES: usize = 30_000_000;
 /// The largest chapter upload, form included.
 const MAX_CHAPTER_BYTES: usize = 300 * 1024 * 1024;

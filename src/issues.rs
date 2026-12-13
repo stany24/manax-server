@@ -1,4 +1,4 @@
-//! The problems the server finds by itself (the C# `IssueService` and `FixService` checks). One row per chapter or
+//! The problems the server finds by itself. One row per chapter or
 //! serie and problem, raised and cleared by the checks. A check of one serie runs after an
 //! upload or an edit; a change of the settings checks every chapter or serie from what the database holds, without
 //! opening any file.

@@ -23,7 +23,7 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     Ok(Json(state.features.all()))
 }
 
-/// The key is the feature's number or, like the C# route, its name.
+/// The key is the feature's number or its name.
 async fn set_one(
     State(state): State<AppState>,
     caller: Caller,

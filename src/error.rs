@@ -4,7 +4,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use manax_library::ErrorCode;
 
-/// A refusal, answered like the C# server: the status and the number of the error code as the JSON body.
+/// A refusal, answered as the status and the number of the error code as the JSON body.
 #[derive(Debug)]
 pub struct ApiError {
     pub status: StatusCode,
@@ -67,7 +67,7 @@ impl ApiError {
     }
 
     /// For the refusals answered without an `ApiError`, by the framework (a body that cannot be read, a method a
-    /// route does not take...): the error code of their status. Unprocessable JSON is a 400, as in the C# server.
+    /// route does not take...): the error code of their status. Unprocessable JSON is a 400.
     pub fn for_status(status: StatusCode) -> Self {
         let code = match status {
             StatusCode::UNAUTHORIZED => ErrorCode::TokenRequired,

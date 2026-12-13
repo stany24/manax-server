@@ -8,12 +8,12 @@ use zip::ZipArchive;
 
 use crate::files;
 
-/// The C# `ImageLimits`: what an image may hold, so that decoding it cannot exhaust the memory of a reader.
+/// What an image may hold, so that decoding it cannot exhaust the memory of a reader.
 const MAX_WIDTH: usize = 8000;
 const MAX_HEIGHT: usize = 20000;
 const MAX_PIXELS: usize = 100_000_000;
 
-/// The C# limits of a chapter's archive.
+/// The limits of a chapter's archive.
 const MAX_ENTRIES: usize = 500;
 const MAX_ENTRY_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 500 * 1024 * 1024;

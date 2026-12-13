@@ -1,8 +1,56 @@
 //! Argon2id, stored as `base64(salt):base64(hash)`.
 
+use std::sync::Arc;
+
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use tokio::sync::Semaphore;
+
+/// Argon2 runs at most `PARALLEL_CHECKS` at a time on the whole server: each run costs `MEMORY_KIB` of memory, so any
+/// number at once could exhaust it. The lockout does not rely on it: guesses store their failure before their check
+/// ([`super::lockout::begin`]).
+///
+/// A permit is moved into the blocking work that hashes: a request dropped meanwhile does not free it early.
+#[derive(Clone)]
+pub struct Turns(Arc<Semaphore>);
+
+const PARALLEL_CHECKS: usize = 5;
+
+impl Default for Turns {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(PARALLEL_CHECKS)))
+    }
+}
+
+impl Turns {
+    /// Hashes a new password once a permit is free, first come first served.
+    pub async fn hash(&self, password: String) -> Result<String, tokio::task::JoinError> {
+        self.run(move || hash(&password)).await
+    }
+
+    /// Checks a password against its stored hash once a permit is free.
+    pub async fn verify(&self, password: String, stored: String) -> Result<bool, tokio::task::JoinError> {
+        self.run(move || verify(&password, &stored)).await
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, tokio::task::JoinError> {
+        let permit = self
+            .0
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("the semaphore is never closed");
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        })
+        .await
+    }
+}
 
 const MEMORY_KIB: u32 = 30_000;
 const ITERATIONS: u32 = 4;
@@ -44,7 +92,7 @@ pub fn verify(password: &str, stored: &str) -> bool {
     hash_with_salt(password, &salt).is_some_and(|actual| constant_time_eq(&actual, &expected))
 }
 
-/// The C# server's production rule for a new password: 14 characters or more, a lowercase and an uppercase letter,
+/// The rule for a new password: 14 characters or more, a lowercase and an uppercase letter,
 /// and a digit or a special character.
 pub fn is_valid(password: &str) -> bool {
     password.chars().count() >= MIN_LENGTH
@@ -57,7 +105,7 @@ pub fn is_valid(password: &str) -> bool {
 
 const GENERATED_LENGTH: usize = 14;
 
-/// A random password that passes `is_valid`, as the C# `PasswordGenerator` makes them: 14 characters, at least one
+/// A random password that passes `is_valid`: 14 characters, at least one
 /// lowercase and one uppercase letter, a digit and a special character.
 pub fn generate() -> String {
     const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
@@ -111,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn new_passwords_follow_the_csharp_rule() {
+    fn new_passwords_follow_the_rule() {
         assert!(is_valid("Correct-horse-battery"));
         assert!(is_valid("Correcthorsebattery7"));
         assert!(!is_valid(""));

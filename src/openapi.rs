@@ -263,9 +263,10 @@ fn opds_archive() {}
     get,
     path = "/opds/v1.2/chapters/{id}/pages/{number}",
     tag = "opds",
-    description = "Pages are numbered from 0, in the natural order of their file names. Rate limited per address.",
+    description = "Pages are numbered from 0, in the natural order of their file names. Rate limited per address. \
+        ETag and Last-Modified are those of the chapter file: 304 when the client's copy is current.",
     params(("id" = i64, Path), ("number" = i32, Path)),
-    responses((status = 200)),
+    responses((status = 200), (status = 304)),
     security(("basic" = [])),
 )]
 fn opds_page() {}
@@ -329,9 +330,10 @@ fn chapters_page_sizes() {}
     get,
     path = "/api/chapters/{id}/pages/{number}",
     tag = "chapters",
-    description = "Pages are numbered from 0, in the natural order of their file names. Rate limited per address.",
+    description = "Pages are numbered from 0, in the natural order of their file names. Rate limited per address. \
+        ETag and Last-Modified are those of the chapter file: 304 when the client's copy is current.",
     params(("id" = i64, Path), ("number" = i32, Path)),
-    responses((status = 200)),
+    responses((status = 200), (status = 304)),
     security(("bearer" = [])),
 )]
 fn chapters_page() {}
@@ -837,7 +839,7 @@ fn features_set_many() {}
     put,
     path = "/api/features/{key}",
     tag = "features",
-    description = "The key is the feature's number or, like the C# route, its name.",
+    description = "The key is the feature's number or its name.",
     params(("key" = i32, Path)),
     request_body = bool,
     responses((status = 200)),

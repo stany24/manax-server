@@ -133,7 +133,7 @@ async fn create(
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
     }
     let password = request.password;
-    let hash = tokio::task::spawn_blocking(move || password::hash(&password)).await?;
+    let hash = state.passwords.hash(password).await?;
 
     let ratings_on = state.features.is_enabled(FeatureType::AgeRating);
     let caller_id = caller.user_id();
@@ -268,7 +268,7 @@ async fn reset_password(
 
     let generated = password::generate();
     let new_password = generated.clone();
-    let hash = tokio::task::spawn_blocking(move || password::hash(&new_password)).await?;
+    let hash = state.passwords.hash(new_password).await?;
     let tokens = state.tokens.clone();
     state
         .db
@@ -346,8 +346,9 @@ async fn my_permissions(State(state): State<AppState>, caller: Caller) -> ApiRes
     Ok(Json(permissions))
 }
 
-/// Replaces the permissions of a user. `WritePermissions` is never given this way. The user's access tokens are
-/// dropped, so their next request refreshes them with the new permissions.
+/// Replaces the permissions of a user of a role below the caller's, never the caller's own. `WritePermissions` is
+/// never given this way. The user's access tokens are dropped, so their next request refreshes them with the new
+/// permissions.
 async fn set_permissions(
     State(state): State<AppState>,
     caller: Caller,
@@ -355,24 +356,30 @@ async fn set_permissions(
     Json(codes): Json<Vec<i32>>,
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WritePermissions)?;
+    let caller_id = caller.user_id();
     let mut permissions = state
         .db
-        .run(move |connection| -> ApiResult<Vec<Permission>> {
-            find(connection, id)?;
-            // Checked after the user, as the C# server: a number that is no permission would never match.
-            // The retired save point codes a C# client sends back are dropped, not refused.
-            let permissions = codes
-                .into_iter()
-                .filter(|code| !Permission::RETIRED.contains(code))
-                .map(Permission::from_code)
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| ApiError::bad_request(ErrorCode::InvalidPermissionData))?;
-            let permissions: Vec<_> = permissions
-                .into_iter()
-                .filter(|permission| *permission != Permission::WritePermissions)
-                .collect();
-            permissions::set(connection, id, &permissions)?;
-            Ok(permissions)
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<Vec<Permission>> {
+                let user = find(connection, id)?;
+                if !can_manage(connection, caller_id, Some(id), user.role(), user.role())? {
+                    return Err(refused_role());
+                }
+                // Checked after the user: a number that is no permission would never match.
+                // The retired save point codes are dropped, not refused.
+                let permissions = codes
+                    .into_iter()
+                    .filter(|code| !Permission::RETIRED.contains(code))
+                    .map(Permission::from_code)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| ApiError::bad_request(ErrorCode::InvalidPermissionData))?;
+                let permissions: Vec<_> = permissions
+                    .into_iter()
+                    .filter(|permission| *permission != Permission::WritePermissions)
+                    .collect();
+                permissions::set(connection, id, &permissions)?;
+                Ok(permissions)
+            })
         })
         .await?;
     state.tokens.revoke_access(id);

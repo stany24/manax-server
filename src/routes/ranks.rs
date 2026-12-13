@@ -1,4 +1,4 @@
-//! Ranks (the C# `RankController`), gated by the `Ranks` feature: the scale (`api/ranks`) and the rank each user gave
+//! Ranks, gated by the `Ranks` feature: the scale (`api/ranks`) and the rank each user gave
 //! series (`api/me/ranks`). Names and values are unique.
 
 use std::collections::HashMap;

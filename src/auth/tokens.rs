@@ -35,6 +35,18 @@ pub struct TokenPair {
     pub refresh: String,
 }
 
+/// What presenting a refresh token came to.
+pub enum Refreshed {
+    Pair(TokenPair),
+    /// Unknown or expired.
+    Refused,
+    /// Already traded for a new one: the session is ended. Its push connections are the caller's to close.
+    Reused {
+        user_id: i64,
+        session_id: i64,
+    },
+}
+
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = sessions, check_for_backend(diesel::sqlite::Sqlite))]
 struct Session {
@@ -77,8 +89,9 @@ impl TokenStore {
         })
     }
 
-    /// Trades a refresh token for a new pair. None when it is unknown, expired, or was just used by another refresh.
-    pub fn refresh(&self, connection: &mut SqliteConnection, refresh: &str) -> QueryResult<Option<TokenPair>> {
+    /// Trades a refresh token for a new pair. Each token is good for one refresh: the one it replaces is kept
+    /// (`previous_token_hash`) only to tell a reuse, which ends the session, since one of its two holders stole it.
+    pub fn refresh(&self, connection: &mut SqliteConnection, refresh: &str) -> QueryResult<Refreshed> {
         let presented = hash(refresh);
         let Some(session) = sessions::table
             .filter(
@@ -90,44 +103,48 @@ impl TokenStore {
             .first(connection)
             .optional()?
         else {
-            return Ok(None);
+            return Ok(Refreshed::Refused);
         };
         let now = Utc::now();
         if now > session.expiry {
             diesel::delete(sessions::table.find(session.id)).execute(connection)?;
-            return Ok(None);
+            return Ok(Refreshed::Refused);
+        }
+        if session.token_hash != presented {
+            return self.end_reused(connection, &session);
         }
 
         let rotated = random_token(64);
         let expiry = (now + REFRESH_TOKEN_LIFETIME).min(session.created + SESSION_LIFETIME);
-        // The token just presented stays accepted until the new one is used; an older one is not kept.
-        let rotation = diesel::update(
+        let updated = diesel::update(
             sessions::table
                 .find(session.id)
-                .filter(sessions::token_hash.eq(&session.token_hash)),
-        );
-        let updated = if session.token_hash == presented {
-            rotation
-                .set((
-                    sessions::token_hash.eq(hash(&rotated)),
-                    sessions::previous_token_hash.eq(&presented),
-                    sessions::expiry.eq(expiry),
-                ))
-                .execute(connection)?
-        } else {
-            rotation
-                .set((sessions::token_hash.eq(hash(&rotated)), sessions::expiry.eq(expiry)))
-                .execute(connection)?
-        };
+                .filter(sessions::token_hash.eq(&presented)),
+        )
+        .set((
+            sessions::token_hash.eq(hash(&rotated)),
+            sessions::previous_token_hash.eq(&presented),
+            sessions::expiry.eq(expiry),
+        ))
+        .execute(connection)?;
+        // Rotated by another refresh since it was read: the token was presented twice.
         if updated == 0 {
-            return Ok(None);
+            return self.end_reused(connection, &session);
         }
         let access = self.issue_access(connection, session.user_id, session.id)?;
-        Ok(Some(TokenPair {
+        Ok(Refreshed::Pair(TokenPair {
             user_id: session.user_id,
             access,
             refresh: rotated,
         }))
+    }
+
+    fn end_reused(&self, connection: &mut SqliteConnection, session: &Session) -> QueryResult<Refreshed> {
+        self.sign_out(connection, session.id)?;
+        Ok(Refreshed::Reused {
+            user_id: session.user_id,
+            session_id: session.id,
+        })
     }
 
     pub fn sign_out(&self, connection: &mut SqliteConnection, session_id: i64) -> QueryResult<()> {

@@ -1,4 +1,4 @@
-//! The categories the signed-in user sorts series in (the C# `UserCategoryController`, `api/me/categories`). Each user
+//! The categories the signed-in user sorts series in (`api/me/categories`). Each user
 //! has their own and never sees those of another: someone else's is a category that does not exist. Names are unique
 //! among the categories of a user.
 

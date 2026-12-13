@@ -1,4 +1,4 @@
-//! Libraries (the C# `LibraryController`). A library is age-rated itself: one hidden from the caller is not found.
+//! Libraries. A library is age-rated itself: one hidden from the caller is not found.
 //! Names are unique across the hidden ones too. Its series not rated by hand follow its rating.
 
 use axum::extract::{Path, State};

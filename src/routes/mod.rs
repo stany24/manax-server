@@ -23,6 +23,8 @@ mod user_categories;
 mod users;
 mod volumes;
 
+use std::time::Duration;
+
 use axum::Router;
 use manax_library::ErrorCode;
 use utoipa::OpenApi;
@@ -34,6 +36,8 @@ use crate::state::AppState;
 
 /// Most ids a lookup takes at once.
 const MAX_LOOKUP: usize = 1000;
+/// How long a chapter or image upload has to answer, its body read included: 300 MB at about 170 kB/s.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub fn router(state: AppState) -> Router {
     let development = state.config.development;
@@ -56,11 +60,12 @@ pub fn router(state: AppState) -> Router {
         .merge(user_categories::routes())
         .merge(volumes::routes())
         .merge(serie_links::routes())
-        .merge(uploads::routes())
         .merge(issues::routes())
         .merge(stats::routes())
         .merge(opds::routes())
-        .merge(docs(development))
+        .merge(docs(development));
+    let routes = pipeline::time_limit(routes, pipeline::REQUEST_TIMEOUT)
+        .merge(pipeline::time_limit(uploads::routes(), UPLOAD_TIMEOUT))
         .fallback(|| async { ApiError::not_found(ErrorCode::EndpointDoesNotExist) })
         .with_state(state);
     pipeline::wrap(routes)

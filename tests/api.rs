@@ -1289,6 +1289,22 @@ async fn a_panic_answers_500_with_a_trace_id() {
 }
 
 #[tokio::test]
+async fn a_request_past_its_time_limit_answers_busy() {
+    let routes = Router::new().route(
+        "/slow",
+        axum::routing::get(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }),
+    );
+    let app = pipeline::wrap(pipeline::time_limit(routes, std::time::Duration::from_millis(50)));
+    let response = app.oneshot(raw(Method::GET, "/slow", None, "")).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    Answer { status, headers, body }.assert_refused(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::ServerBusy);
+}
+
+#[tokio::test]
 async fn cross_origin_requests_are_not_allowed() {
     let server = Server::start().await;
     let preflight = Request::builder()

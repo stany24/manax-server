@@ -1011,6 +1011,21 @@ async fn chapters_serve_their_pages_in_natural_order() {
         .await
         .assert_refused(StatusCode::NOT_FOUND, ErrorCode::PageDoesNotExist);
 
+    // Revalidated against the chapter file: unchanged, 304.
+    let etag = page.headers[header::ETAG].to_str().unwrap().to_owned();
+    assert_eq!(page.headers[header::CACHE_CONTROL], "private, no-cache");
+    let current = server
+        .call_with(
+            Method::GET,
+            &format!("/api/chapters/{first}/pages/2"),
+            token,
+            None,
+            headers(&[(header::IF_NONE_MATCH, &etag)]),
+        )
+        .await;
+    assert_eq!(current.status, StatusCode::NOT_MODIFIED);
+    assert!(current.body.is_empty());
+
     std::fs::remove_file(server.save_point.join(serie.to_string()).join("2.cbz")).unwrap();
     server
         .call(Method::GET, &format!("/api/chapters/{second}/page-sizes"), token, None)

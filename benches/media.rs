@@ -56,8 +56,10 @@ fn archives(criterion: &mut Criterion) {
     criterion.bench_function("archive/page sizes of 200 pages", |bencher| {
         bencher.iter(|| files::page_sizes(black_box(Path::new(&path))).unwrap())
     });
-    criterion.bench_function("archive/read the last of 200 pages", |bencher| {
-        bencher.iter(|| files::read_page(black_box(&path), 199).unwrap())
+    let indexes = files::PageIndexes::default();
+    let no_headers = axum::http::HeaderMap::new();
+    criterion.bench_function("archive/serve the last of 200 pages", |bencher| {
+        bencher.iter(|| files::serve_page(black_box(&path), 199, &no_headers, &indexes).unwrap())
     });
 
     let names: Vec<String> = (0..500)

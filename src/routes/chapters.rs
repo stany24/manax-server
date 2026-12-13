@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -216,17 +216,19 @@ async fn page_sizes(
     Ok(Json(sizes))
 }
 
-/// Pages are numbered from 0, in the natural order of their file names. Rate limited per address.
+/// Pages are numbered from 0, in the natural order of their file names, and revalidated against their chapter file.
+/// Rate limited per address.
 pub(super) async fn page(
     _: PagesPermit,
     State(state): State<AppState>,
     caller: Caller,
     Path((id, number)): Path<(i64, usize)>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
     caller.require(Permission::ReadChapters)?;
     let path = chapter_file(&state, &caller, id).await?;
-    let (bytes, media_type) = tokio::task::spawn_blocking(move || files::read_page(&path, number))
+    let indexes = state.page_indexes.clone();
+    tokio::task::spawn_blocking(move || files::serve_page(&path, number, &headers, &indexes))
         .await?
-        .map_err(|error| page_error(id, error))?;
-    Ok(([(header::CONTENT_TYPE, HeaderValue::from_static(media_type))], bytes).into_response())
+        .map_err(|error| page_error(id, error))
 }

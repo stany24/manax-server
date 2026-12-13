@@ -60,7 +60,8 @@ async fn sign_ins_and_panics_are_in_both_files_anonymized_in_the_second() {
     assert_eq!(login(&app, "Rosalind", PASSWORD).await, StatusCode::OK);
     assert_eq!(login(&app, "Rosalind", PASSWORD).await, StatusCode::OK);
     assert_eq!(login(&app, "Rosalind", "wrong").await, StatusCode::UNAUTHORIZED);
-    let forged = "Mallory\n2026-12-09T00:00:00Z  INFO User Rosalind logged in";
+    // At most 50 characters: no user has a longer name, so a longer one is refused without its name logged.
+    let forged = "Mallory\n2026-12-09T00:00:00Z  INFO User Rosalind";
     assert_eq!(login(&app, forged, "wrong").await, StatusCode::UNAUTHORIZED);
     std::thread::spawn(|| panic!("boom")).join().unwrap_err();
 

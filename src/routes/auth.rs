@@ -22,6 +22,7 @@ use crate::logging::sanitize;
 use crate::schema::{age_ratings, users};
 use crate::state::AppState;
 
+/// No user has a longer name, and every sign-in stores the one it was given: a longer one is refused unstored.
 const MAX_USERNAME_LENGTH: usize = 50;
 
 pub fn routes() -> Router<AppState> {
@@ -81,6 +82,7 @@ async fn login(
 ) -> ApiResult<Json<UserLoginResultDto>> {
     let origin = address.to_string();
     let username = request.username.clone();
+    let too_long = username.chars().count() > MAX_USERNAME_LENGTH;
     let begun = state
         .db
         .run({
@@ -89,6 +91,13 @@ async fn login(
                 let users: i64 = users::table.count().get_result(connection)?;
                 if users == 0 {
                     return Ok(None);
+                }
+                if too_long {
+                    tracing::warn!(
+                        "Failed login attempt for a username over {MAX_USERNAME_LENGTH} characters from {}",
+                        LogName::address(&origin)
+                    );
+                    return Err(ApiError::unauthorized(ErrorCode::BadCredentials));
                 }
                 let attempt = lockout::begin(connection, AttemptKind::Login, &username, &origin)?;
                 let user = users::table

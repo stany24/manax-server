@@ -37,7 +37,7 @@ impl FromRequestParts<AppState> for ClientAddress {
 /// trusted proxy added. A header that cannot be read leaves the peer.
 pub fn resolve(peer: IpAddr, headers: &HeaderMap, trusted: &[Network]) -> IpAddr {
     let peer = peer.to_canonical();
-    if !peer.is_loopback() && !trusted.iter().any(|network| network.contains(peer)) {
+    if !is_proxy(peer, trusted) {
         return peer;
     }
     headers
@@ -48,6 +48,12 @@ pub fn resolve(peer: IpAddr, headers: &HeaderMap, trusted: &[Network]) -> IpAddr
         .and_then(|value| value.rsplit(',').next())
         .and_then(|hop| parse_hop(hop.trim()))
         .map_or(peer, |address| address.to_canonical())
+}
+
+/// Whether `peer` is loopback or a trusted proxy, whose connections carry those of other clients.
+pub fn is_proxy(peer: IpAddr, trusted: &[Network]) -> bool {
+    let peer = peer.to_canonical();
+    peer.is_loopback() || trusted.iter().any(|network| network.contains(peer))
 }
 
 // An address, with or without its port.

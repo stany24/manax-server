@@ -32,6 +32,8 @@ use crate::visibility::Visibility;
 
 /// Frames a connection may have waiting before it is closed.
 const BACKLOG: usize = 256;
+/// Connections a user may have open at once: a few devices, each with a connection or two while it reconnects.
+pub const MAX_CONNECTIONS_PER_USER: usize = 8;
 
 /// Who gets an event.
 #[derive(Debug)]
@@ -135,10 +137,19 @@ impl Hub {
     }
 
     /// Adds a connection: its id, and the frames to write to it. The queue ends once it is dropped.
-    pub fn register(&self, user_id: i64, session_id: i64) -> (u64, mpsc::Receiver<Utf8Bytes>) {
+    /// None when the user has [`MAX_CONNECTIONS_PER_USER`] open already.
+    pub fn register(&self, user_id: i64, session_id: i64) -> Option<(u64, mpsc::Receiver<Utf8Bytes>)> {
+        let mut connections = self.connections();
+        let open = connections
+            .values()
+            .filter(|connection| connection.user_id == user_id)
+            .count();
+        if open >= MAX_CONNECTIONS_PER_USER {
+            return None;
+        }
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
         let (frames, receiver) = mpsc::channel(BACKLOG);
-        self.connections().insert(
+        connections.insert(
             id,
             Registered {
                 user_id,
@@ -146,7 +157,7 @@ impl Hub {
                 frames,
             },
         );
-        (id, receiver)
+        Some((id, receiver))
     }
 
     pub fn unregister(&self, id: u64) {

@@ -32,17 +32,19 @@ use manax_library::dto::user_category::UserCategoryDto;
 use manax_library::dto::volume::VolumeDto;
 use manax_library::notification::{self, Notification, NotificationType};
 use manax_server::address::Network;
+use manax_server::auth::lockout::{self, AttemptKind};
 use manax_server::auth::password;
 use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
 use manax_server::features::Features;
-use manax_server::hub::{Audience, Hub, Rated};
+use manax_server::hub::{Audience, Hub, MAX_CONNECTIONS_PER_USER, Rated};
 use manax_server::images;
 use manax_server::rate_limit::RateLimiter;
 use manax_server::schema::{
     age_ratings, alternative_titles, chapters, libraries, login_attempts, person_roles, persons, reads, save_points,
     serie_persons, serie_tags, series, tags, user_permissions, users,
 };
+use manax_server::server::{self, Limits};
 use manax_server::settings::Settings;
 use manax_server::storage::SerieFolders;
 use manax_server::{AppState, pipeline, router};
@@ -733,6 +735,42 @@ async fn repeated_failures_lock_sign_in_out() {
     assert!((1..=30).contains(&wait), "Retry-After {wait}");
 }
 
+#[tokio::test]
+async fn a_username_too_long_for_any_user_is_refused_unstored() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let before = server.attempt_kinds().await.len();
+    server
+        .login(&"a".repeat(51), PASSWORD)
+        .await
+        .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
+    assert_eq!(server.attempt_kinds().await.len(), before);
+}
+
+#[tokio::test]
+async fn the_sweep_forgets_attempts_older_than_the_history() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let now = chrono::Utc::now();
+    let kept = server
+        .db
+        .run(move |c| {
+            let old = diesel::update(login_attempts::table)
+                .set(login_attempts::timestamp.eq(now - lockout::HISTORY - chrono::TimeDelta::seconds(1)))
+                .execute(c)?;
+            assert!(old > 0);
+            lockout::record(c, AttemptKind::Logout, "owner", "127.0.0.1", true)?;
+            assert_eq!(lockout::sweep(c, now)?, old);
+            login_attempts::table
+                .select(login_attempts::kind)
+                .load::<String>(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+    assert_eq!(kept, ["Logout"]);
+}
+
 /// Guesses sent at once take their turn: each reads the failures recorded before it, so the lockout stops them as it
 /// stops guesses sent one after the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1391,9 +1429,14 @@ type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStre
 impl Server {
     /// Serves the router on a loopback port, for the clients that need a real connection.
     async fn listen(&self) -> SocketAddr {
+        self.listen_with(Limits::default()).await
+    }
+
+    async fn listen_with(&self, limits: Limits) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(axum::serve(listener, self.app.clone()).into_future());
+        let serving = server::serve(listener, self.app.clone(), limits, Vec::new(), std::future::pending());
+        tokio::spawn(serving);
         address
     }
 
@@ -1589,6 +1632,95 @@ async fn the_push_channel_needs_a_valid_token() {
         panic!("{error}")
     };
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_user_has_a_bounded_number_of_push_connections() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let address = server.listen().await;
+    let mut sockets = Vec::new();
+    for _ in 0..MAX_CONNECTIONS_PER_USER {
+        sockets.push(connect(address, &owner.access_token).await);
+    }
+    let mut request = format!("ws://{address}{}", notification::PATH)
+        .into_client_request()
+        .unwrap();
+    let bearer = format!("Bearer {}", owner.access_token).parse().unwrap();
+    request.headers_mut().insert(header::AUTHORIZATION, bearer);
+    let error = tokio_tungstenite::connect_async(request.clone()).await.unwrap_err();
+    let tokio_tungstenite::tungstenite::Error::Http(response) = error else {
+        panic!("{error}")
+    };
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // A closed one frees its place.
+    sockets.pop().unwrap().close(None).await.unwrap();
+    let reconnected = async {
+        loop {
+            if tokio_tungstenite::connect_async(request.clone()).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), reconnected).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_push_connection_sending_a_large_message_is_closed() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let address = server.listen().await;
+    let mut socket = connect(address, &owner.access_token).await;
+    socket.send(Message::text("a".repeat(8 * 1024))).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), next(&mut socket))
+        .await
+        .unwrap();
+    assert!(closed.is_none());
+}
+
+/// A client sending its headers slowly, or leaving its connection idle, does not keep it open.
+#[tokio::test]
+async fn connections_close_when_headers_are_late() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = Server::start().await;
+    let limits = Limits {
+        header_read_timeout: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let address = server.listen_with(limits).await;
+    let closed = |mut stream: tokio::net::TcpStream| async move {
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest))
+            .await
+            .expect("closed by the server")
+            .ok();
+        rest
+    };
+
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(b"GET /api/auth/claim HTTP/1.1\r\nHost: x\r\n")
+        .await
+        .unwrap();
+    closed(stream).await;
+
+    // Kept alive after an answer, then idle.
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(b"GET /api/auth/claim HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let answer = closed(stream).await;
+    assert!(
+        answer.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
 }
 
 #[tokio::test]
@@ -1870,6 +2002,7 @@ async fn users_are_managed_only_below_the_callers_role() {
                 Permission::WriteUsers,
                 Permission::DeleteUsers,
                 Permission::ResetPasswords,
+                Permission::WritePermissions,
             ],
         )
         .await;
@@ -1917,6 +2050,17 @@ async fn users_are_managed_only_below_the_callers_role() {
             )
             .await,
     );
+    let set_permissions = |token: &str, id: i64| {
+        let (token, uri) = (token.to_owned(), format!("/api/users/{id}/permissions"));
+        let server = &server;
+        async move { server.call(Method::PUT, &uri, Some(&token), Some(json!([21]))).await }
+    };
+    for target in [owner.user.id, admin, peer] {
+        refused(set_permissions(&token, target).await);
+    }
+    // Not even the owner edits their own: they would lose `WritePermissions` for good.
+    refused(set_permissions(&owner.access_token, owner.user.id).await);
+    assert_eq!(set_permissions(&token, user).await.status, StatusCode::OK);
 
     assert_eq!(
         server.create_user(&token, "new", UserRole::User, adult).await.status,

@@ -220,6 +220,24 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    source_plugins (id) {
+        id -> BigInt,
+        key -> Text,
+        definition -> Text,
+    }
+}
+
+diesel::table! {
+    serie_sources (source_plugin_id, serie_id) {
+        source_plugin_id -> BigInt,
+        serie_id -> BigInt,
+        external_id -> Text,
+    }
+}
+
+diesel::joinable!(serie_sources -> source_plugins (source_plugin_id));
+diesel::joinable!(serie_sources -> series (serie_id));
 diesel::joinable!(user_categories -> users (user_id));
 diesel::joinable!(user_category_series -> user_categories (user_category_id));
 diesel::joinable!(user_category_series -> series (serie_id));
@@ -325,10 +343,12 @@ diesel::allow_tables_to_appear_in_same_query!(
     serie_links,
     serie_persons,
     serie_relations,
+    serie_sources,
     serie_tags,
     series,
     sessions,
     similar_series,
+    source_plugins,
     tags,
     user_permissions,
     user_categories,

@@ -16,6 +16,7 @@ mod serie_links;
 mod serie_search;
 pub(crate) mod series;
 mod settings;
+mod source_plugins;
 mod stats;
 pub(crate) mod tags;
 mod uploads;
@@ -58,6 +59,7 @@ pub fn router(state: AppState) -> Router {
         .merge(ranks::routes())
         .merge(reads::routes())
         .merge(user_categories::routes())
+        .merge(source_plugins::routes())
         .merge(volumes::routes())
         .merge(serie_links::routes())
         .merge(issues::routes())

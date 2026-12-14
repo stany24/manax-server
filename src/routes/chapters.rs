@@ -25,6 +25,7 @@ use crate::visibility::visible_serie_ids;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/chapters", get(list))
         .route("/api/chapters/lookup", post(lookup))
         .route("/api/chapters/{id}", get(one).delete(delete))
         .route("/api/chapters/{id}/archive", get(archive))
@@ -56,6 +57,23 @@ impl Chapter {
             last_modification: self.last_modification,
         }
     }
+}
+
+/// The ids of every chapter the caller may see.
+async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
+    caller.require(Permission::ReadChapters)?;
+    let visibility = caller.visibility;
+    let ids = state
+        .db
+        .run(move |connection| -> ApiResult<Vec<i64>> {
+            Ok(chapters::table
+                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+                .order(chapters::id)
+                .select(chapters::id)
+                .load(connection)?)
+        })
+        .await?;
+    Ok(Json(ids))
 }
 
 async fn one(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<ChapterDto>> {

@@ -10,7 +10,7 @@ use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
 #[allow(unused_imports)]
 use manax_library::dto::{
     age_rating::*, chapter::*, feature::*, issue::*, library::*, permission::*, person::*, person_role::*, rank::*,
-    read::*, save_point::*, search::*, serie::*, serie_link::*, setting::*, stats::*, tag::*, user::*,
+    read::*, save_point::*, search::*, serie::*, serie_link::*, setting::*, source::*, stats::*, tag::*, user::*,
     user_category::*, volume::*,
 };
 
@@ -270,6 +270,16 @@ fn opds_archive() {}
     security(("basic" = [])),
 )]
 fn opds_page() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/chapters",
+    tag = "chapters",
+    description = "The ids of every chapter the caller may see.",
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
+fn chapters_list() {}
 
 #[utoipa::path(
     post,
@@ -1181,6 +1191,84 @@ fn save_points_deletion_preview() {}
 
 #[utoipa::path(
     get,
+    path = "/api/source-plugins",
+    tag = "source_plugins",
+    description = "The source plugins by id. Owner only.",
+    responses((status = 200, body = Vec<SourcePluginDto>)),
+    security(("bearer" = [])),
+)]
+fn source_plugins_list() {}
+
+#[utoipa::path(
+    post,
+    path = "/api/source-plugins",
+    tag = "source_plugins",
+    description = "Returns the id of the new plugin. 400 for one that does not check, 409 when its key is taken. Owner only.",
+    request_body = SourceDefinition,
+    responses((status = 201, body = i64)),
+    security(("bearer" = [])),
+)]
+fn source_plugins_create() {}
+
+#[utoipa::path(
+    put,
+    path = "/api/source-plugins/{id}",
+    tag = "source_plugins",
+    description = "Replaces the plugin; its matches stay. 404, 400 for one that does not check, 409 when its key is taken. Owner only.",
+    params(("id" = i64, Path)),
+    request_body = SourceDefinition,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
+fn source_plugins_update() {}
+
+#[utoipa::path(
+    delete,
+    path = "/api/source-plugins/{id}",
+    tag = "source_plugins",
+    description = "Deletes the plugin with its matches. Owner only.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
+fn source_plugins_delete() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/source-plugins/{id}/links",
+    tag = "source_plugins",
+    description = "The source entry of each serie matched with the plugin, hidden series left out. Owner only.",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = Vec<SerieSourceLinkDto>)),
+    security(("bearer" = [])),
+)]
+fn source_plugins_links() {}
+
+#[utoipa::path(
+    put,
+    path = "/api/source-plugins/{id}/links",
+    tag = "source_plugins",
+    description = "Matches the serie to the entry, replacing its match. 404 for the plugin or a hidden serie, 400 for a blank or too long id. Owner only.",
+    params(("id" = i64, Path)),
+    request_body = SerieSourceLinkDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
+fn source_plugins_set_link() {}
+
+#[utoipa::path(
+    delete,
+    path = "/api/source-plugins/{id}/links/{serie_id}",
+    tag = "source_plugins",
+    description = "Forgets the match of the serie; nothing happens without one. Owner only.",
+    params(("id" = i64, Path), ("serie_id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
+fn source_plugins_remove_link() {}
+
+#[utoipa::path(
+    get,
     path = "/api/me/categories",
     tag = "user_categories",
     description = "The caller's categories in their order, each with its series in the order they were added, hidden ones left out.",
@@ -1447,6 +1535,7 @@ fn uploads_set_person_poster() {}
         opds_chapter_feed,
         opds_archive,
         opds_page,
+        chapters_list,
         chapters_lookup,
         chapters_one,
         chapters_delete,
@@ -1538,6 +1627,13 @@ fn uploads_set_person_poster() {}
         user_categories_delete,
         user_categories_add_serie,
         user_categories_remove_serie,
+        source_plugins_list,
+        source_plugins_create,
+        source_plugins_update,
+        source_plugins_delete,
+        source_plugins_links,
+        source_plugins_set_link,
+        source_plugins_remove_link,
         settings_read,
         settings_write,
         reads_continue_reading,

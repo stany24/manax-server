@@ -9,7 +9,11 @@ use diesel::prelude::*;
 use diesel::r2d2::{ConnectionManager, CustomizeConnection, Pool, PoolError, PooledConnection};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
-use crate::schema::{age_ratings, person_roles, ranks, reported_chapter_issue_types, reported_serie_issue_types};
+use manax_library::dto::source::{BUNDLED, SourceDefinition};
+
+use crate::schema::{
+    age_ratings, person_roles, ranks, reported_chapter_issue_types, reported_serie_issue_types, source_plugins,
+};
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 const POOL_SIZE: u32 = 8;
@@ -116,7 +120,32 @@ fn seed(connection: &mut SqliteConnection) -> QueryResult<()> {
         .collect();
         diesel::insert_into(ranks::table).values(&scale).execute(connection)?;
     }
-    seed_issue_types(connection)
+    seed_issue_types(connection)?;
+    seed_source_plugins(connection)
+}
+
+/// The bundled plugins, on a server that has none.
+fn seed_source_plugins(connection: &mut SqliteConnection) -> QueryResult<()> {
+    let plugins: i64 = source_plugins::table.count().get_result(connection)?;
+    if plugins > 0 {
+        return Ok(());
+    }
+    for text in BUNDLED {
+        // Checked by the library's tests.
+        let Ok(definition) = SourceDefinition::parse(text) else {
+            continue;
+        };
+        let Ok(stored) = serde_json::to_string(&definition) else {
+            continue;
+        };
+        diesel::insert_into(source_plugins::table)
+            .values((
+                source_plugins::key.eq(definition.key),
+                source_plugins::definition.eq(stored),
+            ))
+            .execute(connection)?;
+    }
+    Ok(())
 }
 
 fn seed_issue_types(connection: &mut SqliteConnection) -> QueryResult<()> {

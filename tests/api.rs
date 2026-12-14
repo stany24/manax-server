@@ -982,6 +982,8 @@ async fn chapters_serve_their_pages_in_natural_order() {
         .await
         .json();
     assert_eq!(ids, [first, second]);
+    let all: Vec<i64> = server.call(Method::GET, "/api/chapters", token, None).await.json();
+    assert_eq!(all, [second, first]);
     let chapters: Vec<ChapterDto> = server
         .call(
             Method::POST,

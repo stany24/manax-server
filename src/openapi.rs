@@ -272,6 +272,16 @@ fn opds_archive() {}
 fn opds_page() {}
 
 #[utoipa::path(
+    get,
+    path = "/api/chapters",
+    tag = "chapters",
+    description = "The ids of every chapter the caller may see.",
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
+fn chapters_list() {}
+
+#[utoipa::path(
     post,
     path = "/api/chapters/lookup",
     tag = "chapters",
@@ -1447,6 +1457,7 @@ fn uploads_set_person_poster() {}
         opds_chapter_feed,
         opds_archive,
         opds_page,
+        chapters_list,
         chapters_lookup,
         chapters_one,
         chapters_delete,

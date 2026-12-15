@@ -6880,6 +6880,44 @@ async fn ranking_a_serie_replaces_the_previous_rank_and_filters_the_search() {
 }
 
 #[tokio::test]
+async fn a_rank_given_is_dropped_by_its_user_only() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = owner.access_token.as_str();
+    server.set_feature(token, FeatureType::Ranks, true).await;
+    server
+        .add_user(
+            "ranker",
+            PASSWORD,
+            "Adult",
+            &[Permission::ReadRanks, Permission::SetMyRank],
+        )
+        .await;
+    let ranker = server.sign_in("ranker", PASSWORD).await.access_token;
+    let a = server.rank(token, "A").await;
+    let (one, two) = (server.add_serie("One", None).await, server.add_serie("Two", None).await);
+    server.rank_serie(token, one, a).await;
+    server.rank_serie(token, two, a).await;
+    server.rank_serie(&ranker, one, a).await;
+    let unrank = |token: String, serie: i64| {
+        let server = &server;
+        async move {
+            server
+                .call(Method::DELETE, &format!("/api/me/ranks/{serie}"), Some(&token), None)
+                .await
+        }
+    };
+    assert_eq!(unrank(token.to_owned(), one).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(server.my_ranks(token).await, [(two, a)]);
+    assert_eq!(server.my_ranks(&ranker).await, [(one, a)]);
+    // Nothing left to drop.
+    assert_eq!(unrank(token.to_owned(), one).await.status, StatusCode::NO_CONTENT);
+    unrank(token.to_owned(), 99999)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::SerieDoesNotExist);
+}
+
+#[tokio::test]
 async fn ranks_need_their_permissions_and_the_feature() {
     let server = Server::start().await;
     let owner = server.sign_in("owner", PASSWORD).await;
@@ -6899,6 +6937,7 @@ async fn ranks_need_their_permissions_and_the_feature() {
         (Method::DELETE, "/api/ranks/1", None),
         (Method::GET, "/api/me/ranks", None),
         (Method::POST, "/api/me/ranks", Some(rank_body)),
+        (Method::DELETE, "/api/me/ranks/1", None),
     ];
     // Off by default.
     for (method, uri, body) in requests.clone() {

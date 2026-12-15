@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{get, put};
+use axum::routing::{self, get, put};
 use axum::{Json, Router};
 use diesel::prelude::*;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
@@ -32,6 +32,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/ranks", get(list).post(create))
         .route("/api/ranks/{id}", put(update).delete(delete))
         .route("/api/me/ranks", get(my_ranks).post(set_my_rank))
+        .route("/api/me/ranks/{serie_id}", routing::delete(remove_my_rank))
 }
 
 #[derive(Queryable, Selectable)]
@@ -296,4 +297,35 @@ async fn set_my_rank(
         })
         .await?;
     Ok(StatusCode::OK)
+}
+
+/// Drops the rank the caller gave the serie; nothing to drop is no error. 404 for an unknown or hidden serie.
+async fn remove_my_rank(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(serie_id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::SetMyRank)?;
+    state.features.require(FeatureType::Ranks)?;
+    let (user_id, visibility) = (caller.user_id(), caller.visibility);
+    state
+        .db
+        .run(move |connection| -> ApiResult<()> {
+            let serie_visible = diesel::select(diesel::dsl::exists(
+                visible_series(visibility).filter(series::id.eq(serie_id)),
+            ))
+            .get_result::<bool>(connection)?;
+            if !serie_visible {
+                return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
+            }
+            diesel::delete(
+                user_ranks::table
+                    .filter(user_ranks::user_id.eq(user_id))
+                    .filter(user_ranks::serie_id.eq(serie_id)),
+            )
+            .execute(connection)?;
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

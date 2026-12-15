@@ -726,6 +726,17 @@ fn ranks_my_ranks() {}
 fn ranks_set_my_rank() {}
 
 #[utoipa::path(
+    delete,
+    path = "/api/me/ranks/{serie_id}",
+    tag = "ranks",
+    description = "Drops the rank the caller gave the serie; nothing to drop is no error. 404 for an unknown or hidden serie.",
+    params(("serie_id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
+fn ranks_remove_my_rank() {}
+
+#[utoipa::path(
     get,
     path = "/api/users",
     tag = "users",
@@ -1587,6 +1598,7 @@ fn uploads_set_person_poster() {}
         ranks_delete,
         ranks_my_ranks,
         ranks_set_my_rank,
+        ranks_remove_my_rank,
         users_user_ids,
         users_create,
         users_user,

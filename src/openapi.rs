@@ -1376,6 +1376,16 @@ fn settings_write() {}
 fn reads_continue_reading() {}
 
 #[utoipa::path(
+    get,
+    path = "/api/me/progress",
+    tag = "reads",
+    description = "How far the caller is in each visible serie they started (a chapter read, even one page): its chapters, and how many of them are finished. Series without a read are left out.",
+    responses((status = 200, body = Vec<SerieProgressDto>)),
+    security(("bearer" = [])),
+)]
+fn reads_progress() {}
+
+#[utoipa::path(
     post,
     path = "/api/me/reads",
     tag = "reads",
@@ -1637,6 +1647,7 @@ fn uploads_set_person_poster() {}
         settings_read,
         settings_write,
         reads_continue_reading,
+        reads_progress,
         reads_read,
         reads_read_previous,
         reads_unread,

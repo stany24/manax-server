@@ -75,6 +75,15 @@ pub(super) fn role_of(code: i32) -> UserRole {
 }
 
 /// Signs in. On a server with no user yet, the first sign-in claims it: that user becomes its owner.
+#[utoipa::path(
+    post,
+    path = "/api/auth/login",
+    operation_id = "auth_login",
+    tag = "auth",
+    description = "Signs in. On a server with no user yet, the first sign-in claims it: that user becomes its owner.",
+    request_body = UserLoginDto,
+    responses((status = 200, body = UserLoginResultDto)),
+)]
 async fn login(
     State(state): State<AppState>,
     ClientAddress(address): ClientAddress,
@@ -184,6 +193,14 @@ fn signed_in(
 }
 
 /// Whether the server has no user yet, so can be claimed.
+#[utoipa::path(
+    get,
+    path = "/api/auth/claim",
+    operation_id = "auth_claimable",
+    tag = "auth",
+    description = "Whether the server has no user yet, so can be claimed.",
+    responses((status = 200, body = bool)),
+)]
 async fn claimable(State(state): State<AppState>) -> ApiResult<Json<bool>> {
     let users = state
         .db
@@ -193,6 +210,15 @@ async fn claimable(State(state): State<AppState>) -> ApiResult<Json<bool>> {
 }
 
 /// Makes the first user, the owner, of a server with no user yet.
+#[utoipa::path(
+    post,
+    path = "/api/auth/claim",
+    operation_id = "auth_claim_server",
+    tag = "auth",
+    description = "Makes the first user, the owner, of a server with no user yet.",
+    request_body = UserLoginDto,
+    responses((status = 200, body = UserLoginResultDto)),
+)]
 async fn claim_server(
     State(state): State<AppState>,
     ClientAddress(address): ClientAddress,
@@ -292,6 +318,15 @@ fn trade(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/auth/refresh",
+    operation_id = "auth_refresh",
+    tag = "auth",
+    description = "refresh",
+    request_body = TokenRefreshRequestDto,
+    responses((status = 200, body = UserLoginResultDto)),
+)]
 async fn refresh(
     State(state): State<AppState>,
     ClientAddress(address): ClientAddress,
@@ -318,6 +353,15 @@ async fn refresh(
 
 /// A refresh by a client restoring a remembered session on start-up: unlike the refreshes keeping a session going, it
 /// counts as signing in.
+#[utoipa::path(
+    post,
+    path = "/api/auth/resume",
+    operation_id = "auth_resume",
+    tag = "auth",
+    description = "A refresh by a client restoring a remembered session on start-up: unlike the refreshes keeping a session going, it counts as signing in.",
+    request_body = TokenRefreshRequestDto,
+    responses((status = 200, body = UserLoginResultDto)),
+)]
 async fn resume(
     State(state): State<AppState>,
     ClientAddress(address): ClientAddress,
@@ -354,11 +398,29 @@ async fn resume(
 }
 
 /// Ends this session only: the other devices of the user keep theirs.
+#[utoipa::path(
+    post,
+    path = "/api/auth/logout",
+    operation_id = "auth_logout",
+    tag = "auth",
+    description = "Ends this session only: the other devices of the user keep theirs.",
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn logout(state: State<AppState>, address: ClientAddress, caller: Caller) -> ApiResult<StatusCode> {
     sign_out(state, address, caller, false).await
 }
 
 /// For a device in the wrong hands: none of the sessions of the user survives.
+#[utoipa::path(
+    post,
+    path = "/api/auth/logout-everywhere",
+    operation_id = "auth_logout_everywhere",
+    tag = "auth",
+    description = "For a device in the wrong hands: none of the sessions of the user survives.",
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn logout_everywhere(state: State<AppState>, address: ClientAddress, caller: Caller) -> ApiResult<StatusCode> {
     sign_out(state, address, caller, true).await
 }
@@ -401,6 +463,16 @@ async fn sign_out(
 
 /// Needs the current password, and counts as a sign-in attempt for the lockout, so a stolen access token cannot be
 /// used to guess it. Every session of the user ends; the caller goes on with the new pair answered.
+#[utoipa::path(
+    put,
+    path = "/api/me/password",
+    operation_id = "auth_change_password",
+    tag = "auth",
+    description = "Needs the current password, and counts as a sign-in attempt for the lockout, so a stolen access token cannot be used to guess it. Every session of the user ends; the caller goes on with the new pair answered.",
+    request_body = UserPasswordChangeDto,
+    responses((status = 200, body = UserLoginResultDto)),
+    security(("bearer" = [])),
+)]
 async fn change_password(
     State(state): State<AppState>,
     ClientAddress(address): ClientAddress,

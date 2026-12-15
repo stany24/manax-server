@@ -48,6 +48,15 @@ impl Drop for Registration {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/notificationHub",
+    operation_id = "notifications_connect",
+    tag = "notifications",
+    description = "connect",
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn connect(State(state): State<AppState>, caller: Caller, upgrade: WebSocketUpgrade) -> Response {
     // Registered before `Connected` is written, so nothing raised after it is missed.
     let Some((id, frames)) = state.hub.register(caller.user_id(), caller.token.session_id) else {

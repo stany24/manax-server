@@ -42,6 +42,15 @@ fn parameter<'a>(query: &'a HashMap<String, String>, name: &str) -> ApiResult<&'
         .ok_or_else(|| ApiError::for_status(StatusCode::BAD_REQUEST))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/serie-links",
+    operation_id = "serie_links_list",
+    tag = "serie_links",
+    description = "list",
+    responses((status = 200, body = Vec<SerieLinkDto>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<SerieLinkDto>>> {
     caller.require(Permission::UploadChapter)?;
     let visibility = caller.visibility;
@@ -64,6 +73,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 }
 
 /// Creates the link of the folder or re-points it.
+#[utoipa::path(
+    put,
+    path = "/api/serie-links",
+    operation_id = "serie_links_set",
+    tag = "serie_links",
+    description = "Creates the link of the folder or re-points it.",
+    request_body = SerieLinkDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn set(State(state): State<AppState>, caller: Caller, Json(link): Json<SerieLinkDto>) -> ApiResult<()> {
     caller.require(Permission::UploadChapter)?;
     if !link.is_valid() {
@@ -108,6 +127,15 @@ async fn set(State(state): State<AppState>, caller: Caller, Json(link): Json<Ser
     Ok(())
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/serie-links",
+    operation_id = "serie_links_remove",
+    tag = "serie_links",
+    description = "remove",
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn remove(
     State(state): State<AppState>,
     caller: Caller,
@@ -142,6 +170,15 @@ async fn remove(
 
 /// Series the folder could be linked to: by its name and, with `firstChapter`, by which series end just before it.
 /// Series matching by name come first, then by the chapter, then by title.
+#[utoipa::path(
+    get,
+    path = "/api/serie-links/candidates",
+    operation_id = "serie_links_candidates",
+    tag = "serie_links",
+    description = "Series the folder could be linked to: by its name and, with `firstChapter`, by which series end just before it. Series matching by name come first, then by the chapter, then by title.",
+    responses((status = 200, body = Vec<SerieLinkCandidateDto>)),
+    security(("bearer" = [])),
+)]
 async fn candidates(
     State(state): State<AppState>,
     caller: Caller,

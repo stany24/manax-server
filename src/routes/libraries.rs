@@ -8,7 +8,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::library::{LibraryCreateDto, LibraryDto, LibraryUpdateDto};
 use manax_library::dto::permission::Permission;
@@ -80,16 +79,15 @@ fn existing_rating(connection: &mut SqliteConnection, rating: Option<i64>) -> Qu
     }
 }
 
-/// A name taken in the meantime, past the check.
-fn duplicate_name(error: DieselError) -> ApiError {
-    match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-            ApiError::conflict(ErrorCode::LibraryAlreadyExists)
-        }
-        error => error.into(),
-    }
-}
-
+#[utoipa::path(
+    get,
+    path = "/api/libraries",
+    operation_id = "libraries_list",
+    tag = "libraries",
+    description = "list",
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadLibraries)?;
     let visibility = caller.visibility;
@@ -105,6 +103,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     Ok(Json(ids))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/libraries/{id}",
+    operation_id = "libraries_read",
+    tag = "libraries",
+    description = "read",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = LibraryDto)),
+    security(("bearer" = [])),
+)]
 async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<LibraryDto>> {
     caller.require(Permission::ReadLibraries)?;
     let visibility = caller.visibility;
@@ -116,6 +124,16 @@ async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
 }
 
 /// Returns the id of the new library. 400 for a blank name, 409 when another library has it.
+#[utoipa::path(
+    post,
+    path = "/api/libraries",
+    operation_id = "libraries_create",
+    tag = "libraries",
+    description = "Returns the id of the new library. 400 for a blank name, 409 when another library has it.",
+    request_body = LibraryCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -141,7 +159,7 @@ async fn create(
                     ))
                     .returning(Library::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate_name)
+                    .map_err(ApiError::taken(ErrorCode::LibraryAlreadyExists))
             })
         })
         .await?;
@@ -167,6 +185,17 @@ async fn create(
 }
 
 /// 400 for a blank name, 404 for a library hidden from the caller, 409 when another library has the name.
+#[utoipa::path(
+    put,
+    path = "/api/libraries/{id}",
+    operation_id = "libraries_update",
+    tag = "libraries",
+    description = "400 for a blank name, 404 for a library hidden from the caller, 409 when another library has the name.",
+    params(("id" = i64, Path)),
+    request_body = LibraryUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -191,7 +220,7 @@ async fn update(
                     .set((libraries::name.eq(&wanted.name), libraries::age_rating_id.eq(rating)))
                     .returning(Library::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate_name)?;
+                    .map_err(ApiError::taken(ErrorCode::LibraryAlreadyExists))?;
                 // Only once the library's rating is stored can the series be rated from it.
                 let rerated = refresh_series(connection, SeriesToRate::InLibrary(id))?;
                 // A new rating shows or hides the library in each of its series, rerated or not.
@@ -226,6 +255,16 @@ async fn update(
 }
 
 /// Its series are kept, without a library. 404 for a library hidden from the caller.
+#[utoipa::path(
+    delete,
+    path = "/api/libraries/{id}",
+    operation_id = "libraries_delete",
+    tag = "libraries",
+    description = "Its series are kept, without a library. 404 for a library hidden from the caller.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteLibraries)?;
     let visibility = caller.visibility;

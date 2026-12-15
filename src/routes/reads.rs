@@ -77,6 +77,16 @@ fn store(
 }
 
 /// Replaces the page reached before, unless the chapter was already finished. A date later than now is now.
+#[utoipa::path(
+    post,
+    path = "/api/me/reads",
+    operation_id = "reads_read",
+    tag = "reads",
+    description = "Replaces the page reached before, unless the chapter was already finished. A date later than now is now.",
+    request_body = ReadCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn read(State(state): State<AppState>, caller: Caller, Json(create): Json<ReadCreateDto>) -> ApiResult<()> {
     caller.require(Permission::WriteChapterRead)?;
     let visibility = caller.visibility;
@@ -112,6 +122,16 @@ async fn read(State(state): State<AppState>, caller: Caller, Json(create): Json<
 }
 
 /// Finishes every chapter of the serie numbered before this one. Finished ones keep the date they were read on.
+#[utoipa::path(
+    post,
+    path = "/api/me/reads/before/{id}",
+    operation_id = "reads_read_previous",
+    tag = "reads",
+    description = "Finishes every chapter of the serie numbered before this one. Finished ones keep the date they were read on.",
+    params(("id" = i64, Path)),
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn read_previous(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<()> {
     caller.require(Permission::WriteChapterRead)?;
     let visibility = caller.visibility;
@@ -150,6 +170,16 @@ async fn read_previous(State(state): State<AppState>, caller: Caller, Path(id): 
 }
 
 /// Forgets how far the caller read the chapter. Nothing to do is not an error.
+#[utoipa::path(
+    delete,
+    path = "/api/me/reads/{id}",
+    operation_id = "reads_unread",
+    tag = "reads",
+    description = "Forgets how far the caller read the chapter. Nothing to do is not an error.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn unread(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteChapterRead)?;
     let visibility = caller.visibility;
@@ -181,6 +211,15 @@ async fn unread(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
 /// The series the caller is reading, last read first, each with the first unfinished chapter numbered at or after
 /// the one read last. Where the caller is in a serie is the chapter read last, even an earlier one read again; of
 /// chapters marked together (same date) the furthest. A serie with nothing left to read from there is finished.
+#[utoipa::path(
+    get,
+    path = "/api/me/continue-reading",
+    operation_id = "reads_continue_reading",
+    tag = "reads",
+    description = "The series the caller is reading, last read first, each with the first unfinished chapter numbered at or after the one read last. Where the caller is in a serie is the chapter read last, even an earlier one read again; of chapters marked together (same date) the furthest. A serie with nothing left to read from there is finished.",
+    responses((status = 200, body = Vec<ContinueReadingDto>)),
+    security(("bearer" = [])),
+)]
 async fn continue_reading(
     State(state): State<AppState>,
     caller: Caller,
@@ -289,6 +328,15 @@ async fn continue_reading(
 
 /// How far the caller is in each visible serie they started (a chapter read, even one page): its chapters, and how
 /// many of them are finished. Series without a read are left out.
+#[utoipa::path(
+    get,
+    path = "/api/me/progress",
+    operation_id = "reads_progress",
+    tag = "reads",
+    description = "How far the caller is in each visible serie they started (a chapter read, even one page): its chapters, and how many of them are finished. Series without a read are left out.",
+    responses((status = 200, body = Vec<SerieProgressDto>)),
+    security(("bearer" = [])),
+)]
 async fn progress(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<SerieProgressDto>>> {
     caller.require(Permission::ReadChapterRead)?;
     caller.require(Permission::ReadChapters)?;

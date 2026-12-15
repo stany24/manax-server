@@ -10,7 +10,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
-use diesel::result::DatabaseErrorKind;
 use manax_library::ErrorCode;
 use manax_library::dto::save_point::{
     SavePointCreateDto, SavePointDeletionDto, SavePointDeletionPreviewDto, SavePointDto,
@@ -51,6 +50,15 @@ impl SavePoint {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/save-points",
+    operation_id = "save_points_list",
+    tag = "save_points",
+    description = "list",
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
     caller.require_owner(&state).await?;
     let ids = state
@@ -65,6 +73,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     Ok(Json(ids))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/save-points/{id}",
+    operation_id = "save_points_read",
+    tag = "save_points",
+    description = "read",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = SavePointDto)),
+    security(("bearer" = [])),
+)]
 async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<SavePointDto>> {
     caller.require_owner(&state).await?;
     let save_point = state
@@ -82,12 +100,31 @@ async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
 }
 
 /// The deletions running, so that a client which missed their notifications can catch up.
+#[utoipa::path(
+    get,
+    path = "/api/save-points/deletions",
+    operation_id = "save_points_deletions",
+    tag = "save_points",
+    description = "The deletions running, so that a client which missed their notifications can catch up.",
+    responses((status = 200, body = Vec<SavePointDeletionDto>)),
+    security(("bearer" = [])),
+)]
 async fn deletions(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<SavePointDeletionDto>>> {
     caller.require_owner(&state).await?;
     Ok(Json(state.save_point_deletions.current().into_iter().collect()))
 }
 
 /// What deleting the save point would move, and why it would be refused if it would. Starts nothing.
+#[utoipa::path(
+    get,
+    path = "/api/save-points/{id}/deletion-preview",
+    operation_id = "save_points_deletion_preview",
+    tag = "save_points",
+    description = "What deleting the save point would move, and why it would be refused if it would. Starts nothing.",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = SavePointDeletionPreviewDto)),
+    security(("bearer" = [])),
+)]
 async fn deletion_preview(
     State(state): State<AppState>,
     caller: Caller,
@@ -105,6 +142,16 @@ async fn deletion_preview(
 
 /// Starts moving the series of the save point to the others, after which it is deleted. A 202 means started: the
 /// progress and the outcome are notified. 400 with the reason when refused, 409 while another deletion runs.
+#[utoipa::path(
+    delete,
+    path = "/api/save-points/{id}",
+    operation_id = "save_points_delete",
+    tag = "save_points",
+    description = "Starts moving the series of the save point to the others, after which it is deleted. A 202 means started: the progress and the outcome are notified. 400 with the reason when refused, 409 while another deletion runs.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require_owner(&state).await?;
     // A client giving up drops this future while the series are measured: nothing is started then.
@@ -201,6 +248,16 @@ async fn check_deletion(state: &AppState, id: i64, measure_refused: bool) -> Api
 
 /// 400 when the folder does not exist or the path is relative (it would depend on the server's working folder), 409
 /// when it is a save point already or lies inside or around one.
+#[utoipa::path(
+    post,
+    path = "/api/save-points",
+    operation_id = "save_points_create",
+    tag = "save_points",
+    description = "400 when the folder does not exist or the path is relative (it would depend on the server's working folder), 409 when it is a save point already or lies inside or around one.",
+    request_body = SavePointCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -241,12 +298,7 @@ async fn create(
                     .values((save_points::path.eq(&stored), save_points::creation.eq(Utc::now())))
                     .returning(save_points::id)
                     .get_result::<i64>(connection)
-                    .map_err(|error| match error {
-                        diesel::result::Error::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-                            ApiError::conflict(ErrorCode::SavePointAlreadyExists)
-                        }
-                        error => error.into(),
-                    })
+                    .map_err(ApiError::taken(ErrorCode::SavePointAlreadyExists))
                     .map(|id| (id, stored))
             })
         })

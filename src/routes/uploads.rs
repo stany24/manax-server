@@ -118,6 +118,16 @@ async fn read_chapter(mut form: Multipart) -> ApiResult<(NewChapterDto, Bytes)> 
     Ok((chapter, file.ok_or_else(invalid)?))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/chapters",
+    operation_id = "uploads_upload_chapter",
+    tag = "uploads",
+    description = "upload_chapter",
+    request_body(content = Vec<u8>, content_type = "multipart/form-data"),
+    responses((status = 201)),
+    security(("bearer" = [])),
+)]
 async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Multipart) -> ApiResult<StatusCode> {
     caller.require(Permission::UploadChapter)?;
     let (chapter, archive) = read_chapter(form).await?;
@@ -151,6 +161,16 @@ async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Mul
 }
 
 /// The chapter is the one of the serie with this number.
+#[utoipa::path(
+    post,
+    path = "/api/chapters/replacements",
+    operation_id = "uploads_replace_chapter",
+    tag = "uploads",
+    description = "The chapter is the one of the serie with this number.",
+    request_body(content = Vec<u8>, content_type = "multipart/form-data"),
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn replace_chapter(State(state): State<AppState>, caller: Caller, form: Multipart) -> ApiResult<StatusCode> {
     caller.require(Permission::UploadChapter)?;
     let (chapter, archive) = read_chapter(form).await?;
@@ -237,6 +257,17 @@ fn check_absent(path: &std::path::Path, only_when_absent: bool, image: Image) ->
     Ok(())
 }
 
+#[utoipa::path(
+    put,
+    path = "/api/series/{id}/poster",
+    operation_id = "uploads_set_poster",
+    tag = "uploads",
+    description = "set_poster",
+    params(("id" = i64, Path)),
+    request_body(content = Vec<u8>, content_type = "multipart/form-data"),
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn set_poster(
     State(state): State<AppState>,
     caller: Caller,
@@ -247,6 +278,17 @@ async fn set_poster(
     set_serie_image(state, caller, id, headers, form, Image::Poster).await
 }
 
+#[utoipa::path(
+    put,
+    path = "/api/series/{id}/banner",
+    operation_id = "uploads_set_banner",
+    tag = "uploads",
+    description = "set_banner",
+    params(("id" = i64, Path)),
+    request_body(content = Vec<u8>, content_type = "multipart/form-data"),
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn set_banner(
     State(state): State<AppState>,
     caller: Caller,
@@ -335,6 +377,17 @@ async fn find_person(state: &AppState, id: i64) -> ApiResult<()> {
         .await
 }
 
+#[utoipa::path(
+    put,
+    path = "/api/persons/{id}/poster",
+    operation_id = "uploads_set_person_poster",
+    tag = "uploads",
+    description = "set_person_poster",
+    params(("id" = i64, Path)),
+    request_body(content = Vec<u8>, content_type = "multipart/form-data"),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn set_person_poster(
     State(state): State<AppState>,
     caller: Caller,

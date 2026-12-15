@@ -21,6 +21,16 @@ use crate::visibility::{Visibility, visible_series, visible_tag_ids};
 const LIKE_ESCAPE: char = '\\';
 
 /// The ids of the visible series passing every filter, by id.
+#[utoipa::path(
+    post,
+    path = "/api/series/search",
+    operation_id = "series_search",
+    tag = "series",
+    description = "The ids of the visible series passing every filter, by id.",
+    request_body = Search,
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
 pub async fn search(
     State(state): State<AppState>,
     caller: Caller,

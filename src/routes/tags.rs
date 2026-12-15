@@ -8,7 +8,6 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::tag::{TagCreateDto, TagDto, TagUpdateDto};
@@ -92,16 +91,6 @@ fn name_taken(connection: &mut SqliteConnection, name: &str, except: Option<i64>
     diesel::select(diesel::dsl::exists(query)).get_result(connection)
 }
 
-/// A name taken in the meantime, past the check.
-fn duplicate_name(error: DieselError) -> ApiError {
-    match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-            ApiError::conflict(ErrorCode::TagAlreadyExists)
-        }
-        error => error.into(),
-    }
-}
-
 /// The series with the tag, hidden ones included.
 fn tagged(connection: &mut SqliteConnection, id: i64) -> QueryResult<Vec<i64>> {
     serie_tags::table
@@ -111,6 +100,15 @@ fn tagged(connection: &mut SqliteConnection, id: i64) -> QueryResult<Vec<i64>> {
         .load(connection)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/tags",
+    operation_id = "tags_list",
+    tag = "tags",
+    description = "list",
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadTags)?;
     let visibility = caller.visibility;
@@ -126,6 +124,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     Ok(Json(ids))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/tags/{id}",
+    operation_id = "tags_read",
+    tag = "tags",
+    description = "read",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = TagDto)),
+    security(("bearer" = [])),
+)]
 async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<TagDto>> {
     caller.require(Permission::ReadTags)?;
     let visibility = caller.visibility;
@@ -139,6 +147,16 @@ async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
 }
 
 /// Returns the id of the new tag, unrated. 400 for a blank name, 409 when another tag has it.
+#[utoipa::path(
+    post,
+    path = "/api/tags",
+    operation_id = "tags_create",
+    tag = "tags",
+    description = "Returns the id of the new tag, unrated. 400 for a blank name, 409 when another tag has it.",
+    request_body = TagCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -159,7 +177,7 @@ async fn create(
                     .values((tags::name.eq(&wanted.name), tags::color_argb.eq(wanted.color_argb)))
                     .returning(Tag::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate_name)
+                    .map_err(ApiError::taken(ErrorCode::TagAlreadyExists))
             })
         })
         .await?;
@@ -186,6 +204,17 @@ async fn create(
 
 /// An unknown age rating leaves it unrated; a new one rerates its series, hidden ones included. 400 for a blank name,
 /// 404 for a tag hidden from the caller, 409 when another tag has the name.
+#[utoipa::path(
+    put,
+    path = "/api/tags/{id}",
+    operation_id = "tags_update",
+    tag = "tags",
+    description = "An unknown age rating leaves it unrated; a new one rerates its series, hidden ones included. 400 for a blank name, 404 for a tag hidden from the caller, 409 when another tag has the name.",
+    params(("id" = i64, Path)),
+    request_body = TagUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -220,7 +249,7 @@ async fn update(
                         tags::age_rating_id.eq(rating),
                     ))
                     .execute(connection)
-                    .map_err(duplicate_name)?;
+                    .map_err(ApiError::taken(ErrorCode::TagAlreadyExists))?;
                 // Only once the tag's rating is stored can the series be rated from it.
                 let rerated = refresh_series(connection, SeriesToRate::Tagged(id))?;
                 // A new rating shows or hides the tag in each of its series, rerated or not.
@@ -244,6 +273,16 @@ async fn update(
 }
 
 /// Removes it from every serie, hidden ones included, which are rerated. 404 for a tag hidden from the caller.
+#[utoipa::path(
+    delete,
+    path = "/api/tags/{id}",
+    operation_id = "tags_delete",
+    tag = "tags",
+    description = "Removes it from every serie, hidden ones included, which are rerated. 404 for a tag hidden from the caller.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteTags)?;
     let visibility = caller.visibility;

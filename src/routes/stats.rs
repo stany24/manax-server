@@ -38,6 +38,15 @@ fn clamp_i32(count: i64) -> i32 {
     count.try_into().unwrap_or(i32::MAX)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/me/stats",
+    operation_id = "stats_self_stats",
+    tag = "stats",
+    description = "self_stats",
+    responses((status = 200, body = UserStatsDto)),
+    security(("bearer" = [])),
+)]
 async fn self_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<UserStatsDto>> {
     caller.require(Permission::ReadSelfStats)?;
     let visibility = caller.visibility;
@@ -129,6 +138,15 @@ async fn self_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<
     Ok(Json(stats))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/stats",
+    operation_id = "stats_server_stats",
+    tag = "stats",
+    description = "server_stats",
+    responses((status = 200, body = ServerStatsDto)),
+    security(("bearer" = [])),
+)]
 async fn server_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<ServerStatsDto>> {
     caller.require(Permission::ReadServerStats)?;
     let visibility = caller.visibility;

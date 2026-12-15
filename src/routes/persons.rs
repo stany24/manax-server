@@ -11,7 +11,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
@@ -149,14 +148,6 @@ fn names_taken(
     diesel::select(diesel::dsl::exists(query)).get_result(connection)
 }
 
-/// A name taken in the meantime, past the check.
-fn duplicate(code: ErrorCode) -> impl Fn(DieselError) -> ApiError {
-    move |error| match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => ApiError::conflict(code),
-        error => error.into(),
-    }
-}
-
 /// The series credited to the person, hidden ones included.
 fn credited_series(connection: &mut SqliteConnection, person: i64) -> QueryResult<Vec<i64>> {
     serie_persons::table
@@ -167,6 +158,15 @@ fn credited_series(connection: &mut SqliteConnection, person: i64) -> QueryResul
         .load(connection)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/persons",
+    operation_id = "persons_list",
+    tag = "persons",
+    description = "list",
+    responses((status = 200, body = Vec<PersonDto>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<PersonDto>>> {
     caller.require(Permission::ReadPersons)?;
     state.features.require(FeatureType::Persons)?;
@@ -180,6 +180,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 
 /// Returns the id of the new person. 400 when the names and pseudonym are all blank, 409 when another person has the
 /// same three.
+#[utoipa::path(
+    post,
+    path = "/api/persons",
+    operation_id = "persons_create",
+    tag = "persons",
+    description = "Returns the id of the new person. 400 when the names and pseudonym are all blank, 409 when another person has the same three.",
+    request_body = PersonCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -211,7 +221,7 @@ async fn create(
                     ))
                     .returning(Person::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate(ErrorCode::PersonAlreadyExists))
+                    .map_err(ApiError::taken(ErrorCode::PersonAlreadyExists))
             })
         })
         .await?;
@@ -225,6 +235,17 @@ async fn create(
 }
 
 /// 400 when the names and pseudonym are all blank, 409 when another person has the same three.
+#[utoipa::path(
+    put,
+    path = "/api/persons/{id}",
+    operation_id = "persons_update",
+    tag = "persons",
+    description = "400 when the names and pseudonym are all blank, 409 when another person has the same three.",
+    params(("id" = i64, Path)),
+    request_body = PersonUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -258,7 +279,7 @@ async fn update(
                     ))
                     .returning(Person::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate(ErrorCode::PersonAlreadyExists))
+                    .map_err(ApiError::taken(ErrorCode::PersonAlreadyExists))
             })
         })
         .await?;
@@ -268,6 +289,16 @@ async fn update(
 }
 
 /// With their poster; their credits go from every serie.
+#[utoipa::path(
+    delete,
+    path = "/api/persons/{id}",
+    operation_id = "persons_delete",
+    tag = "persons",
+    description = "With their poster; their credits go from every serie.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeletePersons)?;
     state.features.require(FeatureType::Persons)?;
@@ -306,6 +337,16 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
 }
 
 /// Revalidated by ETag. 404 `PersonHasNoPoster` when none was set.
+#[utoipa::path(
+    get,
+    path = "/api/persons/{id}/poster",
+    operation_id = "persons_poster",
+    tag = "persons",
+    description = "Revalidated by ETag. 404 `PersonHasNoPoster` when none was set.",
+    params(("id" = i64, Path)),
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn poster(
     State(state): State<AppState>,
     caller: Caller,
@@ -440,6 +481,15 @@ fn find_role(connection: &mut SqliteConnection, id: i64) -> ApiResult<PersonRole
         .ok_or_else(|| ApiError::not_found(ErrorCode::PersonRoleDoesNotExist))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/person-roles",
+    operation_id = "persons_list_roles",
+    tag = "persons",
+    description = "list_roles",
+    responses((status = 200, body = Vec<PersonRoleDto>)),
+    security(("bearer" = [])),
+)]
 async fn list_roles(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<PersonRoleDto>>> {
     caller.require(Permission::ReadPersons)?;
     state.features.require(FeatureType::Persons)?;
@@ -456,6 +506,16 @@ async fn list_roles(State(state): State<AppState>, caller: Caller) -> ApiResult<
 }
 
 /// Returns the id of the new person role. 400 for a blank name, 409 when another person role has it.
+#[utoipa::path(
+    post,
+    path = "/api/person-roles",
+    operation_id = "persons_create_role",
+    tag = "persons",
+    description = "Returns the id of the new person role. 400 for a blank name, 409 when another person role has it.",
+    request_body = PersonRoleCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create_role(
     State(state): State<AppState>,
     caller: Caller,
@@ -477,7 +537,7 @@ async fn create_role(
                     .values(person_roles::name.eq(&wanted.name))
                     .returning(PersonRole::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate(ErrorCode::PersonRoleAlreadyExists))
+                    .map_err(ApiError::taken(ErrorCode::PersonRoleAlreadyExists))
             })
         })
         .await?;
@@ -495,6 +555,17 @@ async fn create_role(
 }
 
 /// Renames it. 400 for a blank name, 409 when another person role has it.
+#[utoipa::path(
+    put,
+    path = "/api/person-roles/{id}",
+    operation_id = "persons_update_role",
+    tag = "persons",
+    description = "Renames it. 400 for a blank name, 409 when another person role has it.",
+    params(("id" = i64, Path)),
+    request_body = PersonRoleUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn update_role(
     State(state): State<AppState>,
     caller: Caller,
@@ -518,7 +589,7 @@ async fn update_role(
                     .set(person_roles::name.eq(&wanted.name))
                     .returning(PersonRole::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate(ErrorCode::PersonRoleAlreadyExists))
+                    .map_err(ApiError::taken(ErrorCode::PersonRoleAlreadyExists))
             })
         })
         .await?;
@@ -535,6 +606,16 @@ async fn update_role(
 }
 
 /// The credits given in it go from every serie.
+#[utoipa::path(
+    delete,
+    path = "/api/person-roles/{id}",
+    operation_id = "persons_delete_role",
+    tag = "persons",
+    description = "The credits given in it go from every serie.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete_role(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeletePersonRoles)?;
     state.features.require(FeatureType::Persons)?;

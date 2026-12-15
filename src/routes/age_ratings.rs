@@ -174,6 +174,15 @@ fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<AgeRating> {
         .ok_or_else(|| ApiError::not_found(ErrorCode::AgeRatingDoesNotExist))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/age-ratings",
+    operation_id = "age_ratings_list",
+    tag = "age_ratings",
+    description = "list",
+    responses((status = 200, body = Vec<AgeRatingDto>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<AgeRatingDto>>> {
     caller.require(Permission::ReadAgeRatings)?;
     state.features.require(FeatureType::AgeRating)?;
@@ -190,6 +199,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 }
 
 /// Returns the id of the new age rating. 400 for a blank name or a value below 0.
+#[utoipa::path(
+    post,
+    path = "/api/age-ratings",
+    operation_id = "age_ratings_create",
+    tag = "age_ratings",
+    description = "Returns the id of the new age rating. 400 for a blank name or a value below 0.",
+    request_body = AgeRatingCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -228,6 +247,17 @@ async fn create(
 
 /// A new value rerates every serie rated through its tags or library, hidden ones included. 404 for an unknown rating, 400
 /// for a blank name or a value below 0.
+#[utoipa::path(
+    put,
+    path = "/api/age-ratings/{id}",
+    operation_id = "age_ratings_update",
+    tag = "age_ratings",
+    description = "A new value rerates every serie rated through its tags or library, hidden ones included. 404 for an unknown rating, 400 for a blank name or a value below 0.",
+    params(("id" = i64, Path)),
+    request_body = AgeRatingUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -313,6 +343,16 @@ async fn update(
 }
 
 /// 404 for an unknown rating, 409 `AgeRatingInUse` while a user, serie, tag or library has it.
+#[utoipa::path(
+    delete,
+    path = "/api/age-ratings/{id}",
+    operation_id = "age_ratings_delete",
+    tag = "age_ratings",
+    description = "404 for an unknown rating, 409 `AgeRatingInUse` while a user, serie, tag or library has it.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteAgeRatings)?;
     state.features.require(FeatureType::AgeRating)?;

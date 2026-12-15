@@ -15,6 +15,15 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/api/settings", get(read).put(write))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/settings",
+    operation_id = "settings_read",
+    tag = "settings",
+    description = "read",
+    responses((status = 200, body = SettingsDataDto)),
+    security(("bearer" = [])),
+)]
 async fn read(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<SettingsDataDto>> {
     // Uploaders convert their images to the settings before sending them.
     caller
@@ -24,6 +33,16 @@ async fn read(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<S
     Ok(Json(state.settings.current()))
 }
 
+#[utoipa::path(
+    put,
+    path = "/api/settings",
+    operation_id = "settings_write",
+    tag = "settings",
+    description = "write",
+    request_body = SettingsDataDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json<SettingsDataDto>) -> ApiResult<()> {
     caller.require(Permission::WriteServerSettings)?;
     let settings = state.settings.clone();

@@ -122,6 +122,16 @@ fn log_deleted(caller: &Caller, volume: &Volume) {
 }
 
 /// In the order of their first chapter.
+#[utoipa::path(
+    get,
+    path = "/api/series/{id}/volumes",
+    operation_id = "volumes_serie_volumes",
+    tag = "volumes",
+    description = "In the order of their first chapter.",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = Vec<VolumeDto>)),
+    security(("bearer" = [])),
+)]
 async fn serie_volumes(
     State(state): State<AppState>,
     caller: Caller,
@@ -153,6 +163,17 @@ struct Edited {
 /// Deletions (unknown ones skipped), partial updates and creations, all or nothing; the ranges are checked as the
 /// volumes end up, so volumes can trade ranges. Deleting needs `DeleteVolumes` too (403). 404 for a hidden serie or a
 /// volume to update that is not one of its own, 400 for a range refused.
+#[utoipa::path(
+    put,
+    path = "/api/series/{id}/volumes",
+    operation_id = "volumes_edit_serie_volumes",
+    tag = "volumes",
+    description = "Deletions (unknown ones skipped), partial updates and creations, all or nothing; the ranges are checked as the volumes end up, so volumes can trade ranges. Deleting needs `DeleteVolumes` too (403). 404 for a hidden serie or a volume to update that is not one of its own, 400 for a range refused.",
+    params(("id" = i64, Path)),
+    request_body = SerieVolumesEditDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn edit_serie_volumes(
     State(state): State<AppState>,
     caller: Caller,
@@ -250,6 +271,16 @@ async fn edit_serie_volumes(
     Ok(StatusCode::OK)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/volumes/{id}",
+    operation_id = "volumes_read",
+    tag = "volumes",
+    description = "read",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = VolumeDto)),
+    security(("bearer" = [])),
+)]
 async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<VolumeDto>> {
     caller.require(Permission::ReadVolumes)?;
     state.features.require(FeatureType::Volumes)?;
@@ -262,6 +293,16 @@ async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
 }
 
 /// Returns the id of the new volume. 404 for a hidden serie, 400 for a range refused.
+#[utoipa::path(
+    post,
+    path = "/api/volumes",
+    operation_id = "volumes_create",
+    tag = "volumes",
+    description = "Returns the id of the new volume. 404 for a hidden serie, 400 for a range refused.",
+    request_body = VolumeCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -310,6 +351,17 @@ async fn create(
 }
 
 /// 404 for a volume of a hidden serie, 400 for a range refused.
+#[utoipa::path(
+    put,
+    path = "/api/volumes/{id}",
+    operation_id = "volumes_update",
+    tag = "volumes",
+    description = "404 for a volume of a hidden serie, 400 for a range refused.",
+    params(("id" = i64, Path)),
+    request_body = VolumeUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -347,6 +399,16 @@ async fn update(
 }
 
 /// Its chapters are kept. 404 for a volume of a hidden serie.
+#[utoipa::path(
+    delete,
+    path = "/api/volumes/{id}",
+    operation_id = "volumes_delete",
+    tag = "volumes",
+    description = "Its chapters are kept. 404 for a volume of a hidden serie.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteVolumes)?;
     state.features.require(FeatureType::Volumes)?;

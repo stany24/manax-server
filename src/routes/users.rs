@@ -97,6 +97,15 @@ fn refused_role() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, ErrorCode::CannotSetRoleHigherThanSelf)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/users",
+    operation_id = "users_user_ids",
+    tag = "users",
+    description = "user_ids",
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
 async fn user_ids(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadUsers)?;
     let ids = state
@@ -112,6 +121,16 @@ async fn user_ids(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
     Ok(Json(ids))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/users/{id}",
+    operation_id = "users_user",
+    tag = "users",
+    description = "user",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = UserDto)),
+    security(("bearer" = [])),
+)]
 async fn user(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<UserDto>> {
     caller.require(Permission::ReadUsers)?;
     let user = state.db.run(move |connection| find(connection, id)).await?;
@@ -119,6 +138,16 @@ async fn user(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
 }
 
 /// Answers the id of the new user, who gets the default permissions of their role.
+#[utoipa::path(
+    post,
+    path = "/api/users",
+    operation_id = "users_create",
+    tag = "users",
+    description = "Answers the id of the new user, who gets the default permissions of their role.",
+    request_body = UserCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -192,6 +221,17 @@ async fn create(
 
 /// The username, role and, while the age rating feature is on, age rating. A new age rating drops the user's access
 /// tokens.
+#[utoipa::path(
+    put,
+    path = "/api/users/{id}",
+    operation_id = "users_update",
+    tag = "users",
+    description = "The username, role and, while the age rating feature is on, age rating. A new age rating drops the user's access tokens.",
+    params(("id" = i64, Path)),
+    request_body = UserUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -248,6 +288,16 @@ async fn update(
 }
 
 /// Answers the new password, generated, as plain text. Every session of the user ends.
+#[utoipa::path(
+    post,
+    path = "/api/users/{id}/password-reset",
+    operation_id = "users_reset_password",
+    tag = "users",
+    description = "Answers the new password, generated, as plain text. Every session of the user ends.",
+    params(("id" = i64, Path)),
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn reset_password(
     State(state): State<AppState>,
     caller: Caller,
@@ -289,6 +339,16 @@ async fn reset_password(
     Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], generated))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/users/{id}",
+    operation_id = "users_delete",
+    tag = "users",
+    description = "delete",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteUsers)?;
     let caller_id = caller.user_id();
@@ -321,6 +381,16 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/users/{id}/permissions",
+    operation_id = "users_user_permissions",
+    tag = "users",
+    description = "user_permissions",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = Vec<Permission>)),
+    security(("bearer" = [])),
+)]
 async fn user_permissions(
     State(state): State<AppState>,
     caller: Caller,
@@ -337,6 +407,15 @@ async fn user_permissions(
     Ok(Json(permissions))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/me/permissions",
+    operation_id = "users_my_permissions",
+    tag = "users",
+    description = "my_permissions",
+    responses((status = 200, body = Vec<Permission>)),
+    security(("bearer" = [])),
+)]
 async fn my_permissions(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<Permission>>> {
     let id = caller.user_id();
     let permissions = state
@@ -349,6 +428,17 @@ async fn my_permissions(State(state): State<AppState>, caller: Caller) -> ApiRes
 /// Replaces the permissions of a user of a role below the caller's, never the caller's own. `WritePermissions` is
 /// never given this way. The user's access tokens are dropped, so their next request refreshes them with the new
 /// permissions.
+#[utoipa::path(
+    put,
+    path = "/api/users/{id}/permissions",
+    operation_id = "users_set_permissions",
+    tag = "users",
+    description = "Replaces the permissions of a user. `WritePermissions` is never given this way. The user's access tokens are dropped, so their next request refreshes them with the new permissions.",
+    params(("id" = i64, Path)),
+    request_body = Vec<i32>,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn set_permissions(
     State(state): State<AppState>,
     caller: Caller,

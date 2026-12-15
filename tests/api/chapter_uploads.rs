@@ -1,0 +1,122 @@
+use axum::body::Body;
+use axum::http::Method;
+use axum::http::Request;
+use axum::http::StatusCode;
+use axum::http::header;
+use diesel::prelude::*;
+use manax_library::ErrorCode;
+use manax_library::dto::setting::ImageFormat;
+use manax_server::db::DbError;
+use manax_server::schema::chapters;
+use serde_json::Value;
+use std::io::Write;
+
+use crate::common::{Answer, PASSWORD, Server};
+use crate::uploads::picture;
+
+/// A `POST` of a chapter's form, the archive holding these pages.
+pub(crate) async fn post_chapter(
+    server: &Server,
+    uri: &str,
+    token: &str,
+    fields: &[(&str, String)],
+    pages: usize,
+) -> Answer {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for page in 0..pages {
+        zip.start_file(format!("{page}.webp"), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&picture(40, 60, ImageFormat::Webp)).unwrap();
+    }
+    let archive = zip.finish().unwrap().into_inner();
+
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        write!(
+            body,
+            "--part\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        )
+        .unwrap();
+    }
+    body.extend_from_slice(
+        b"--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"chapter.cbz\"\r\n\r\n",
+    );
+    body.extend(archive);
+    body.extend_from_slice(b"\r\n--part--\r\n");
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=part");
+    server.send(request.body(Body::from(body)).unwrap()).await
+}
+
+/// The chapter of the serie with this many pages.
+pub(crate) async fn chapter_with_pages(
+    server: &Server,
+    serie: i64,
+    pages: i64,
+) -> (i64, chrono::DateTime<chrono::Utc>) {
+    server
+        .db
+        .run(move |c| {
+            chapters::table
+                .filter(chapters::serie_id.eq(serie))
+                .filter(chapters::number_of_pages.eq(pages))
+                .select((chapters::id, chapters::creation))
+                .first(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn chapters_are_uploaded_and_replaced() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
+    let fields = [("SerieId", serie.to_string()), ("Number", "1".to_owned())];
+    let mut dated = fields.to_vec();
+    dated.push(("Creation", "2020-01-02T03:04:05Z".to_owned()));
+
+    post_chapter(&server, "/api/chapters/replacements", &token, &fields, 1)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
+    let added = post_chapter(&server, "/api/chapters", &token, &dated, 2).await;
+    assert_eq!(added.status, StatusCode::CREATED);
+    let (id, creation) = chapter_with_pages(&server, serie, 2).await;
+    assert_eq!(creation.to_rfc3339(), "2020-01-02T03:04:05+00:00");
+    let sizes = server
+        .call(
+            Method::GET,
+            &format!("/api/chapters/{id}/page-sizes"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(sizes.json::<Vec<Value>>().len(), 2);
+
+    post_chapter(&server, "/api/chapters", &token, &fields, 1)
+        .await
+        .assert_refused(StatusCode::CONFLICT, ErrorCode::ChapterAlreadyExists);
+
+    let replaced = post_chapter(&server, "/api/chapters/replacements", &token, &fields, 3).await;
+    assert_eq!(replaced.status, StatusCode::OK);
+    assert_eq!(chapter_with_pages(&server, serie, 3).await, (id, creation));
+
+    // An archive without a page is refused.
+    let fields = [("serieId", serie.to_string()), ("number", "2".to_owned())];
+    post_chapter(&server, "/api/chapters", &token, &fields, 0)
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidChapterData);
+
+    let missing = [("SerieId", "999".to_owned()), ("Number", "1".to_owned())];
+    post_chapter(&server, "/api/chapters", &token, &missing, 1)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::SerieDoesNotExist);
+    post_chapter(&server, "/api/chapters", &token, &missing[..1], 1)
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
+}

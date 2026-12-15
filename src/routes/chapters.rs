@@ -60,6 +60,15 @@ impl Chapter {
 }
 
 /// The ids of every chapter the caller may see.
+#[utoipa::path(
+    get,
+    path = "/api/chapters",
+    operation_id = "chapters_list",
+    tag = "chapters",
+    description = "The ids of every chapter the caller may see.",
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadChapters)?;
     let visibility = caller.visibility;
@@ -76,6 +85,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     Ok(Json(ids))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/chapters/{id}",
+    operation_id = "chapters_one",
+    tag = "chapters",
+    description = "one",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = ChapterDto)),
+    security(("bearer" = [])),
+)]
 async fn one(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<ChapterDto>> {
     caller.require(Permission::ReadChapters)?;
     let visibility = caller.visibility;
@@ -95,6 +114,16 @@ async fn one(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>)
 }
 
 /// Unknown and hidden ids are left out.
+#[utoipa::path(
+    post,
+    path = "/api/chapters/lookup",
+    operation_id = "chapters_lookup",
+    tag = "chapters",
+    description = "Unknown and hidden ids are left out.",
+    request_body = Vec<i64>,
+    responses((status = 200, body = Vec<ChapterDto>)),
+    security(("bearer" = [])),
+)]
 async fn lookup(
     State(state): State<AppState>,
     caller: Caller,
@@ -154,6 +183,16 @@ fn page_error(chapter: i64, error: PageError) -> ApiError {
 }
 
 /// The cbz itself, with ranges and ETag revalidation. Rate limited per address, like the pages.
+#[utoipa::path(
+    get,
+    path = "/api/chapters/{id}/archive",
+    operation_id = "chapters_archive",
+    tag = "chapters",
+    description = "The cbz itself, with ranges and ETag revalidation. Rate limited per address, like the pages.",
+    params(("id" = i64, Path)),
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 pub(super) async fn archive(
     _: PagesPermit,
     State(state): State<AppState>,
@@ -170,6 +209,16 @@ pub(super) async fn archive(
 }
 
 /// With its file. 503 `ServerBusy` while the serie folder is held.
+#[utoipa::path(
+    delete,
+    path = "/api/chapters/{id}",
+    operation_id = "chapters_delete",
+    tag = "chapters",
+    description = "With its file. 503 `ServerBusy` while the serie folder is held.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteChapters)?;
     let visibility = caller.visibility;
@@ -221,6 +270,16 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
 }
 
 /// The size of every page, in page order, so a reader can lay the chapter out before any image arrives.
+#[utoipa::path(
+    get,
+    path = "/api/chapters/{id}/page-sizes",
+    operation_id = "chapters_page_sizes",
+    tag = "chapters",
+    description = "The size of every page, in page order, so a reader can lay the chapter out before any image arrives.",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = Vec<PageSizeDto>)),
+    security(("bearer" = [])),
+)]
 async fn page_sizes(
     State(state): State<AppState>,
     caller: Caller,
@@ -236,6 +295,17 @@ async fn page_sizes(
 
 /// Pages are numbered from 0, in the natural order of their file names, and revalidated against their chapter file.
 /// Rate limited per address.
+#[utoipa::path(
+    get,
+    path = "/api/chapters/{id}/pages/{number}",
+    operation_id = "chapters_page",
+    tag = "chapters",
+    description = "Pages are numbered from 0, in the natural order of their file names. Rate limited per address. \
+        ETag and Last-Modified are those of the chapter file: 304 when the client's copy is current.",
+    params(("id" = i64, Path), ("number" = i32, Path)),
+    responses((status = 200), (status = 304)),
+    security(("bearer" = [])),
+)]
 pub(super) async fn page(
     _: PagesPermit,
     State(state): State<AppState>,

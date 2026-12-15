@@ -1,0 +1,337 @@
+use axum::Router;
+use axum::body::Body;
+use axum::body::Bytes;
+use axum::extract::connect_info::MockConnectInfo;
+use axum::http::HeaderMap;
+use axum::http::Method;
+use axum::http::Request;
+use axum::http::StatusCode;
+use axum::http::header;
+use diesel::prelude::*;
+use http_body_util::BodyExt;
+use manax_library::ErrorCode;
+use manax_library::dto::feature::Feature;
+use manax_library::dto::feature::FeatureType;
+use manax_library::dto::permission::Permission;
+use manax_library::dto::user::UserLoginResultDto;
+use manax_server::AppState;
+use manax_server::address::Network;
+use manax_server::auth::password;
+use manax_server::config::Config;
+use manax_server::db::Database;
+use manax_server::db::DbError;
+use manax_server::features::Features;
+use manax_server::hub::Hub;
+use manax_server::rate_limit::RateLimiter;
+use manax_server::router;
+use manax_server::schema::age_ratings;
+use manax_server::schema::chapters;
+use manax_server::schema::save_points;
+use manax_server::schema::series;
+use manax_server::schema::user_permissions;
+use manax_server::schema::users;
+use manax_server::settings::Settings;
+use manax_server::storage::SerieFolders;
+use serde_json::Value;
+use serde_json::json;
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+/// Meets the rule for a new password, as a claim needs.
+pub(crate) const PASSWORD: &str = "Correct-horse-1";
+
+pub(crate) struct Server {
+    pub(crate) app: Router,
+    pub(crate) hub: Hub,
+    pub(crate) folders: SerieFolders,
+    pub(crate) db: Database,
+    pub(crate) save_point: PathBuf,
+    pub(crate) save_point_id: i64,
+    pub(crate) dir: TempDir,
+}
+
+pub(crate) struct Answer {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Bytes,
+}
+
+impl Answer {
+    pub(crate) fn json<T: serde::de::DeserializeOwned>(&self) -> T {
+        assert!(
+            self.status.is_success(),
+            "{}: {}",
+            self.status,
+            String::from_utf8_lossy(&self.body)
+        );
+        serde_json::from_slice(&self.body).unwrap()
+    }
+
+    pub(crate) fn assert_refused(&self, status: StatusCode, code: ErrorCode) {
+        assert_eq!(self.status, status, "{}", String::from_utf8_lossy(&self.body));
+        assert_eq!(
+            ErrorCode::parse_body(std::str::from_utf8(&self.body).unwrap()),
+            Some(code)
+        );
+    }
+}
+
+/// How a test server differs from the default one.
+pub(crate) struct Setup {
+    pub(crate) peer: SocketAddr,
+    pub(crate) trusted_proxies: Vec<Network>,
+    pub(crate) pages: Option<RateLimiter>,
+    pub(crate) development: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            peer: SocketAddr::from(([127, 0, 0, 1], 40000)),
+            trusted_proxies: Vec::new(),
+            pages: None,
+            development: false,
+        }
+    }
+}
+
+impl Server {
+    pub(crate) async fn start() -> Self {
+        Self::start_with(Setup::default()).await
+    }
+
+    pub(crate) async fn start_with(setup: Setup) -> Self {
+        let dir = TempDir::new().unwrap();
+        let config = Config {
+            data_dir: dir.path().to_owned(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            trusted_proxies: setup.trusted_proxies,
+            development: setup.development,
+        };
+        let db = Database::open(&config.database_path()).unwrap();
+        let save_point = dir.path().join("save");
+        std::fs::create_dir_all(&save_point).unwrap();
+        let path = save_point.to_string_lossy().into_owned();
+        let save_point_id = db
+            .run(move |c| {
+                diesel::insert_into(save_points::table)
+                    .values((save_points::path.eq(path), save_points::creation.eq(chrono::Utc::now())))
+                    .returning(save_points::id)
+                    .get_result(c)
+                    .map_err(DbError::from)
+            })
+            .await
+            .unwrap();
+        let mut state = AppState::new(db.clone(), config.clone(), settings_of(&config), features_of(&config));
+        if let Some(pages) = setup.pages {
+            state.pages = Arc::new(pages);
+        }
+        let hub = state.hub.clone();
+        let folders = state.serie_folders.clone();
+        let app = router(state).layer(MockConnectInfo(setup.peer));
+        Self {
+            app,
+            hub,
+            folders,
+            db,
+            save_point,
+            save_point_id,
+            dir,
+        }
+    }
+
+    pub(crate) async fn call(&self, method: Method, uri: &str, token: Option<&str>, body: Option<Value>) -> Answer {
+        self.call_with(method, uri, token, body, HeaderMap::new()).await
+    }
+
+    pub(crate) async fn call_with(
+        &self,
+        method: Method,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+        headers: HeaderMap,
+    ) -> Answer {
+        let mut request = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        for (name, value) in &headers {
+            request = request.header(name, value);
+        }
+        let request = match body {
+            Some(body) => request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string())),
+            None => request.body(Body::empty()),
+        }
+        .unwrap();
+        self.send(request).await
+    }
+
+    pub(crate) async fn send(&self, request: Request<Body>) -> Answer {
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        Answer { status, headers, body }
+    }
+
+    pub(crate) async fn login(&self, username: &str, password: &str) -> Answer {
+        self.call(
+            Method::POST,
+            "/api/auth/login",
+            None,
+            Some(json!({ "username": username, "password": password })),
+        )
+        .await
+    }
+
+    pub(crate) async fn sign_in(&self, username: &str, password: &str) -> UserLoginResultDto {
+        self.login(username, password).await.json()
+    }
+
+    pub(crate) async fn rating(&self, name: &str) -> i64 {
+        let name = name.to_owned();
+        self.db
+            .run(move |c| {
+                age_ratings::table
+                    .filter(age_ratings::name.eq(name))
+                    .select(age_ratings::id)
+                    .first(c)
+                    .map_err(DbError::from)
+            })
+            .await
+            .unwrap()
+    }
+
+    pub(crate) async fn add_user(
+        &self,
+        username: &str,
+        password: &str,
+        rating: &str,
+        permissions: &[Permission],
+    ) -> i64 {
+        let rating = self.rating(rating).await;
+        let hash = password::hash(password);
+        let username = username.to_owned();
+        let permissions = permissions.to_vec();
+        self.db
+            .run(move |c| {
+                let id = diesel::insert_into(users::table)
+                    .values((
+                        users::username.eq(username),
+                        users::password_hash.eq(hash),
+                        users::role.eq(1),
+                        users::creation.eq(chrono::Utc::now()),
+                        users::age_rating_id.eq(rating),
+                    ))
+                    .returning(users::id)
+                    .get_result(c)?;
+                for permission in permissions {
+                    diesel::insert_into(user_permissions::table)
+                        .values((
+                            user_permissions::user_id.eq(id),
+                            user_permissions::permission.eq(permission as i32),
+                        ))
+                        .execute(c)?;
+                }
+                Ok::<_, DbError>(id)
+            })
+            .await
+            .unwrap()
+    }
+
+    pub(crate) async fn add_serie(&self, title: &str, rating: Option<&str>) -> i64 {
+        let rating = match rating {
+            Some(name) => Some(self.rating(name).await),
+            None => None,
+        };
+        let title = title.to_owned();
+        let save_point = self.save_point_id;
+        self.db
+            .run(move |c| {
+                let now = chrono::Utc::now();
+                diesel::insert_into(series::table)
+                    .values((
+                        series::save_point_id.eq(save_point),
+                        series::age_rating_id.eq(rating),
+                        series::title.eq(title),
+                        series::description.eq(""),
+                        series::status.eq(0),
+                        series::is_age_rating_manual.eq(false),
+                        series::creation.eq(now),
+                        series::last_modification.eq(now),
+                    ))
+                    .returning(series::id)
+                    .get_result(c)
+                    .map_err(DbError::from)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Writes the chapter's cbz with these pages, in this order in the archive.
+    pub(crate) async fn add_chapter(&self, serie_id: i64, number: i64, pages: &[(&str, Vec<u8>)]) -> i64 {
+        let folder = self.save_point.join(serie_id.to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(folder.join(format!("{number}.cbz"))).unwrap());
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in pages {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let pages = pages.len() as i64;
+        self.db
+            .run(move |c| {
+                let now = chrono::Utc::now();
+                diesel::insert_into(chapters::table)
+                    .values((
+                        chapters::serie_id.eq(serie_id),
+                        chapters::number.eq(number),
+                        chapters::number_of_pages.eq(pages),
+                        chapters::creation.eq(now),
+                        chapters::last_modification.eq(now),
+                    ))
+                    .returning(chapters::id)
+                    .get_result(c)
+                    .map_err(DbError::from)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+pub(crate) fn settings_of(config: &Config) -> Settings {
+    Settings::load(&config.data_dir).unwrap()
+}
+
+/// Age rating, persons, volumes, user categories, banners and source plugins on, the rest off.
+pub(crate) fn features_of(config: &Config) -> Features {
+    let features = Features::load(&config.data_dir).unwrap();
+    let on = [
+        FeatureType::AgeRating,
+        FeatureType::Persons,
+        FeatureType::Volumes,
+        FeatureType::UserCategories,
+        FeatureType::Banners,
+        FeatureType::SourcePlugins,
+    ];
+    features.set(&on.map(|key| Feature { key, value: true })).unwrap();
+    features
+}
+
+/// The start of a PNG: enough for its size to be read.
+pub(crate) fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+    bytes.extend(width.to_be_bytes());
+    bytes.extend(height.to_be_bytes());
+    bytes.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    bytes
+}

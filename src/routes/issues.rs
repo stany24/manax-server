@@ -9,7 +9,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::issue::{
@@ -65,6 +64,15 @@ fn read_access(caller: &Caller, state: &AppState, feature: FeatureType) -> ApiRe
     state.features.require(feature)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/issues/chapters/automatic",
+    operation_id = "issues_automatic_chapters",
+    tag = "issues",
+    description = "automatic_chapters",
+    responses((status = 200, body = Vec<IssueChapterAutomaticDto>)),
+    security(("bearer" = [])),
+)]
 async fn automatic_chapters(
     State(state): State<AppState>,
     caller: Caller,
@@ -99,6 +107,15 @@ async fn automatic_chapters(
     Ok(Json(issues))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/issues/series/automatic",
+    operation_id = "issues_automatic_series",
+    tag = "issues",
+    description = "automatic_series",
+    responses((status = 200, body = Vec<IssueSerieAutomaticDto>)),
+    security(("bearer" = [])),
+)]
 async fn automatic_series(
     State(state): State<AppState>,
     caller: Caller,
@@ -132,6 +149,15 @@ async fn automatic_series(
     Ok(Json(issues))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/issues/chapters/reported",
+    operation_id = "issues_reported_chapters",
+    tag = "issues",
+    description = "reported_chapters",
+    responses((status = 200, body = Vec<IssueChapterReportedDto>)),
+    security(("bearer" = [])),
+)]
 async fn reported_chapters(
     State(state): State<AppState>,
     caller: Caller,
@@ -169,6 +195,15 @@ async fn reported_chapters(
     Ok(Json(issues))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/issues/series/reported",
+    operation_id = "issues_reported_series",
+    tag = "issues",
+    description = "reported_series",
+    responses((status = 200, body = Vec<IssueSerieReportedDto>)),
+    security(("bearer" = [])),
+)]
 async fn reported_series(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<IssueSerieReportedDto>>> {
     read_access(&caller, &state, FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
@@ -203,6 +238,15 @@ async fn reported_series(State(state): State<AppState>, caller: Caller) -> ApiRe
     Ok(Json(issues))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/issues/chapters/reported/types",
+    operation_id = "issues_chapter_types",
+    tag = "issues",
+    description = "chapter_types",
+    responses((status = 200, body = Vec<IssueReportedTypeDto>)),
+    security(("bearer" = [])),
+)]
 async fn chapter_types(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<IssueReportedTypeDto>>> {
     read_access(&caller, &state, FeatureType::ReportedIssues)?;
     let rows: Vec<(i64, String)> = state
@@ -221,6 +265,15 @@ async fn chapter_types(State(state): State<AppState>, caller: Caller) -> ApiResu
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/issues/series/reported/types",
+    operation_id = "issues_serie_types",
+    tag = "issues",
+    description = "serie_types",
+    responses((status = 200, body = Vec<IssueReportedTypeDto>)),
+    security(("bearer" = [])),
+)]
 async fn serie_types(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<IssueReportedTypeDto>>> {
     read_access(&caller, &state, FeatureType::ReportedIssues)?;
     let rows: Vec<(i64, String)> = state
@@ -239,18 +292,18 @@ async fn serie_types(State(state): State<AppState>, caller: Caller) -> ApiResult
     ))
 }
 
-/// The same problem twice from one user.
-fn already_reported(error: DieselError) -> ApiError {
-    match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-            ApiError::conflict(ErrorCode::IssueAlreadyExists)
-        }
-        error => error.into(),
-    }
-}
-
 /// Returns the id of the report. 404 for a chapter hidden from the caller or a type that does not exist, 409 when the
 /// caller reported this problem on this chapter already.
+#[utoipa::path(
+    post,
+    path = "/api/issues/chapters/reported",
+    operation_id = "issues_report_chapter",
+    tag = "issues",
+    description = "Returns the id of the report. 404 for a chapter hidden from the caller or a type that does not exist, 409 when the caller reported this problem on this chapter already.",
+    request_body = IssueChapterReportedCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn report_chapter(
     State(state): State<AppState>,
     caller: Caller,
@@ -290,7 +343,7 @@ async fn report_chapter(
                     ))
                     .returning(reported_chapter_issues::id)
                     .get_result::<i64>(connection)
-                    .map_err(already_reported)?;
+                    .map_err(ApiError::taken(ErrorCode::IssueAlreadyExists))?;
                 Ok(IssueChapterReportedDto {
                     id,
                     created_at,
@@ -325,6 +378,16 @@ async fn report_chapter(
 
 /// Returns the id of the report. 404 for a serie hidden from the caller or a type that does not exist, 409 when the
 /// caller reported this problem on this serie already.
+#[utoipa::path(
+    post,
+    path = "/api/issues/series/reported",
+    operation_id = "issues_report_serie",
+    tag = "issues",
+    description = "Returns the id of the report. 404 for a serie hidden from the caller or a type that does not exist, 409 when the caller reported this problem on this serie already.",
+    request_body = IssueSerieReportedCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn report_serie(
     State(state): State<AppState>,
     caller: Caller,
@@ -362,7 +425,7 @@ async fn report_serie(
                     ))
                     .returning(reported_serie_issues::id)
                     .get_result::<i64>(connection)
-                    .map_err(already_reported)?;
+                    .map_err(ApiError::taken(ErrorCode::IssueAlreadyExists))?;
                 Ok(IssueSerieReportedDto {
                     id,
                     created_at,
@@ -396,6 +459,16 @@ async fn report_serie(
 }
 
 /// 404 for a report on a chapter hidden from the caller.
+#[utoipa::path(
+    delete,
+    path = "/api/issues/chapters/reported/{id}",
+    operation_id = "issues_close_chapter",
+    tag = "issues",
+    description = "404 for a report on a chapter hidden from the caller.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn close_chapter(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteIssues)?;
     state.features.require(FeatureType::ReportedIssues)?;
@@ -424,6 +497,16 @@ async fn close_chapter(State(state): State<AppState>, caller: Caller, Path(id): 
 }
 
 /// 404 for a report on a serie hidden from the caller.
+#[utoipa::path(
+    delete,
+    path = "/api/issues/series/reported/{id}",
+    operation_id = "issues_close_serie",
+    tag = "issues",
+    description = "404 for a report on a serie hidden from the caller.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn close_serie(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteIssues)?;
     state.features.require(FeatureType::ReportedIssues)?;

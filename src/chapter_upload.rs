@@ -59,12 +59,7 @@ pub(crate) async fn add(state: &AppState, uploader_id: i64, chapter: NewChapterD
                 ))
                 .returning(Chapter::as_returning())
                 .get_result::<Chapter>(connection)
-                .map_err(|error| match error {
-                    diesel::result::Error::DatabaseError(diesel::result::DatabaseErrorKind::UniqueViolation, _) => {
-                        ApiError::conflict(ErrorCode::ChapterAlreadyExists)
-                    }
-                    error => error.into(),
-                })?;
+                .map_err(ApiError::taken(ErrorCode::ChapterAlreadyExists))?;
             if let Err(error) = files::write_atomically(&path, &archive) {
                 tracing::error!(serie = serie_id, number, %error, "writing the chapter failed");
                 diesel::delete(chapters::table.find(added.id)).execute(connection)?;

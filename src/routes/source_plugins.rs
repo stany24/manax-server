@@ -7,7 +7,6 @@ use axum::response::IntoResponse;
 use axum::routing::{delete, get, put};
 use axum::{Json, Router};
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::source::{SerieSourceLinkDto, SourceDefinition, SourcePluginDto};
@@ -32,16 +31,6 @@ fn stored(definition: &SourceDefinition) -> ApiResult<String> {
         .check()
         .map_err(|_| ApiError::bad_request(ErrorCode::InvalidSourcePluginData))?;
     serde_json::to_string(definition).map_err(|_| ApiError::bad_request(ErrorCode::InvalidSourcePluginData))
-}
-
-/// A key taken by another plugin.
-fn duplicate(error: DieselError) -> ApiError {
-    match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-            ApiError::conflict(ErrorCode::SourcePluginAlreadyExists)
-        }
-        error => error.into(),
-    }
 }
 
 fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<()> {
@@ -117,7 +106,7 @@ async fn create(
                 ))
                 .returning(source_plugins::id)
                 .get_result(connection)
-                .map_err(duplicate)
+                .map_err(ApiError::taken(ErrorCode::SourcePluginAlreadyExists))
         })
         .await?;
     tracing::info!("{} added source plugin {id}", caller.log_name());
@@ -156,7 +145,7 @@ async fn update(
                         source_plugins::definition.eq(text),
                     ))
                     .execute(connection)
-                    .map_err(duplicate)?;
+                    .map_err(ApiError::taken(ErrorCode::SourcePluginAlreadyExists))?;
                 Ok(())
             })
         })

@@ -8,7 +8,6 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::tag::{TagCreateDto, TagDto, TagUpdateDto};
@@ -90,16 +89,6 @@ fn name_taken(connection: &mut SqliteConnection, name: &str, except: Option<i64>
         query = query.filter(tags::id.ne(id));
     }
     diesel::select(diesel::dsl::exists(query)).get_result(connection)
-}
-
-/// A name taken in the meantime, past the check.
-fn duplicate_name(error: DieselError) -> ApiError {
-    match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-            ApiError::conflict(ErrorCode::TagAlreadyExists)
-        }
-        error => error.into(),
-    }
 }
 
 /// The series with the tag, hidden ones included.
@@ -188,7 +177,7 @@ async fn create(
                     .values((tags::name.eq(&wanted.name), tags::color_argb.eq(wanted.color_argb)))
                     .returning(Tag::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate_name)
+                    .map_err(ApiError::taken(ErrorCode::TagAlreadyExists))
             })
         })
         .await?;
@@ -260,7 +249,7 @@ async fn update(
                         tags::age_rating_id.eq(rating),
                     ))
                     .execute(connection)
-                    .map_err(duplicate_name)?;
+                    .map_err(ApiError::taken(ErrorCode::TagAlreadyExists))?;
                 // Only once the tag's rating is stored can the series be rated from it.
                 let rerated = refresh_series(connection, SeriesToRate::Tagged(id))?;
                 // A new rating shows or hides the tag in each of its series, rerated or not.

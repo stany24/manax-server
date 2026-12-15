@@ -9,7 +9,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::issue::{
@@ -293,16 +292,6 @@ async fn serie_types(State(state): State<AppState>, caller: Caller) -> ApiResult
     ))
 }
 
-/// The same problem twice from one user.
-fn already_reported(error: DieselError) -> ApiError {
-    match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-            ApiError::conflict(ErrorCode::IssueAlreadyExists)
-        }
-        error => error.into(),
-    }
-}
-
 /// Returns the id of the report. 404 for a chapter hidden from the caller or a type that does not exist, 409 when the
 /// caller reported this problem on this chapter already.
 #[utoipa::path(
@@ -354,7 +343,7 @@ async fn report_chapter(
                     ))
                     .returning(reported_chapter_issues::id)
                     .get_result::<i64>(connection)
-                    .map_err(already_reported)?;
+                    .map_err(ApiError::taken(ErrorCode::IssueAlreadyExists))?;
                 Ok(IssueChapterReportedDto {
                     id,
                     created_at,
@@ -436,7 +425,7 @@ async fn report_serie(
                     ))
                     .returning(reported_serie_issues::id)
                     .get_result::<i64>(connection)
-                    .map_err(already_reported)?;
+                    .map_err(ApiError::taken(ErrorCode::IssueAlreadyExists))?;
                 Ok(IssueSerieReportedDto {
                     id,
                     created_at,

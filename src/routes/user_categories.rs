@@ -11,7 +11,6 @@ use axum::routing::{get, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
@@ -46,16 +45,6 @@ fn find(connection: &mut SqliteConnection, user_id: i64, id: i64) -> ApiResult<(
         Ok(())
     } else {
         Err(ApiError::not_found(ErrorCode::UserCategoryDoesNotExist))
-    }
-}
-
-/// A name taken by another category of the user.
-fn duplicate(error: DieselError) -> ApiError {
-    match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-            ApiError::conflict(ErrorCode::UserCategoryAlreadyExists)
-        }
-        error => error.into(),
     }
 }
 
@@ -145,7 +134,7 @@ async fn create(
                     ))
                     .returning(user_categories::id)
                     .get_result(connection)
-                    .map_err(duplicate)
+                    .map_err(ApiError::taken(ErrorCode::UserCategoryAlreadyExists))
             })
         })
         .await?;
@@ -185,7 +174,7 @@ async fn rename(
                 diesel::update(user_categories::table.find(id))
                     .set(user_categories::name.eq(wanted.name.trim()))
                     .execute(connection)
-                    .map_err(duplicate)?;
+                    .map_err(ApiError::taken(ErrorCode::UserCategoryAlreadyExists))?;
                 Ok(())
             })
         })

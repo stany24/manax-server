@@ -8,7 +8,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::library::{LibraryCreateDto, LibraryDto, LibraryUpdateDto};
 use manax_library::dto::permission::Permission;
@@ -77,16 +76,6 @@ fn existing_rating(connection: &mut SqliteConnection, rating: Option<i64>) -> Qu
             .first(connection)
             .optional(),
         None => Ok(None),
-    }
-}
-
-/// A name taken in the meantime, past the check.
-fn duplicate_name(error: DieselError) -> ApiError {
-    match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-            ApiError::conflict(ErrorCode::LibraryAlreadyExists)
-        }
-        error => error.into(),
     }
 }
 
@@ -170,7 +159,7 @@ async fn create(
                     ))
                     .returning(Library::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate_name)
+                    .map_err(ApiError::taken(ErrorCode::LibraryAlreadyExists))
             })
         })
         .await?;
@@ -231,7 +220,7 @@ async fn update(
                     .set((libraries::name.eq(&wanted.name), libraries::age_rating_id.eq(rating)))
                     .returning(Library::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate_name)?;
+                    .map_err(ApiError::taken(ErrorCode::LibraryAlreadyExists))?;
                 // Only once the library's rating is stored can the series be rated from it.
                 let rerated = refresh_series(connection, SeriesToRate::InLibrary(id))?;
                 // A new rating shows or hides the library in each of its series, rerated or not.

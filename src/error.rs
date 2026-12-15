@@ -66,6 +66,17 @@ impl ApiError {
         self
     }
 
+    /// Maps a write's error: a unique constraint broken (a name taken, past or without the check) is 409 `code`, any
+    /// other error is internal.
+    pub fn taken(code: ErrorCode) -> impl Fn(diesel::result::Error) -> Self {
+        move |error| match error {
+            diesel::result::Error::DatabaseError(diesel::result::DatabaseErrorKind::UniqueViolation, _) => {
+                Self::conflict(code)
+            }
+            error => error.into(),
+        }
+    }
+
     /// For the refusals answered without an `ApiError`, by the framework (a body that cannot be read, a method a
     /// route does not take...): the error code of their status. Unprocessable JSON is a 400.
     pub fn for_status(status: StatusCode) -> Self {
@@ -136,5 +147,31 @@ impl From<tokio::task::JoinError> for ApiError {
     fn from(error: tokio::task::JoinError) -> Self {
         tracing::error!(%error, "background work failed");
         Self::internal()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use diesel::result::{DatabaseErrorKind, Error as DieselError};
+
+    use super::*;
+
+    #[test]
+    fn a_broken_unique_constraint_is_the_conflict_given() {
+        let broken = DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, Box::new(String::from("UNIQUE")));
+        let error = ApiError::taken(ErrorCode::TagAlreadyExists)(broken);
+        assert_eq!(
+            (error.status, error.code),
+            (StatusCode::CONFLICT, ErrorCode::TagAlreadyExists)
+        );
+
+        let other = DieselError::DatabaseError(DatabaseErrorKind::ForeignKeyViolation, Box::new(String::from("FK")));
+        let error = ApiError::taken(ErrorCode::TagAlreadyExists)(other);
+        assert_eq!(
+            (error.status, error.code),
+            (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalServerError)
+        );
+        let error = ApiError::taken(ErrorCode::TagAlreadyExists)(DieselError::NotFound);
+        assert_eq!(error.code, ErrorCode::InternalServerError);
     }
 }

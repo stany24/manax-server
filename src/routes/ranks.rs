@@ -9,7 +9,6 @@ use axum::response::IntoResponse;
 use axum::routing::{self, get, put};
 use axum::{Json, Router};
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
@@ -61,16 +60,6 @@ fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<Rank> {
         .first(connection)
         .optional()?
         .ok_or_else(|| ApiError::not_found(ErrorCode::RankDoesNotExist))
-}
-
-/// A name or value taken by another rank.
-fn duplicate(error: DieselError) -> ApiError {
-    match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-            ApiError::conflict(ErrorCode::RankAlreadyExists)
-        }
-        error => error.into(),
-    }
 }
 
 #[utoipa::path(
@@ -125,7 +114,7 @@ async fn create(
                 .values((ranks::value.eq(i64::from(wanted.value)), ranks::name.eq(&wanted.name)))
                 .returning(Rank::as_returning())
                 .get_result(connection)
-                .map_err(duplicate)
+                .map_err(ApiError::taken(ErrorCode::RankAlreadyExists))
         })
         .await?;
     let id = rank.id;
@@ -174,7 +163,7 @@ async fn update(
                     .set((ranks::value.eq(i64::from(wanted.value)), ranks::name.eq(&wanted.name)))
                     .returning(Rank::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate)
+                    .map_err(ApiError::taken(ErrorCode::RankAlreadyExists))
             })
         })
         .await?;

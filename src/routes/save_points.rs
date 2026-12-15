@@ -10,7 +10,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
-use diesel::result::DatabaseErrorKind;
 use manax_library::ErrorCode;
 use manax_library::dto::save_point::{
     SavePointCreateDto, SavePointDeletionDto, SavePointDeletionPreviewDto, SavePointDto,
@@ -299,12 +298,7 @@ async fn create(
                     .values((save_points::path.eq(&stored), save_points::creation.eq(Utc::now())))
                     .returning(save_points::id)
                     .get_result::<i64>(connection)
-                    .map_err(|error| match error {
-                        diesel::result::Error::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => {
-                            ApiError::conflict(ErrorCode::SavePointAlreadyExists)
-                        }
-                        error => error.into(),
-                    })
+                    .map_err(ApiError::taken(ErrorCode::SavePointAlreadyExists))
                     .map(|id| (id, stored))
             })
         })

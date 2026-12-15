@@ -11,7 +11,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use diesel::prelude::*;
-use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
@@ -149,14 +148,6 @@ fn names_taken(
     diesel::select(diesel::dsl::exists(query)).get_result(connection)
 }
 
-/// A name taken in the meantime, past the check.
-fn duplicate(code: ErrorCode) -> impl Fn(DieselError) -> ApiError {
-    move |error| match error {
-        DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => ApiError::conflict(code),
-        error => error.into(),
-    }
-}
-
 /// The series credited to the person, hidden ones included.
 fn credited_series(connection: &mut SqliteConnection, person: i64) -> QueryResult<Vec<i64>> {
     serie_persons::table
@@ -230,7 +221,7 @@ async fn create(
                     ))
                     .returning(Person::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate(ErrorCode::PersonAlreadyExists))
+                    .map_err(ApiError::taken(ErrorCode::PersonAlreadyExists))
             })
         })
         .await?;
@@ -288,7 +279,7 @@ async fn update(
                     ))
                     .returning(Person::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate(ErrorCode::PersonAlreadyExists))
+                    .map_err(ApiError::taken(ErrorCode::PersonAlreadyExists))
             })
         })
         .await?;
@@ -546,7 +537,7 @@ async fn create_role(
                     .values(person_roles::name.eq(&wanted.name))
                     .returning(PersonRole::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate(ErrorCode::PersonRoleAlreadyExists))
+                    .map_err(ApiError::taken(ErrorCode::PersonRoleAlreadyExists))
             })
         })
         .await?;
@@ -598,7 +589,7 @@ async fn update_role(
                     .set(person_roles::name.eq(&wanted.name))
                     .returning(PersonRole::as_returning())
                     .get_result(connection)
-                    .map_err(duplicate(ErrorCode::PersonRoleAlreadyExists))
+                    .map_err(ApiError::taken(ErrorCode::PersonRoleAlreadyExists))
             })
         })
         .await?;

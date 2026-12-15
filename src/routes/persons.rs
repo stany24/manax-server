@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use diesel::prelude::*;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::person::{PersonCreateDto, PersonDto, PersonSerieDto, PersonUpdateDto};
 use manax_library::dto::person_role::{PersonRoleCreateDto, PersonRoleDto, PersonRoleUpdateDto};
@@ -168,6 +169,7 @@ fn credited_series(connection: &mut SqliteConnection, person: i64) -> QueryResul
 
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<PersonDto>>> {
     caller.require(Permission::ReadPersons)?;
+    state.features.require(FeatureType::Persons)?;
     let visibility = caller.visibility;
     let persons = state
         .db
@@ -184,6 +186,7 @@ async fn create(
     Json(wanted): Json<PersonCreateDto>,
 ) -> ApiResult<Response> {
     caller.require(Permission::WritePersons)?;
+    state.features.require(FeatureType::Persons)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidPersonData));
     }
@@ -229,6 +232,7 @@ async fn update(
     Json(wanted): Json<PersonUpdateDto>,
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WritePersons)?;
+    state.features.require(FeatureType::Persons)?;
     let person = state
         .db
         .run(move |connection| {
@@ -266,6 +270,7 @@ async fn update(
 /// With their poster; their credits go from every serie.
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeletePersons)?;
+    state.features.require(FeatureType::Persons)?;
     let (person, series_ids) = state
         .db
         .run(move |connection| {
@@ -308,6 +313,7 @@ async fn poster(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     caller.require(Permission::ReadPersons)?;
+    state.features.require(FeatureType::Persons)?;
     state.db.run(move |connection| find(connection, id).map(|_| ())).await?;
     let path = poster_path(&state.config.data_dir, id);
     match files::serve_image(&path, &headers).await {
@@ -436,6 +442,7 @@ fn find_role(connection: &mut SqliteConnection, id: i64) -> ApiResult<PersonRole
 
 async fn list_roles(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<PersonRoleDto>>> {
     caller.require(Permission::ReadPersons)?;
+    state.features.require(FeatureType::Persons)?;
     let roles: Vec<PersonRole> = state
         .db
         .run(|connection| -> ApiResult<_> {
@@ -455,6 +462,7 @@ async fn create_role(
     Json(wanted): Json<PersonRoleCreateDto>,
 ) -> ApiResult<Response> {
     caller.require(Permission::WritePersonRoles)?;
+    state.features.require(FeatureType::Persons)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidPersonRoleData));
     }
@@ -494,6 +502,7 @@ async fn update_role(
     Json(wanted): Json<PersonRoleUpdateDto>,
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WritePersonRoles)?;
+    state.features.require(FeatureType::Persons)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidPersonRoleData));
     }
@@ -528,6 +537,7 @@ async fn update_role(
 /// The credits given in it go from every serie.
 async fn delete_role(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeletePersonRoles)?;
+    state.features.require(FeatureType::Persons)?;
     let (role, credits) = state
         .db
         .run(move |connection| {

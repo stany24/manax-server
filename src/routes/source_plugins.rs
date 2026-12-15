@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use diesel::prelude::*;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::source::{SerieSourceLinkDto, SourceDefinition, SourcePluginDto};
 
 use crate::auth::Caller;
@@ -55,6 +56,7 @@ fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<()> {
 /// The plugins by id. One the library no longer reads is left out, logged.
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<SourcePluginDto>>> {
     caller.require_owner(&state).await?;
+    state.features.require(FeatureType::SourcePlugins)?;
     let rows: Vec<(i64, String)> = state
         .db
         .run(|connection| -> ApiResult<_> {
@@ -84,6 +86,7 @@ async fn create(
     Json(definition): Json<SourceDefinition>,
 ) -> ApiResult<impl IntoResponse> {
     caller.require_owner(&state).await?;
+    state.features.require(FeatureType::SourcePlugins)?;
     let text = stored(&definition)?;
     let id = state
         .db
@@ -110,6 +113,7 @@ async fn update(
     Json(definition): Json<SourceDefinition>,
 ) -> ApiResult<StatusCode> {
     caller.require_owner(&state).await?;
+    state.features.require(FeatureType::SourcePlugins)?;
     let text = stored(&definition)?;
     state
         .db
@@ -134,6 +138,7 @@ async fn update(
 /// Deletes the plugin with its matches. 404.
 async fn remove(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require_owner(&state).await?;
+    state.features.require(FeatureType::SourcePlugins)?;
     let deleted = state
         .db
         .run(move |connection| -> ApiResult<usize> {
@@ -154,6 +159,7 @@ async fn links(
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Vec<SerieSourceLinkDto>>> {
     caller.require_owner(&state).await?;
+    state.features.require(FeatureType::SourcePlugins)?;
     let visibility = caller.visibility;
     let links = state
         .db
@@ -183,6 +189,7 @@ async fn set_link(
     Json(link): Json<SerieSourceLinkDto>,
 ) -> ApiResult<StatusCode> {
     caller.require_owner(&state).await?;
+    state.features.require(FeatureType::SourcePlugins)?;
     let visibility = caller.visibility;
     state
         .db
@@ -220,6 +227,7 @@ async fn remove_link(
     Path((id, serie_id)): Path<(i64, i64)>,
 ) -> ApiResult<StatusCode> {
     caller.require_owner(&state).await?;
+    state.features.require(FeatureType::SourcePlugins)?;
     state
         .db
         .run(move |connection| -> ApiResult<()> {

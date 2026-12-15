@@ -158,6 +158,7 @@ pub async fn update(
     caller.require(Permission::WriteSeries)?;
     let visibility = caller.visibility;
     let update_links = state.features.is_enabled(FeatureType::RelatedSeries);
+    let update_credits = state.features.is_enabled(FeatureType::Persons);
     let title = update.title.clone();
     let (changed_similar, changed_persons) = state
         .db
@@ -169,7 +170,11 @@ pub async fn update(
                 if update.title.trim().is_empty() || has_conflicting_relations(&update.relations) {
                     return Err(ApiError::bad_request(ErrorCode::InvalidSerieData));
                 }
-                let changed_persons = store_serie_persons(connection, id, &update.persons)?;
+                let changed_persons = if update_credits {
+                    store_serie_persons(connection, id, &update.persons)?
+                } else {
+                    Vec::new()
+                };
                 let changed_similar = store_update(connection, visibility, id, update, update_links)?;
                 refresh_series(connection, SeriesToRate::Ids(&[id]))?;
                 Ok((changed_similar, changed_persons))

@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use diesel::dsl::count_star;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::read::ReadDto;
 use manax_library::dto::serie::{
@@ -107,12 +108,13 @@ pub(crate) fn relation_type_of(stored: i32) -> SerieRelationType {
     }
 }
 
-/// The alternative titles, relations, similar series, tags and credits of these series, links to series and tags hidden from
-/// the caller left out.
+/// The alternative titles, relations, similar series, tags and credits (only with `credits`) of these series, links to
+/// series and tags hidden from the caller left out.
 fn load_links(
     connection: &mut SqliteConnection,
     visibility: Visibility,
     ids: &[i64],
+    credits: bool,
 ) -> QueryResult<HashMap<i64, Links>> {
     let mut links: HashMap<i64, Links> = HashMap::new();
     let titles: Vec<(i64, i64, String, String)> = alternative_titles::table
@@ -154,8 +156,10 @@ fn load_links(
     for (serie_id, tag_id) in serie_tag_pairs(connection, visibility, ids)? {
         links.entry(serie_id).or_default().tag_ids.push(tag_id);
     }
-    for (serie_id, credit) in serie_person_pairs(connection, ids)? {
-        links.entry(serie_id).or_default().persons.push(credit);
+    if credits {
+        for (serie_id, credit) in serie_person_pairs(connection, ids)? {
+            links.entry(serie_id).or_default().persons.push(credit);
+        }
     }
     for serie in links.values_mut() {
         serie.similar_serie_ids.sort_unstable();
@@ -186,11 +190,12 @@ pub(crate) fn similar_pairs(
 }
 
 /// The visible series of these ids, with their chapter counts. Unknown and hidden ids are left out, and so are the
-/// links to hidden series.
+/// links to hidden series. `credits`: whether the `Persons` feature is on; off, the series have no credits.
 pub(crate) fn load_series(
     connection: &mut SqliteConnection,
     visibility: Visibility,
     ids: &[i64],
+    credits: bool,
 ) -> QueryResult<Vec<SerieDto>> {
     let found: Vec<Serie> = visible_series(visibility)
         .filter(series::id.eq_any(ids))
@@ -204,7 +209,7 @@ pub(crate) fn load_series(
         .into_iter()
         .collect();
     let found_ids: Vec<i64> = found.iter().map(|serie| serie.id).collect();
-    let mut links = load_links(connection, visibility, &found_ids)?;
+    let mut links = load_links(connection, visibility, &found_ids, credits)?;
     Ok(found
         .into_iter()
         .map(|serie| {
@@ -243,9 +248,10 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 async fn one(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<SerieDto>> {
     caller.require(Permission::ReadSeries)?;
     let visibility = caller.visibility;
+    let credits = state.features.is_enabled(FeatureType::Persons);
     let serie = state
         .db
-        .run(move |connection| load_series(connection, visibility, &[id]).map_err(ApiError::from))
+        .run(move |connection| load_series(connection, visibility, &[id], credits).map_err(ApiError::from))
         .await?
         .pop()
         .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))?;
@@ -262,9 +268,10 @@ async fn lookup(
         return Err(ApiError::bad_request(ErrorCode::TooManySeriesRequested));
     }
     let visibility = caller.visibility;
+    let credits = state.features.is_enabled(FeatureType::Persons);
     let series = state
         .db
-        .run(move |connection| load_series(connection, visibility, &ids).map_err(ApiError::from))
+        .run(move |connection| load_series(connection, visibility, &ids, credits).map_err(ApiError::from))
         .await?;
     Ok(Json(series))
 }
@@ -372,6 +379,9 @@ async fn banner(
 
 async fn image(state: AppState, caller: Caller, id: i64, headers: HeaderMap, image: Image) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
+    if let Image::Banner = image {
+        state.features.require(FeatureType::Banners)?;
+    }
     let visibility = caller.visibility;
     let save_point: String = state
         .db

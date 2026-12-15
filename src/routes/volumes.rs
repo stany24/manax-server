@@ -11,6 +11,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::volume::{SerieVolumesEditDto, VolumeCreateDto, VolumeDto, VolumeUpdateDto, volume_range};
 use manax_library::logging::LogName;
@@ -127,6 +128,7 @@ async fn serie_volumes(
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Vec<VolumeDto>>> {
     caller.require(Permission::ReadVolumes)?;
+    state.features.require(FeatureType::Volumes)?;
     let visibility = caller.visibility;
     let volumes = state
         .db
@@ -158,6 +160,7 @@ async fn edit_serie_volumes(
     Json(edit): Json<SerieVolumesEditDto>,
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteVolumes)?;
+    state.features.require(FeatureType::Volumes)?;
     if !edit.deleted.is_empty() {
         caller.require(Permission::DeleteVolumes)?;
     }
@@ -249,6 +252,7 @@ async fn edit_serie_volumes(
 
 async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<VolumeDto>> {
     caller.require(Permission::ReadVolumes)?;
+    state.features.require(FeatureType::Volumes)?;
     let visibility = caller.visibility;
     let volume = state
         .db
@@ -264,6 +268,7 @@ async fn create(
     Json(wanted): Json<VolumeCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
     caller.require(Permission::WriteVolumes)?;
+    state.features.require(FeatureType::Volumes)?;
     let visibility = caller.visibility;
     let volume = state
         .db
@@ -312,6 +317,7 @@ async fn update(
     Json(wanted): Json<VolumeUpdateDto>,
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteVolumes)?;
+    state.features.require(FeatureType::Volumes)?;
     let visibility = caller.visibility;
     let volume = state
         .db
@@ -343,6 +349,7 @@ async fn update(
 /// Its chapters are kept. 404 for a volume of a hidden serie.
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteVolumes)?;
+    state.features.require(FeatureType::Volumes)?;
     let visibility = caller.visibility;
     let volume = state
         .db

@@ -13,6 +13,7 @@ use chrono::Utc;
 use diesel::prelude::*;
 use diesel::result::{DatabaseErrorKind, Error as DieselError};
 use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::user_category::{UserCategoryCreateDto, UserCategoryDto, UserCategoryUpdateDto};
 
@@ -61,6 +62,7 @@ fn duplicate(error: DieselError) -> ApiError {
 /// The caller's categories in their order, each with its series in the order they were added, hidden ones left out.
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<UserCategoryDto>>> {
     caller.require(Permission::ReadMyCategories)?;
+    state.features.require(FeatureType::UserCategories)?;
     let (user_id, visibility) = (caller.user_id(), caller.visibility);
     let categories = state
         .db
@@ -102,6 +104,7 @@ async fn create(
     Json(wanted): Json<UserCategoryCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
     caller.require(Permission::WriteMyCategories)?;
+    state.features.require(FeatureType::UserCategories)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidUserCategoryData));
     }
@@ -139,6 +142,7 @@ async fn rename(
     Json(wanted): Json<UserCategoryUpdateDto>,
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteMyCategories)?;
+    state.features.require(FeatureType::UserCategories)?;
     let user_id = caller.user_id();
     state
         .db
@@ -163,6 +167,7 @@ async fn rename(
 /// The series stay where they are: only their place in the category goes, hidden ones too.
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteMyCategories)?;
+    state.features.require(FeatureType::UserCategories)?;
     let user_id = caller.user_id();
     let deleted = state
         .db
@@ -185,6 +190,7 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
 /// Takes the ids of all the caller's categories, each once, in their new order. 400 for any other list.
 async fn order(State(state): State<AppState>, caller: Caller, Json(ids): Json<Vec<i64>>) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteMyCategories)?;
+    state.features.require(FeatureType::UserCategories)?;
     let user_id = caller.user_id();
     state
         .db
@@ -220,6 +226,7 @@ async fn add_serie(
     Path((id, serie_id)): Path<(i64, i64)>,
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteMyCategories)?;
+    state.features.require(FeatureType::UserCategories)?;
     let (user_id, visibility) = (caller.user_id(), caller.visibility);
     state
         .db
@@ -256,6 +263,7 @@ async fn remove_serie(
     Path((id, serie_id)): Path<(i64, i64)>,
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteMyCategories)?;
+    state.features.require(FeatureType::UserCategories)?;
     let (user_id, visibility) = (caller.user_id(), caller.visibility);
     state
         .db

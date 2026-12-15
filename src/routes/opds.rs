@@ -14,6 +14,7 @@ use diesel::dsl::sql;
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Text};
 use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::search::{ReadStatus, Search};
 use manax_library::dto::serie::Status;
@@ -110,9 +111,10 @@ fn search_links() -> Vec<opds::Element> {
     ]
 }
 
-async fn catalog(caller: Caller) -> ApiResult<Response> {
+async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
-    let has = |permission| caller.require(permission).is_ok();
+    let persons = state.features.is_enabled(FeatureType::Persons);
+    let has = |permission| caller.require(permission).is_ok() && (permission != Permission::ReadPersons || persons);
     let now = Utc::now();
     let mut entries = vec![
         opds::entry(
@@ -285,6 +287,7 @@ async fn library_series(
 /// role, and its link the series of that person in that role.
 async fn persons_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
     require_all(&caller, &[Permission::ReadSeries, Permission::ReadPersons])?;
+    state.features.require(FeatureType::Persons)?;
     let visibility = caller.visibility;
     // What the age rating of the user hides is no longer a serie of anyone, so nobody is listed for it alone.
     let credits: Vec<(i64, String, i64, String, String, String)> = state
@@ -815,7 +818,11 @@ async fn filtered_series(
     params: &Params,
 ) -> ApiResult<Response> {
     let page = params.page()?;
-    let filter = Filter::parse(params)?;
+    let mut filter = Filter::parse(params)?;
+    if !state.features.is_enabled(FeatureType::Persons) {
+        filter.people.clear();
+        filter.excluded_people.clear();
+    }
     let extra_query = format!("{}{}", order.query_string(), filter.query_string());
     let title = if !filter.text().is_empty() {
         format!("Search: {}", filter.text())
@@ -1033,6 +1040,7 @@ async fn serie_chapters(
     require_all(&caller, &[Permission::ReadSeries, Permission::ReadChapters])?;
     let page = Params::new(query).page()?;
     let visibility = caller.visibility;
+    let with_credits = state.features.is_enabled(FeatureType::Persons);
     let (serie, tag_names, credits, mut chapters) = state
         .db
         .run(move |connection| -> ApiResult<_> {
@@ -1049,18 +1057,22 @@ async fn serie_chapters(
                 .order(tags::id)
                 .select(tags::name)
                 .load(connection)?;
-            let credits: Vec<(String, String, String, String)> = serie_persons::table
-                .inner_join(persons::table)
-                .inner_join(person_roles::table)
-                .filter(serie_persons::serie_id.eq(id))
-                .order((persons::id, person_roles::id))
-                .select((
-                    persons::first_name,
-                    persons::last_name,
-                    persons::pseudonym,
-                    person_roles::name,
-                ))
-                .load(connection)?;
+            let credits: Vec<(String, String, String, String)> = if with_credits {
+                serie_persons::table
+                    .inner_join(persons::table)
+                    .inner_join(person_roles::table)
+                    .filter(serie_persons::serie_id.eq(id))
+                    .order((persons::id, person_roles::id))
+                    .select((
+                        persons::first_name,
+                        persons::last_name,
+                        persons::pseudonym,
+                        person_roles::name,
+                    ))
+                    .load(connection)?
+            } else {
+                Vec::new()
+            };
             let chapters: Vec<ChapterRow> = chapters_table::table
                 .filter(chapters_table::serie_id.eq(id))
                 .order((chapters_table::number, chapters_table::id))

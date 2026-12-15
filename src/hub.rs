@@ -199,11 +199,12 @@ async fn work(inner: Weak<Inner>, mut jobs: mpsc::UnboundedReceiver<Job>, db: Da
             continue;
         }
         let age_rating = features.is_enabled(FeatureType::AgeRating);
+        let credits = features.is_enabled(FeatureType::Persons);
         // Run apart so that a panic is logged and later events still go out.
         let loaded = tokio::spawn({
             let db = db.clone();
             async move {
-                db.run(move |connection| resolve(connection, job, &users, age_rating))
+                db.run(move |connection| resolve(connection, job, &users, age_rating, credits))
                     .await
             }
         })
@@ -269,7 +270,14 @@ fn send(inner: &Inner, outgoing: Outgoing) {
 }
 
 /// Works out what goes to which of the connected users.
-fn resolve(connection: &mut Connection, job: Job, users: &[i64], age_rating: bool) -> Result<Vec<Outgoing>, DbError> {
+/// `credits`: whether the `Persons` feature is on; off, the series sent have no credits.
+fn resolve(
+    connection: &mut Connection,
+    job: Job,
+    users: &[i64],
+    age_rating: bool,
+    credits: bool,
+) -> Result<Vec<Outgoing>, DbError> {
     match job {
         Job::Send(send) => resolve_send(connection, *send, users, age_rating),
         Job::Series { ids, updated } => {
@@ -278,7 +286,7 @@ fn resolve(connection: &mut Connection, job: Job, users: &[i64], age_rating: boo
                 return Ok(Vec::new());
             }
             let audience = AgeRatingAudience::load(connection, age_rating, &users)?;
-            let loaded = load_series(connection, Visibility::Everything, &ids)?;
+            let loaded = load_series(connection, Visibility::Everything, &ids, credits)?;
             series_outgoing(connection, &audience, users, loaded, updated)
         }
         Job::TagUpdated(id) => {

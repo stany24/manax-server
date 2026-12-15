@@ -12,6 +12,7 @@ use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::chapter::NewChapterDto;
 use manax_library::dto::date;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::setting::ImageFormat;
 use manax_library::logging::LogName;
@@ -266,6 +267,9 @@ async fn set_serie_image(
     image: Image,
 ) -> ApiResult<Response> {
     caller.require(Permission::UploadChapter)?;
+    if let Image::Banner = image {
+        state.features.require(FeatureType::Banners)?;
+    }
     let upload = read_file(form, image.invalid()).await?;
     let only_when_absent = headers
         .get(header::IF_NONE_MATCH)
@@ -338,6 +342,7 @@ async fn set_person_poster(
     form: Multipart,
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WritePersons)?;
+    state.features.require(FeatureType::Persons)?;
     let upload = read_file(form, ErrorCode::InvalidPersonPosterData).await?;
     find_person(&state, id).await?;
     let settings = state.settings.current();

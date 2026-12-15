@@ -8,6 +8,7 @@ use axum::extract::State;
 use diesel::dsl::count_star;
 use diesel::prelude::*;
 use diesel::sqlite::Sqlite;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::search::{ReadStatus, Search};
 
@@ -23,9 +24,13 @@ const LIKE_ESCAPE: char = '\\';
 pub async fn search(
     State(state): State<AppState>,
     caller: Caller,
-    Json(search): Json<Search>,
+    Json(mut search): Json<Search>,
 ) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadSeries)?;
+    if !state.features.is_enabled(FeatureType::Persons) {
+        search.included_persons.clear();
+        search.excluded_persons.clear();
+    }
     let visibility = caller.visibility;
     let user_id = caller.user_id();
     let ids = state

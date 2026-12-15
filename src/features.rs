@@ -179,7 +179,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("features.json"),
-            r#"[{"key":3,"value":true},{"key":0,"value":false},{"key":9,"value":true}]"#,
+            r#"[{"key":3,"value":true},{"key":0,"value":false},{"key":99,"value":true}]"#,
         )
         .unwrap();
         let features = Features::load(dir.path()).unwrap();

@@ -111,6 +111,15 @@ fn search_links() -> Vec<opds::Element> {
     ]
 }
 
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/catalog",
+    operation_id = "opds_catalog",
+    tag = "opds",
+    description = "catalog",
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
     let persons = state.features.is_enabled(FeatureType::Persons);
@@ -191,6 +200,15 @@ async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Res
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/opensearch.xml",
+    operation_id = "opds_open_search",
+    tag = "opds",
+    description = "open_search",
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn open_search(caller: Caller) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
     let xml = opds::open_search_description(&href("search?q={searchTerms}"));
@@ -215,6 +233,15 @@ fn simple_feed(id: &str, title: &str, path: &str, entries: Vec<opds::Element>) -
     )
 }
 
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/libraries",
+    operation_id = "opds_libraries_feed",
+    tag = "opds",
+    description = "libraries_feed",
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn libraries_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
     require_all(&caller, &[Permission::ReadSeries, Permission::ReadLibraries])?;
     let visibility = caller.visibility;
@@ -247,6 +274,16 @@ async fn libraries_feed(State(state): State<AppState>, caller: Caller) -> ApiRes
     Ok(simple_feed("urn:manax:libraries", "Libraries", "libraries", entries))
 }
 
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/libraries/{id}",
+    operation_id = "opds_library_series",
+    tag = "opds",
+    description = "library_series",
+    params(("id" = i64, Path)),
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn library_series(
     State(state): State<AppState>,
     caller: Caller,
@@ -285,6 +322,15 @@ async fn library_series(
 
 /// The persons of the series, one entry for each role a person has in any: its title is the name, its `manax:role` the
 /// role, and its link the series of that person in that role.
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/persons",
+    operation_id = "opds_persons_feed",
+    tag = "opds",
+    description = "The persons of the series, one entry for each role a person has in any: its title is the name, its `manax:role` the role, and its link the series of that person in that role.",
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn persons_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
     require_all(&caller, &[Permission::ReadSeries, Permission::ReadPersons])?;
     state.features.require(FeatureType::Persons)?;
@@ -338,6 +384,15 @@ async fn persons_feed(State(state): State<AppState>, caller: Caller) -> ApiResul
     Ok(simple_feed("urn:manax:persons", "People", "persons", entries))
 }
 
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/age-ratings",
+    operation_id = "opds_age_ratings_feed",
+    tag = "opds",
+    description = "age_ratings_feed",
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn age_ratings_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
     require_all(&caller, &[Permission::ReadSeries, Permission::ReadAgeRatings])?;
     let ratings: Vec<(i64, String)> = state
@@ -375,6 +430,15 @@ async fn age_ratings_feed(State(state): State<AppState>, caller: Caller) -> ApiR
     ))
 }
 
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/tags",
+    operation_id = "opds_tags_feed",
+    tag = "opds",
+    description = "tags_feed",
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn tags_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
     require_all(&caller, &[Permission::ReadSeries, Permission::ReadTags])?;
     let visibility = caller.visibility;
@@ -796,6 +860,15 @@ fn with_credits(
     query
 }
 
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/series",
+    operation_id = "opds_all_series",
+    tag = "opds",
+    description = "all_series",
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn all_series(State(state): State<AppState>, caller: Caller, RawQuery(query): RawQuery) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
     let params = Params::new(query);
@@ -804,6 +877,15 @@ async fn all_series(State(state): State<AppState>, caller: Caller, RawQuery(quer
 }
 
 /// The address readers search from: `q` is the text, the other filters work as for the series.
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/search",
+    operation_id = "opds_search",
+    tag = "opds",
+    description = "The address readers search from: `q` is the text, the other filters work as for the series.",
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn search(State(state): State<AppState>, caller: Caller, RawQuery(query): RawQuery) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
     let params = Params::new(query);
@@ -1031,6 +1113,16 @@ const CHAPTER_COLUMNS: (
     chapters_table::last_modification,
 );
 
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/series/{id}",
+    operation_id = "opds_serie_chapters",
+    tag = "opds",
+    description = "serie_chapters",
+    params(("id" = i64, Path)),
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn serie_chapters(
     State(state): State<AppState>,
     caller: Caller,
@@ -1121,6 +1213,16 @@ async fn serie_chapters(
 
 /// One chapter as a feed of its own, for a reader that knows a chapter and needs its pages: the stream link tells how
 /// many there are, which no other part of the catalog does without listing the whole serie.
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/chapters/{id}",
+    operation_id = "opds_chapter_feed",
+    tag = "opds",
+    description = "One chapter as a feed of its own, for a reader that knows a chapter and needs its pages: the stream link tells how many there are, which no other part of the catalog does without listing the whole serie.",
+    params(("id" = i64, Path)),
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn chapter_feed(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Response> {
     require_all(&caller, &[Permission::ReadSeries, Permission::ReadChapters])?;
     let visibility = caller.visibility;
@@ -1160,6 +1262,16 @@ async fn chapter_feed(State(state): State<AppState>, caller: Caller, Path(id): P
 
 /// The archive of the API, saved under the title of the serie: it is typed by users, so it may hold what a file name
 /// cannot.
+#[utoipa::path(
+    get,
+    path = "/opds/v1.2/chapters/{id}/archive",
+    operation_id = "opds_archive",
+    tag = "opds",
+    description = "The archive of the API, saved under the title of the serie: it is typed by users, so it may hold what a file name cannot.",
+    params(("id" = i64, Path)),
+    responses((status = 200)),
+    security(("basic" = [])),
+)]
 async fn archive(
     permit: PagesPermit,
     State(state): State<AppState>,

@@ -73,6 +73,15 @@ fn duplicate(error: DieselError) -> ApiError {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/ranks",
+    operation_id = "ranks_list",
+    tag = "ranks",
+    description = "list",
+    responses((status = 200, body = Vec<RankDto>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<RankDto>>> {
     caller.require(Permission::ReadRanks)?;
     state.features.require(FeatureType::Ranks)?;
@@ -89,6 +98,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 }
 
 /// Returns the id of the new rank. 400 for a blank name, 409 when the name or value is taken.
+#[utoipa::path(
+    post,
+    path = "/api/ranks",
+    operation_id = "ranks_create",
+    tag = "ranks",
+    description = "Returns the id of the new rank. 400 for a blank name, 409 when the name or value is taken.",
+    request_body = RankCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -124,6 +143,17 @@ async fn create(
 }
 
 /// 404 for an unknown rank, 400 for a blank name, 409 when the name or value is taken.
+#[utoipa::path(
+    put,
+    path = "/api/ranks/{id}",
+    operation_id = "ranks_update",
+    tag = "ranks",
+    description = "404 for an unknown rank, 400 for a blank name, 409 when the name or value is taken.",
+    params(("id" = i64, Path)),
+    request_body = RankUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -163,6 +193,16 @@ async fn update(
 
 /// What becomes of the series users gave the rank: removed from their ranking, or moved to the rank just above or below
 /// by value, in one transaction. 404 for an unknown rank, 400 `NoRankToMoveTo` when there is none to move to.
+#[utoipa::path(
+    delete,
+    path = "/api/ranks/{id}",
+    operation_id = "ranks_delete",
+    tag = "ranks",
+    description = "What becomes of the series users gave the rank: removed from their ranking, or moved to the rank just above or below by value, in one transaction. 404 for an unknown rank, 400 `NoRankToMoveTo` when there is none to move to.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(
     State(state): State<AppState>,
     caller: Caller,
@@ -234,6 +274,15 @@ async fn delete(
 }
 
 /// The ranks the caller gave series they may see.
+#[utoipa::path(
+    get,
+    path = "/api/me/ranks",
+    operation_id = "ranks_my_ranks",
+    tag = "ranks",
+    description = "The ranks the caller gave series they may see.",
+    responses((status = 200, body = Vec<UserRankDto>)),
+    security(("bearer" = [])),
+)]
 async fn my_ranks(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<UserRankDto>>> {
     caller.require(Permission::ReadRanks)?;
     state.features.require(FeatureType::Ranks)?;
@@ -262,6 +311,16 @@ async fn my_ranks(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
 }
 
 /// Replaces the rank the caller gave the serie, if any. 404 for an unknown or hidden serie, or an unknown rank.
+#[utoipa::path(
+    post,
+    path = "/api/me/ranks",
+    operation_id = "ranks_set_my_rank",
+    tag = "ranks",
+    description = "Replaces the rank the caller gave the serie, if any. 404 for an unknown or hidden serie, or an unknown rank.",
+    request_body = UserRankCreateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn set_my_rank(
     State(state): State<AppState>,
     caller: Caller,
@@ -300,6 +359,16 @@ async fn set_my_rank(
 }
 
 /// Drops the rank the caller gave the serie; nothing to drop is no error. 404 for an unknown or hidden serie.
+#[utoipa::path(
+    delete,
+    path = "/api/me/ranks/{serie_id}",
+    operation_id = "ranks_remove_my_rank",
+    tag = "ranks",
+    description = "Drops the rank the caller gave the serie; nothing to drop is no error. 404 for an unknown or hidden serie.",
+    params(("serie_id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn remove_my_rank(
     State(state): State<AppState>,
     caller: Caller,

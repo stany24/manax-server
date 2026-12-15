@@ -17,6 +17,16 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/api/filesystem", post(list))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/filesystem",
+    operation_id = "filesystem_list",
+    tag = "save_points",
+    description = "The folders in a folder of the server, hidden ones left out; an empty path for the root. 400 when the path is relative or cannot be read.",
+    request_body = DirectoryRequestDto,
+    responses((status = 200, body = DirectoryListingDto)),
+    security(("bearer" = [])),
+)]
 async fn list(
     State(state): State<AppState>,
     caller: Caller,

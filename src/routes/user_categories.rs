@@ -60,6 +60,15 @@ fn duplicate(error: DieselError) -> ApiError {
 }
 
 /// The caller's categories in their order, each with its series in the order they were added, hidden ones left out.
+#[utoipa::path(
+    get,
+    path = "/api/me/categories",
+    operation_id = "user_categories_list",
+    tag = "user_categories",
+    description = "The caller's categories in their order, each with its series in the order they were added, hidden ones left out.",
+    responses((status = 200, body = Vec<UserCategoryDto>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<UserCategoryDto>>> {
     caller.require(Permission::ReadMyCategories)?;
     state.features.require(FeatureType::UserCategories)?;
@@ -98,6 +107,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 }
 
 /// Returns the id of the new category, placed after the others. 400 for a blank or too long name, 409 when taken.
+#[utoipa::path(
+    post,
+    path = "/api/me/categories",
+    operation_id = "user_categories_create",
+    tag = "user_categories",
+    description = "Returns the id of the new category, placed after the others. 400 for a blank or too long name, 409 when taken.",
+    request_body = UserCategoryCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -135,6 +154,17 @@ async fn create(
 }
 
 /// 404 for a category that is not the caller's, 400 for a blank or too long name, 409 when taken.
+#[utoipa::path(
+    put,
+    path = "/api/me/categories/{id}",
+    operation_id = "user_categories_rename",
+    tag = "user_categories",
+    description = "404 for a category that is not the caller's, 400 for a blank or too long name, 409 when taken.",
+    params(("id" = i64, Path)),
+    request_body = UserCategoryUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn rename(
     State(state): State<AppState>,
     caller: Caller,
@@ -165,6 +195,16 @@ async fn rename(
 }
 
 /// The series stay where they are: only their place in the category goes, hidden ones too.
+#[utoipa::path(
+    delete,
+    path = "/api/me/categories/{id}",
+    operation_id = "user_categories_delete",
+    tag = "user_categories",
+    description = "The series stay where they are: only their place in the category goes, hidden ones too.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteMyCategories)?;
     state.features.require(FeatureType::UserCategories)?;
@@ -188,6 +228,16 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
 }
 
 /// Takes the ids of all the caller's categories, each once, in their new order. 400 for any other list.
+#[utoipa::path(
+    put,
+    path = "/api/me/categories/order",
+    operation_id = "user_categories_order",
+    tag = "user_categories",
+    description = "Takes the ids of all the caller's categories, each once, in their new order. 400 for any other list.",
+    request_body = Vec<i64>,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn order(State(state): State<AppState>, caller: Caller, Json(ids): Json<Vec<i64>>) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteMyCategories)?;
     state.features.require(FeatureType::UserCategories)?;
@@ -220,6 +270,16 @@ async fn order(State(state): State<AppState>, caller: Caller, Json(ids): Json<Ve
 
 /// Does nothing when the serie is in it. 404 for a category that is not the caller's, or a serie that does not exist
 /// or is hidden from them.
+#[utoipa::path(
+    put,
+    path = "/api/me/categories/{id}/series/{serie_id}",
+    operation_id = "user_categories_add_serie",
+    tag = "user_categories",
+    description = "Does nothing when the serie is in it. 404 for a category that is not the caller's, or a serie that does not exist or is hidden from them.",
+    params(("id" = i64, Path), ("serie_id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn add_serie(
     State(state): State<AppState>,
     caller: Caller,
@@ -257,6 +317,16 @@ async fn add_serie(
 
 /// Does nothing when the serie is not in it. 404 for a category that is not the caller's. A serie hidden from the
 /// caller stays, as it stays out of the list.
+#[utoipa::path(
+    delete,
+    path = "/api/me/categories/{id}/series/{serie_id}",
+    operation_id = "user_categories_remove_serie",
+    tag = "user_categories",
+    description = "Does nothing when the serie is not in it. 404 for a category that is not the caller's. A serie hidden from the caller stays, as it stays out of the list.",
+    params(("id" = i64, Path), ("serie_id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn remove_serie(
     State(state): State<AppState>,
     caller: Caller,

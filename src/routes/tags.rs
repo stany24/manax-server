@@ -111,6 +111,15 @@ fn tagged(connection: &mut SqliteConnection, id: i64) -> QueryResult<Vec<i64>> {
         .load(connection)
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/tags",
+    operation_id = "tags_list",
+    tag = "tags",
+    description = "list",
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadTags)?;
     let visibility = caller.visibility;
@@ -126,6 +135,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     Ok(Json(ids))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/tags/{id}",
+    operation_id = "tags_read",
+    tag = "tags",
+    description = "read",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = TagDto)),
+    security(("bearer" = [])),
+)]
 async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<TagDto>> {
     caller.require(Permission::ReadTags)?;
     let visibility = caller.visibility;
@@ -139,6 +158,16 @@ async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
 }
 
 /// Returns the id of the new tag, unrated. 400 for a blank name, 409 when another tag has it.
+#[utoipa::path(
+    post,
+    path = "/api/tags",
+    operation_id = "tags_create",
+    tag = "tags",
+    description = "Returns the id of the new tag, unrated. 400 for a blank name, 409 when another tag has it.",
+    request_body = TagCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -186,6 +215,17 @@ async fn create(
 
 /// An unknown age rating leaves it unrated; a new one rerates its series, hidden ones included. 400 for a blank name,
 /// 404 for a tag hidden from the caller, 409 when another tag has the name.
+#[utoipa::path(
+    put,
+    path = "/api/tags/{id}",
+    operation_id = "tags_update",
+    tag = "tags",
+    description = "An unknown age rating leaves it unrated; a new one rerates its series, hidden ones included. 400 for a blank name, 404 for a tag hidden from the caller, 409 when another tag has the name.",
+    params(("id" = i64, Path)),
+    request_body = TagUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -244,6 +284,16 @@ async fn update(
 }
 
 /// Removes it from every serie, hidden ones included, which are rerated. 404 for a tag hidden from the caller.
+#[utoipa::path(
+    delete,
+    path = "/api/tags/{id}",
+    operation_id = "tags_delete",
+    tag = "tags",
+    description = "Removes it from every serie, hidden ones included, which are rerated. 404 for a tag hidden from the caller.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteTags)?;
     let visibility = caller.visibility;

@@ -39,6 +39,16 @@ fn has_conflicting_relations(relations: &[SerieRelationDto]) -> bool {
 }
 
 /// Returns the id of the new serie, made on the save point chosen by `storage::choose_save_point`.
+#[utoipa::path(
+    post,
+    path = "/api/series",
+    operation_id = "series_create",
+    tag = "series",
+    description = "Returns the id of the new serie, made on the save point chosen by `storage::choose_save_point`.",
+    request_body = SerieCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 pub async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -149,6 +159,17 @@ pub async fn create(
 /// Metadata, tags, alternative titles, a manual age rating, and while the `RelatedSeries` feature is on its relations
 /// and similar series. Tags hidden from the editor stay; credits naming an unknown person or role are dropped. Unless
 /// rated by hand, it is rerated from its tags and library, hidden from the editor or not.
+#[utoipa::path(
+    put,
+    path = "/api/series/{id}",
+    operation_id = "series_update",
+    tag = "series",
+    description = "Metadata, tags, alternative titles, a manual age rating, and while the `RelatedSeries` feature is on its relations and similar series. Tags hidden from the editor stay; credits naming an unknown person or role are dropped. Unless rated by hand, it is rerated from its tags and library, hidden from the editor or not.",
+    params(("id" = i64, Path)),
+    request_body = SerieUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 pub async fn update(
     State(state): State<AppState>,
     caller: Caller,
@@ -381,6 +402,17 @@ fn store_similar(
 
 /// Replaces the relations of a serie and nothing else, so mirroring a relation onto the other side cannot overwrite a
 /// concurrent edit of its metadata.
+#[utoipa::path(
+    put,
+    path = "/api/series/{id}/relations",
+    operation_id = "series_set_relations",
+    tag = "series",
+    description = "Replaces the relations of a serie and nothing else, so mirroring a relation onto the other side cannot overwrite a concurrent edit of its metadata.",
+    params(("id" = i64, Path)),
+    request_body = Vec<SerieRelationDto>,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 pub async fn set_relations(
     State(state): State<AppState>,
     caller: Caller,
@@ -421,6 +453,16 @@ pub async fn set_relations(
 }
 
 /// With its folder: chapters, poster and banner. 503 `ServerBusy` while the folder is held.
+#[utoipa::path(
+    delete,
+    path = "/api/series/{id}",
+    operation_id = "series_delete",
+    tag = "series",
+    description = "With its folder: chapters, poster and banner. 503 `ServerBusy` while the folder is held.",
+    params(("id" = i64, Path)),
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
 pub async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteSeries)?;
     let _folder = state.serie_folders.hold(id).await?;

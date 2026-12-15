@@ -7,6 +7,7 @@ mod issues;
 mod libraries;
 mod notifications;
 mod opds;
+mod openapi;
 pub(crate) mod persons;
 mod ranks;
 mod reads;
@@ -78,7 +79,7 @@ fn docs(development: bool) -> Router<AppState> {
     if !development {
         return Router::new();
     }
-    let document = crate::openapi::ApiDoc::openapi();
+    let document = openapi::ApiDoc::openapi();
     Router::new()
         .route(
             "/openapi/v1.json",
@@ -87,8 +88,5 @@ fn docs(development: bool) -> Router<AppState> {
                 move || async move { axum::Json(document) }
             }),
         )
-        .merge(utoipa_scalar::Scalar::with_url(
-            "/scalar",
-            crate::openapi::ApiDoc::openapi(),
-        ))
+        .merge(utoipa_scalar::Scalar::with_url("/scalar", openapi::ApiDoc::openapi()))
 }

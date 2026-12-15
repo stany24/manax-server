@@ -229,6 +229,15 @@ pub(crate) fn is_visible(connection: &mut SqliteConnection, visibility: Visibili
     Ok(found.is_some())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/series",
+    operation_id = "series_list",
+    tag = "series",
+    description = "list",
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadSeries)?;
     let visibility = caller.visibility;
@@ -245,6 +254,16 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     Ok(Json(ids))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/series/{id}",
+    operation_id = "series_one",
+    tag = "series",
+    description = "one",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = SerieDto)),
+    security(("bearer" = [])),
+)]
 async fn one(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<SerieDto>> {
     caller.require(Permission::ReadSeries)?;
     let visibility = caller.visibility;
@@ -258,6 +277,16 @@ async fn one(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>)
     Ok(Json(serie))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/series/lookup",
+    operation_id = "series_lookup",
+    tag = "series",
+    description = "lookup",
+    request_body = Vec<i64>,
+    responses((status = 200, body = Vec<SerieDto>)),
+    security(("bearer" = [])),
+)]
 async fn lookup(
     State(state): State<AppState>,
     caller: Caller,
@@ -277,6 +306,16 @@ async fn lookup(
 }
 
 /// By number.
+#[utoipa::path(
+    get,
+    path = "/api/series/{id}/chapters",
+    operation_id = "series_chapter_ids",
+    tag = "series",
+    description = "By number.",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
 async fn chapter_ids(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadChapters)?;
     let visibility = caller.visibility;
@@ -297,6 +336,16 @@ async fn chapter_ids(State(state): State<AppState>, caller: Caller, Path(id): Pa
 }
 
 /// By number.
+#[utoipa::path(
+    get,
+    path = "/api/series/{id}/chapter-numbers",
+    operation_id = "series_chapter_numbers",
+    tag = "series",
+    description = "By number.",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = Vec<i64>)),
+    security(("bearer" = [])),
+)]
 async fn chapter_numbers(
     State(state): State<AppState>,
     caller: Caller,
@@ -321,6 +370,16 @@ async fn chapter_numbers(
 }
 
 /// How far the caller read each chapter of the serie, one per chapter started.
+#[utoipa::path(
+    get,
+    path = "/api/series/{id}/reads",
+    operation_id = "series_reads",
+    tag = "series",
+    description = "How far the caller read each chapter of the serie, one per chapter started.",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = Vec<ReadDto>)),
+    security(("bearer" = [])),
+)]
 async fn reads(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<Vec<ReadDto>>> {
     caller.require(Permission::ReadChapterRead)?;
     let visibility = caller.visibility;
@@ -359,6 +418,16 @@ enum Image {
     Banner,
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/series/{id}/poster",
+    operation_id = "series_poster",
+    tag = "series",
+    description = "poster",
+    params(("id" = i64, Path)),
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 pub(super) async fn poster(
     State(state): State<AppState>,
     caller: Caller,
@@ -368,6 +437,16 @@ pub(super) async fn poster(
     image(state, caller, id, headers, Image::Poster).await
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/series/{id}/banner",
+    operation_id = "series_banner",
+    tag = "series",
+    description = "banner",
+    params(("id" = i64, Path)),
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
 async fn banner(
     State(state): State<AppState>,
     caller: Caller,

@@ -1,0 +1,29 @@
+//! The API, end to end: requests through the router, one module per area.
+
+mod access;
+mod age_ratings;
+mod auth;
+mod categories;
+mod chapter_uploads;
+mod chapters;
+mod common;
+mod features;
+mod issues;
+mod libraries;
+mod opds;
+mod persons;
+mod pipeline;
+mod push;
+mod ranks;
+mod reads;
+mod save_point_deletion;
+mod save_points;
+mod serie_links;
+mod series;
+mod settings;
+mod source_plugins;
+mod stats;
+mod tags;
+mod uploads;
+mod users;
+mod volumes;

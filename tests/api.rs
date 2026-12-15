@@ -5079,6 +5079,68 @@ async fn continue_reading_lists_series_in_progress_with_their_next_chapter() {
 }
 
 #[tokio::test]
+async fn progress_counts_the_finished_chapters_of_each_serie_started() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = &owner.access_token;
+    let me = owner.user.id;
+    let progress = |token: String| {
+        let server = &server;
+        async move {
+            let answer = server.call(Method::GET, "/api/me/progress", Some(&token), None).await;
+            assert_eq!(answer.status, StatusCode::OK);
+            answer
+                .json::<Vec<Value>>()
+                .into_iter()
+                .map(|item| {
+                    (
+                        item["serieId"].as_i64().unwrap(),
+                        item["chapters"].as_u64().unwrap(),
+                        item["finished"].as_u64().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(progress(token.clone()).await, []);
+
+    // Three chapters: one finished, one started.
+    let started = server.add_serie("Started", None).await;
+    let started_one = server.add_pages(started, 1, 2).await;
+    let started_two = server.add_pages(started, 2, 3).await;
+    server.add_pages(started, 3, 2).await;
+    server.add_read_at(started_one, me, 1, "2020-01-01T00:00:00Z").await;
+    server.add_read_at(started_two, me, 0, "2020-01-01T00:00:00Z").await;
+    // Never read: left out.
+    let unread = server.add_serie("Unread", None).await;
+    server.add_pages(unread, 1, 2).await;
+    // Another user's reads are not the caller's.
+    let other = server.add_user("other", PASSWORD, "Adult", &[]).await;
+    let theirs = server.add_serie("Theirs", None).await;
+    let theirs_one = server.add_pages(theirs, 1, 2).await;
+    server.add_read_at(theirs_one, other, 1, "2020-01-01T00:00:00Z").await;
+    // Hidden from a kid.
+    let adult = server.add_serie("Adult", Some("Adult")).await;
+    let adult_one = server.add_pages(adult, 1, 2).await;
+    server.add_read_at(adult_one, me, 1, "2020-01-01T00:00:00Z").await;
+
+    assert_eq!(progress(token.clone()).await, [(started, 3, 1), (adult, 1, 1)]);
+
+    let kid = server
+        .add_user(
+            "kid",
+            PASSWORD,
+            "Everyone",
+            &[Permission::ReadChapterRead, Permission::ReadChapters],
+        )
+        .await;
+    server.add_read_at(adult_one, kid, 1, "2020-01-01T00:00:00Z").await;
+    server.add_read_at(started_one, kid, 0, "2020-01-01T00:00:00Z").await;
+    let kid_token = server.sign_in("kid", PASSWORD).await.access_token;
+    assert_eq!(progress(kid_token).await, [(started, 3, 0)]);
+}
+
+#[tokio::test]
 async fn reading_progress_needs_its_permissions() {
     let server = Server::start().await;
     server.sign_in("owner", PASSWORD).await;
@@ -5102,6 +5164,7 @@ async fn reading_progress_needs_its_permissions() {
         (Method::POST, format!("/api/me/reads/before/{chapter}"), None),
         (Method::DELETE, format!("/api/me/reads/{chapter}"), None),
         (Method::GET, "/api/me/continue-reading".to_owned(), None),
+        (Method::GET, "/api/me/progress".to_owned(), None),
     ] {
         server
             .call(method, &uri, Some(&token), body)

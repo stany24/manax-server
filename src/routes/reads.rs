@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::read::{ContinueReadingDto, ReadCreateDto, ReadDto};
+use manax_library::dto::read::{ContinueReadingDto, ReadCreateDto, ReadDto, SerieProgressDto};
 use manax_library::notification::Notification;
 
 use super::chapters::Chapter;
@@ -28,6 +28,7 @@ const MAX_CONTINUE_READING: i64 = 100;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/me/continue-reading", get(continue_reading))
+        .route("/api/me/progress", get(progress))
         .route("/api/me/reads", post(read))
         .route("/api/me/reads/before/{id}", post(read_previous))
         .route("/api/me/reads/{id}", delete(unread))
@@ -280,6 +281,46 @@ async fn continue_reading(
                     Some(ContinueReadingDto { chapter, read })
                 })
                 .collect();
+            Ok(items)
+        })
+        .await?;
+    Ok(Json(items))
+}
+
+/// How far the caller is in each visible serie they started (a chapter read, even one page): its chapters, and how
+/// many of them are finished. Series without a read are left out.
+async fn progress(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<SerieProgressDto>>> {
+    caller.require(Permission::ReadChapterRead)?;
+    caller.require(Permission::ReadChapters)?;
+    let visibility = caller.visibility;
+    let user_id = caller.user_id();
+    let items = state
+        .db
+        .run(move |connection| -> ApiResult<Vec<SerieProgressDto>> {
+            let read: Vec<(i64, i64, i64)> = reads::table
+                .inner_join(chapters::table)
+                .filter(reads::user_id.eq(user_id))
+                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+                .select((chapters::serie_id, reads::page, chapters::number_of_pages))
+                .load(connection)?;
+            let mut finished: HashMap<i64, u32> = HashMap::new();
+            for (serie_id, page, pages) in read {
+                *finished.entry(serie_id).or_default() += u32::from(page >= last_page(pages));
+            }
+            let counts: Vec<(i64, i64)> = chapters::table
+                .filter(chapters::serie_id.eq_any(finished.keys().copied().collect::<Vec<_>>()))
+                .group_by(chapters::serie_id)
+                .select((chapters::serie_id, diesel::dsl::count_star()))
+                .load(connection)?;
+            let mut items: Vec<SerieProgressDto> = counts
+                .into_iter()
+                .map(|(serie_id, count)| SerieProgressDto {
+                    serie_id,
+                    chapters: count as u32,
+                    finished: finished.get(&serie_id).copied().unwrap_or_default(),
+                })
+                .collect();
+            items.sort_by_key(|item| item.serie_id);
             Ok(items)
         })
         .await?;

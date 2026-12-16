@@ -36,8 +36,6 @@ use crate::error::ApiError;
 use crate::pipeline;
 use crate::state::AppState;
 
-/// Most ids a lookup takes at once.
-const MAX_LOOKUP: usize = 1000;
 /// How long a chapter or image upload has to answer, its body read included: 300 MB at about 170 kB/s.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 

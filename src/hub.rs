@@ -24,11 +24,9 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use crate::db::{Connection, Database, DbError};
 use crate::features::Features;
-use crate::routes::persons::load_persons;
-use crate::routes::series::load_series;
-use crate::routes::tags::load_tag;
 use crate::schema::{age_ratings, chapters, libraries, series, tags, user_permissions, users};
-use crate::visibility::Visibility;
+use crate::serie::{load_persons, load_series, load_tag};
+use crate::visibility::{ReadContext, Visibility};
 
 /// Frames a connection may have waiting before it is closed.
 const BACKLOG: usize = 256;
@@ -199,12 +197,13 @@ async fn work(inner: Weak<Inner>, mut jobs: mpsc::UnboundedReceiver<Job>, db: Da
             continue;
         }
         let age_rating = features.is_enabled(FeatureType::AgeRating);
-        let credits = features.is_enabled(FeatureType::Persons);
+        // For the whole audience: each reader's cut is made from it.
+        let context = ReadContext::new(Visibility::Everything, &features);
         // Run apart so that a panic is logged and later events still go out.
         let loaded = tokio::spawn({
             let db = db.clone();
             async move {
-                db.run(move |connection| resolve(connection, job, &users, age_rating, credits))
+                db.run(move |connection| resolve(connection, job, &users, age_rating, context))
                     .await
             }
         })
@@ -270,13 +269,13 @@ fn send(inner: &Inner, outgoing: Outgoing) {
 }
 
 /// Works out what goes to which of the connected users.
-/// `credits`: whether the `Persons` feature is on; off, the series sent have no credits.
+/// `context`: what series are loaded with, before they are cut per reader.
 fn resolve(
     connection: &mut Connection,
     job: Job,
     users: &[i64],
     age_rating: bool,
-    credits: bool,
+    context: ReadContext,
 ) -> Result<Vec<Outgoing>, DbError> {
     match job {
         Job::Send(send) => resolve_send(connection, *send, users, age_rating),
@@ -286,7 +285,7 @@ fn resolve(
                 return Ok(Vec::new());
             }
             let audience = AgeRatingAudience::load(connection, age_rating, &users)?;
-            let loaded = load_series(connection, Visibility::Everything, &ids, credits)?;
+            let loaded = load_series(connection, &context, &ids)?;
             series_outgoing(connection, &audience, users, loaded, updated)
         }
         Job::TagUpdated(id) => {

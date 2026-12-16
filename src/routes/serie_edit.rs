@@ -14,21 +14,19 @@ use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::{SerieCreateDto, SerieRelationDto, SerieUpdateDto, Status};
 use manax_library::logging::LogName;
-use manax_library::notification::Notification;
 
-use super::age_ratings::{SeriesToRate, refresh_series};
-use super::persons::store_serie_persons;
-use super::series::{is_visible, similar_pairs};
-use super::tags::store_serie_tags;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
-use crate::hub::Audience;
+use crate::files;
 use crate::logging::sanitize;
 use crate::schema::{age_ratings, alternative_titles, libraries, save_points, serie_relations, series, similar_series};
+use crate::serie::{
+    SerieChange, SeriesToRate, is_visible, refresh_series, serie_changed, similar_pairs, store_serie_persons,
+    store_serie_tags,
+};
 use crate::state::AppState;
 use crate::storage::{self, SERIE_FOLDER_WAIT};
 use crate::visibility::{Visibility, visible_libraries, visible_serie_ids, visible_series};
-use crate::{files, issues};
 
 /// A serie named twice with two different types: a pair of series stands in one relation only.
 fn has_conflicting_relations(relations: &[SerieRelationDto]) -> bool {
@@ -147,7 +145,7 @@ pub async fn create(
         caller.log_name(),
         LogName::serie(id, sanitize(&title))
     );
-    state.hub.serie_created(id);
+    serie_changed(&state, SerieChange::Created(id)).await;
     Ok((
         StatusCode::CREATED,
         [(axum::http::header::LOCATION, format!("/api/series/{id}"))],
@@ -177,9 +175,9 @@ pub async fn update(
     Json(update): Json<SerieUpdateDto>,
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteSeries)?;
-    let visibility = caller.visibility;
+    let context = caller.read_context(&state.features);
+    let visibility = context.visibility;
     let update_links = state.features.is_enabled(FeatureType::RelatedSeries);
-    let update_credits = state.features.is_enabled(FeatureType::Persons);
     let title = update.title.clone();
     let (changed_similar, changed_persons) = state
         .db
@@ -191,7 +189,7 @@ pub async fn update(
                 if update.title.trim().is_empty() || has_conflicting_relations(&update.relations) {
                     return Err(ApiError::bad_request(ErrorCode::InvalidSerieData));
                 }
-                let changed_persons = if update_credits {
+                let changed_persons = if context.credits {
                     store_serie_persons(connection, id, &update.persons)?
                 } else {
                     Vec::new()
@@ -207,15 +205,12 @@ pub async fn update(
         caller.log_name(),
         LogName::serie(id, sanitize(&title))
     );
-    issues::serie_changed(&state, id).await;
-    // Similarity is symmetric, so the series on the other side of an added or removed link changed too.
-    state
-        .hub
-        .series_updated([id].into_iter().chain(changed_similar).collect());
-    // Their credits list the serie.
-    for person in changed_persons {
-        state.hub.person_updated(person);
-    }
+    let change = SerieChange::Updated {
+        id,
+        similar: changed_similar,
+        persons: changed_persons,
+    };
+    serie_changed(&state, change).await;
     Ok(StatusCode::OK)
 }
 
@@ -448,7 +443,12 @@ pub async fn set_relations(
         })
         .await?;
     tracing::info!("{} set {count} relations on serie {id}", caller.log_name());
-    state.hub.series_updated(vec![id]);
+    let change = SerieChange::Updated {
+        id,
+        similar: Vec::new(),
+        persons: Vec::new(),
+    };
+    serie_changed(&state, change).await;
     Ok(StatusCode::OK)
 }
 
@@ -500,10 +500,7 @@ pub async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Pat
         LogName::serie(id, sanitize(&title)),
         LogName::path(folder.to_string_lossy())
     );
-    state.hub.notify(
-        Audience::Permission(Permission::ReadSeries),
-        Notification::SerieDeleted(id),
-    );
+    serie_changed(&state, SerieChange::Deleted(id)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

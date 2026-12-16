@@ -15,11 +15,11 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::serie_link::{SerieLinkCandidateDto, SerieLinkDto};
 use manax_library::logging::LogName;
 
-use super::series::is_visible;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::logging::sanitize;
 use crate::schema::{alternative_titles, chapters, serie_links, series};
+use crate::serie::is_visible;
 use crate::state::AppState;
 use crate::visibility::{visible_serie_ids, visible_series};
 

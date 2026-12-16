@@ -16,12 +16,12 @@ use manax_library::dto::volume::{SerieVolumesEditDto, VolumeCreateDto, VolumeDto
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
-use super::series::is_visible;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Hub, Rated};
 use crate::logging::sanitize;
 use crate::schema::volumes;
+use crate::serie::is_visible;
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_serie_ids};
 

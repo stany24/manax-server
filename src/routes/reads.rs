@@ -15,11 +15,11 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::read::{ContinueReadingDto, ReadCreateDto, ReadDto, SerieProgressDto};
 use manax_library::notification::Notification;
 
-use super::chapters::Chapter;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::schema::{chapters, reads};
+use crate::serie::Chapter;
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_serie_ids};
 

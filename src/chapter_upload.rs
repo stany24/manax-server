@@ -18,8 +18,8 @@ use crate::files;
 use crate::hub::{Audience, Rated};
 use crate::images::{self, CheckedChapter};
 use crate::issues::set_chapter_issue;
-use crate::routes::chapters::Chapter;
 use crate::schema::{chapters, save_points, series};
+use crate::serie::{Chapter, SerieChange, serie_changed};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_series};
 
@@ -86,7 +86,7 @@ pub(crate) async fn add(state: &AppState, uploader_id: i64, chapter: NewChapterD
     state
         .hub
         .notify(readers(serie_id), Notification::ChapterAdded(added.into_dto()));
-    state.hub.series_updated(vec![serie_id]);
+    serie_changed(state, SerieChange::Chapters(serie_id)).await;
     Ok(())
 }
 
@@ -142,6 +142,7 @@ pub(crate) async fn replace(
     state
         .hub
         .notify(readers(serie_id), Notification::ChapterUpdated(replaced.into_dto()));
+    serie_changed(state, SerieChange::Chapters(serie_id)).await;
     Ok(())
 }
 
@@ -165,18 +166,24 @@ async fn check(state: &AppState, archive: Bytes) -> ApiResult<(CheckedChapter, B
 /// Raises or clears the issue of a chapter whose narrowest page is `min_page_width` wide.
 async fn raise_too_small(state: &AppState, chapter_id: i64, min_page_width: u32) -> ApiResult<()> {
     let min = state.settings.current().min_chapter_width;
-    state
+    let changed = state
         .db
-        .run(move |connection| -> ApiResult<()> {
-            set_chapter_issue(
+        .run(move |connection| -> ApiResult<bool> {
+            Ok(set_chapter_issue(
                 connection,
                 chapter_id,
                 IssueChapterAutomaticType::ImageTooSmall,
                 min_page_width < min,
-            )?;
-            Ok(())
+            )?)
         })
-        .await
+        .await?;
+    if changed {
+        state.hub.notify(
+            Audience::Permission(Permission::ReadAllIssues),
+            Notification::AutomaticChapterIssuesChanged(IssueChapterAutomaticType::ImageTooSmall),
+        );
+    }
+    Ok(())
 }
 
 fn save_point_of(connection: &mut Connection, serie_id: i64) -> ApiResult<String> {

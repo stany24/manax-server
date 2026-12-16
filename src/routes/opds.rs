@@ -1131,8 +1131,8 @@ async fn serie_chapters(
 ) -> ApiResult<Response> {
     require_all(&caller, &[Permission::ReadSeries, Permission::ReadChapters])?;
     let page = Params::new(query).page()?;
-    let visibility = caller.visibility;
-    let with_credits = state.features.is_enabled(FeatureType::Persons);
+    let context = caller.read_context(&state.features);
+    let visibility = context.visibility;
     let (serie, tag_names, credits, mut chapters) = state
         .db
         .run(move |connection| -> ApiResult<_> {
@@ -1149,7 +1149,7 @@ async fn serie_chapters(
                 .order(tags::id)
                 .select(tags::name)
                 .load(connection)?;
-            let credits: Vec<(String, String, String, String)> = if with_credits {
+            let credits: Vec<(String, String, String, String)> = if context.credits {
                 serie_persons::table
                     .inner_join(persons::table)
                     .inner_join(person_roles::table)

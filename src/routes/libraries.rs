@@ -14,12 +14,12 @@ use manax_library::dto::permission::Permission;
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
-use super::age_ratings::{SeriesToRate, refresh_series};
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
 use crate::logging::sanitize;
 use crate::schema::{age_ratings, libraries, series};
+use crate::serie::{SeriesToRate, refresh_series};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_libraries, visible_series};
 

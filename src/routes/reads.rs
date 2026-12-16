@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::read::{ContinueReadingDto, ReadCreateDto, ReadDto, SerieProgressDto};
+use manax_library::dto::read::{ContinueReadingDto, ReadCreateDto, ReadDto, SerieProgressDto, is_finished, last_page};
 use manax_library::notification::Notification;
 
 use crate::auth::Caller;
@@ -34,9 +34,9 @@ pub fn routes() -> Router<AppState> {
         .route("/api/me/reads/{id}", delete(unread))
 }
 
-/// The reader records the page shown at the top, so the last one is how a finished chapter looks.
-fn last_page(number_of_pages: i64) -> i64 {
-    (number_of_pages - 1).max(0)
+/// A stored page or count of pages, as the library's finished-chapter rule takes it. Neither is negative.
+pub(super) fn unsigned(column: i64) -> u32 {
+    u32::try_from(column).unwrap_or(0)
 }
 
 /// The visible chapter's serie, number and number of pages.
@@ -96,19 +96,19 @@ async fn read(State(state): State<AppState>, caller: Caller, Json(create): Json<
         .run(move |connection| {
             connection.immediate_transaction(|connection| -> ApiResult<Option<ReadDto>> {
                 let (_, _, pages) = visible_chapter(connection, visibility, create.chapter_id)?;
-                let last = last_page(pages);
+                let pages = unsigned(pages);
                 let existing: Option<i64> = reads::table
                     .find((create.chapter_id, user_id))
                     .select(reads::page)
                     .first(connection)
                     .optional()?;
                 // A finished chapter stays finished, with the date it was read on, until it is marked as unread.
-                if existing.is_some_and(|page| page >= last) {
+                if existing.is_some_and(|page| is_finished(unsigned(page), pages)) {
                     return Ok(None);
                 }
                 let now = Utc::now();
                 let date = create.date.filter(|date| *date < now).unwrap_or(now);
-                let page = i64::from(create.page).min(last);
+                let page = i64::from(create.page.min(last_page(pages)));
                 store(connection, user_id, create.chapter_id, page, date).map(Some)
             })
         })
@@ -151,11 +151,17 @@ async fn read_previous(State(state): State<AppState>, caller: Caller, Path(id): 
                 let now = Utc::now();
                 let mut changed = Vec::new();
                 for (chapter_id, pages, page) in previous {
-                    let last = last_page(pages);
-                    if page.is_some_and(|page| page >= last) {
+                    let pages = unsigned(pages);
+                    if page.is_some_and(|page| is_finished(unsigned(page), pages)) {
                         continue;
                     }
-                    changed.push(store(connection, user_id, chapter_id, last, now)?);
+                    changed.push(store(
+                        connection,
+                        user_id,
+                        chapter_id,
+                        i64::from(last_page(pages)),
+                        now,
+                    )?);
                 }
                 Ok(changed)
             })
@@ -353,7 +359,7 @@ async fn progress(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
                 .load(connection)?;
             let mut finished: HashMap<i64, u32> = HashMap::new();
             for (serie_id, page, pages) in read {
-                *finished.entry(serie_id).or_default() += u32::from(page >= last_page(pages));
+                *finished.entry(serie_id).or_default() += u32::from(is_finished(unsigned(page), unsigned(pages)));
             }
             let counts: Vec<(i64, i64)> = chapters::table
                 .filter(chapters::serie_id.eq_any(finished.keys().copied().collect::<Vec<_>>()))

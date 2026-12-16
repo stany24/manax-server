@@ -14,11 +14,12 @@ use diesel::dsl::count_star;
 use diesel::prelude::*;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::rank::RankDto;
-use manax_library::dto::read::ReadDto;
+use manax_library::dto::read::{ReadDto, is_finished};
 use manax_library::dto::stats::{RankCountDto, ServerStatsDto, UserStatsDto};
 
 use crate::auth::Caller;
 use crate::error::ApiResult;
+use crate::routes::reads::unsigned;
 use crate::schema::{chapters, ranks, reads, save_points, series, user_ranks, users};
 use crate::state::AppState;
 use crate::storage::{deletion, disk};
@@ -74,13 +75,12 @@ async fn self_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<
                 ))
                 .load(connection)?;
 
-            // A chapter is read once the reader stopped on its last page, as the page is 0-based.
             let mut chapters_read = 0;
             // Per started serie: chapters read.
             let mut started: HashMap<i64, i64> = HashMap::new();
             for &(_, page, _, serie_id, pages) in &given {
                 let read = started.entry(serie_id).or_default();
-                if page + 1 >= pages {
+                if is_finished(unsigned(page), unsigned(pages)) {
                     *read += 1;
                     chapters_read += 1;
                 }

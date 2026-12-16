@@ -11,7 +11,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::volume::{SerieVolumesEditDto, VolumeCreateDto, VolumeDto, VolumeUpdateDto, volume_range};
 use manax_library::logging::LogName;
@@ -137,8 +136,7 @@ async fn serie_volumes(
     caller: Caller,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Vec<VolumeDto>>> {
-    caller.require(Permission::ReadVolumes)?;
-    state.features.require(FeatureType::Volumes)?;
+    caller.allow(&state.features, Permission::ReadVolumes)?;
     let visibility = caller.visibility;
     let volumes = state
         .db
@@ -180,8 +178,7 @@ async fn edit_serie_volumes(
     Path(serie_id): Path<i64>,
     Json(edit): Json<SerieVolumesEditDto>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteVolumes)?;
-    state.features.require(FeatureType::Volumes)?;
+    caller.allow(&state.features, Permission::WriteVolumes)?;
     if !edit.deleted.is_empty() {
         caller.require(Permission::DeleteVolumes)?;
     }
@@ -282,8 +279,7 @@ async fn edit_serie_volumes(
     security(("bearer" = [])),
 )]
 async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<VolumeDto>> {
-    caller.require(Permission::ReadVolumes)?;
-    state.features.require(FeatureType::Volumes)?;
+    caller.allow(&state.features, Permission::ReadVolumes)?;
     let visibility = caller.visibility;
     let volume = state
         .db
@@ -308,8 +304,7 @@ async fn create(
     caller: Caller,
     Json(wanted): Json<VolumeCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
-    caller.require(Permission::WriteVolumes)?;
-    state.features.require(FeatureType::Volumes)?;
+    caller.allow(&state.features, Permission::WriteVolumes)?;
     let visibility = caller.visibility;
     let volume = state
         .db
@@ -368,8 +363,7 @@ async fn update(
     Path(id): Path<i64>,
     Json(wanted): Json<VolumeUpdateDto>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteVolumes)?;
-    state.features.require(FeatureType::Volumes)?;
+    caller.allow(&state.features, Permission::WriteVolumes)?;
     let visibility = caller.visibility;
     let volume = state
         .db
@@ -410,8 +404,7 @@ async fn update(
     security(("bearer" = [])),
 )]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    caller.require(Permission::DeleteVolumes)?;
-    state.features.require(FeatureType::Volumes)?;
+    caller.allow(&state.features, Permission::DeleteVolumes)?;
     let visibility = caller.visibility;
     let volume = state
         .db

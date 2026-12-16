@@ -2,10 +2,13 @@
 
 pub mod deletion;
 pub mod disk;
+pub mod id_locks;
+pub mod serie_files;
 pub mod serie_folders;
 
 use std::path::Path;
 
+pub use id_locks::IdLocks;
 pub use serie_folders::{SERIE_FOLDER_WAIT, SerieFolder, SerieFolders};
 
 /// The save point for a new serie, by id, among these `(id, path)`: the one on the disk with the most free space for

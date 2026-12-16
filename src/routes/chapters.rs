@@ -20,7 +20,8 @@ use crate::rate_limit::PagesPermit;
 use crate::schema::{chapters, save_points, series};
 use crate::serie::{Chapter, MAX_LOOKUP, SerieChange, serie_changed};
 use crate::state::AppState;
-use crate::visibility::visible_serie_ids;
+use crate::storage::serie_files::SerieLocation;
+use crate::visibility::{Visibility, visible_serie_ids};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -136,12 +137,7 @@ async fn chapter_file(state: &AppState, caller: &Caller, id: i64) -> ApiResult<P
                 .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
         })
         .await?;
-    Ok(files::chapter(
-        &save_point,
-        serie_id,
-        number,
-        state.settings.current().archive_format,
-    ))
+    Ok(SerieLocation::new(save_point, serie_id).chapter(number, state.settings.current().archive_format))
 }
 
 fn page_error(chapter: i64, error: PageError) -> ApiError {
@@ -207,28 +203,32 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
                 .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
         })
         .await?;
-    let _folder = state.serie_folders.hold(serie_id).await?;
-    // Looked up once the folder is held: the serie may have moved to another save point meanwhile.
-    let path = chapter_file(&state, &caller, id).await?;
-    let number: i64 = state
+    let held = state.serie_folders.hold(serie_id).await?;
+    let (serie, number) = state
         .db
-        .run(move |connection| -> ApiResult<i64> {
-            diesel::delete(chapters::table.find(id))
-                .returning(chapters::number)
-                .get_result(connection)
+        .run(move |connection| -> ApiResult<_> {
+            // Looked up again once the folder is held: the chapter may be gone.
+            let number: i64 = chapters::table
+                .find(id)
+                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+                .select(chapters::number)
+                .first(connection)
                 .optional()?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
+                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
+            // Located before the row goes: a failure leaves the chapter whole.
+            let serie = held.locate(connection, Visibility::Everything)?;
+            diesel::delete(chapters::table.find(id)).execute(connection)?;
+            Ok((serie, number))
         })
         .await?;
-    match tokio::fs::remove_file(&path).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => tracing::error!(
+    let format = state.settings.current().archive_format;
+    if let Err(error) = serie.remove_chapter(number, format).await {
+        tracing::error!(
             chapter = id,
             %error,
             "deleting {} failed",
-            LogName::path(path.to_string_lossy())
-        ),
+            LogName::path(serie.chapter(number, format).to_string_lossy())
+        );
     }
     tracing::info!(
         "{} deleted chapter {number} of serie {serie_id} ({id})",

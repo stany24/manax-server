@@ -17,7 +17,6 @@ use manax_library::logging::LogName;
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
-use crate::files;
 use crate::logging::sanitize;
 use crate::schema::{age_ratings, alternative_titles, libraries, save_points, serie_relations, series, similar_series};
 use crate::serie::{
@@ -111,7 +110,7 @@ pub async fn create(
         .await?;
 
     // Made where the serie is once its folder is held: it may have been moved off a save point being deleted.
-    let Some(_folder) = state.serie_folders.try_acquire(id, SERIE_FOLDER_WAIT).await else {
+    let Some(folder) = state.serie_folders.try_acquire(id, SERIE_FOLDER_WAIT).await else {
         // Undone, so that trying again does not create it twice.
         state
             .db
@@ -121,23 +120,22 @@ pub async fn create(
             .await?;
         return Err(ApiError::busy());
     };
-    let current: Option<String> = state
+    // Held to the end of the request.
+    let created = state
         .db
         .run(move |connection| -> ApiResult<_> {
             // Whatever its rating: the caller just made it.
-            Ok(visible_series(Visibility::Everything)
-                .inner_join(save_points::table)
-                .filter(series::id.eq(id))
-                .select(save_points::path)
-                .first(connection)
-                .optional()?)
+            match folder.locate(connection, Visibility::Everything) {
+                Ok(serie) => Ok(Some(serie)),
+                Err(error) if error.code == ErrorCode::SerieDoesNotExist => Ok(None),
+                Err(error) => Err(error),
+            }
         })
         .await?;
-    if let Some(save_point) = current {
-        let folder = files::serie_folder(&save_point, id);
-        if let Err(error) = tokio::fs::create_dir_all(&folder).await {
-            tracing::error!(serie = id, %error, "creating the serie folder failed");
-        }
+    if let Some(serie) = &created
+        && let Err(error) = serie.create_folder().await
+    {
+        tracing::error!(serie = id, %error, "creating the serie folder failed");
     }
 
     tracing::info!(
@@ -465,34 +463,30 @@ pub async fn set_relations(
 )]
 pub async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteSeries)?;
-    let _folder = state.serie_folders.hold(id).await?;
+    let held = state.serie_folders.hold(id).await?;
     let visibility = caller.visibility;
-    let (title, save_point) = state
+    let (title, serie) = state
         .db
-        .run(move |connection| -> ApiResult<(String, String)> {
-            connection.immediate_transaction(|connection| {
-                let found: (String, String) = visible_series(visibility)
-                    .inner_join(save_points::table)
+        .run(move |connection| -> ApiResult<_> {
+            connection.immediate_transaction(|connection| -> ApiResult<_> {
+                let serie = held.locate(connection, visibility)?;
+                let title: String = visible_series(visibility)
                     .filter(series::id.eq(id))
-                    .select((series::title, save_points::path))
-                    .first(connection)
-                    .optional()?
-                    .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))?;
+                    .select(series::title)
+                    .first(connection)?;
                 diesel::delete(series::table.find(id)).execute(connection)?;
-                Ok(found)
+                Ok((title, serie))
             })
         })
         .await?;
-    let folder = files::serie_folder(&save_point, id);
-    match tokio::fs::remove_dir_all(&folder).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => tracing::error!(
+    let folder = serie.folder();
+    if let Err(error) = serie.remove_folder().await {
+        tracing::error!(
             serie = id,
             %error,
             "deleting {} failed",
             LogName::path(folder.to_string_lossy())
-        ),
+        );
     }
     tracing::info!(
         "{} deleted serie {id} ({}) and {}",

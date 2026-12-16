@@ -10,6 +10,7 @@ use axum::http::header;
 use diesel::prelude::*;
 use http_body_util::BodyExt;
 use manax_library::ErrorCode;
+use manax_library::api::ManaxApi;
 use manax_library::dto::feature::Feature;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
@@ -30,6 +31,8 @@ use manax_server::schema::save_points;
 use manax_server::schema::series;
 use manax_server::schema::user_permissions;
 use manax_server::schema::users;
+use manax_server::server;
+use manax_server::server::Limits;
 use manax_server::settings::Settings;
 use manax_server::storage::SerieFolders;
 use serde_json::Value;
@@ -193,6 +196,26 @@ impl Server {
 
     pub(crate) async fn sign_in(&self, username: &str, password: &str) -> UserLoginResultDto {
         self.login(username, password).await.json()
+    }
+
+    /// The library's client, signed in, on a served router.
+    pub(crate) async fn client(&self, username: &str, password: &str) -> ManaxApi {
+        let api = ManaxApi::new(&self.listen().await.to_string()).unwrap();
+        api.login(username, password).await.unwrap();
+        api
+    }
+
+    /// Serves the router on a loopback port, for the clients that need a real connection.
+    pub(crate) async fn listen(&self) -> SocketAddr {
+        self.listen_with(Limits::default()).await
+    }
+
+    pub(crate) async fn listen_with(&self, limits: Limits) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let serving = server::serve(listener, self.app.clone(), limits, Vec::new(), std::future::pending());
+        tokio::spawn(serving);
+        address
     }
 
     pub(crate) async fn rating(&self, name: &str) -> i64 {

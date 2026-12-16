@@ -40,6 +40,8 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 futures-util = "0.3"
 http-body-util = "0.1.5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# The library's API client, run against the router (tests/api/client.rs).
+manax-library = { path = "../manax-library", default-features = false, features = ["openapi", "client"] }
 serde = "1.0.230"
 tempfile = "3.27.0"
 tokio-tungstenite = "0.30.0"

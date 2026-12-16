@@ -13,7 +13,6 @@ use manax_server::hub::MAX_CONNECTIONS_PER_USER;
 use manax_server::hub::Rated;
 use manax_server::schema::libraries;
 use manax_server::schema::series;
-use manax_server::server;
 use manax_server::server::Limits;
 use serde_json::Value;
 use serde_json::json;
@@ -26,19 +25,6 @@ use crate::common::{PASSWORD, Server, png};
 pub(crate) type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 impl Server {
-    /// Serves the router on a loopback port, for the clients that need a real connection.
-    pub(crate) async fn listen(&self) -> SocketAddr {
-        self.listen_with(Limits::default()).await
-    }
-
-    pub(crate) async fn listen_with(&self, limits: Limits) -> SocketAddr {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let serving = server::serve(listener, self.app.clone(), limits, Vec::new(), std::future::pending());
-        tokio::spawn(serving);
-        address
-    }
-
     pub(crate) async fn add_library(&self, rating: &str) -> i64 {
         let rating = self.rating(rating).await;
         self.db

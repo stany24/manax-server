@@ -6,6 +6,7 @@ mod auth;
 mod categories;
 mod chapter_uploads;
 mod chapters;
+mod client;
 mod common;
 mod features;
 mod issues;

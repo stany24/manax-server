@@ -12,16 +12,14 @@ use manax_library::dto::issue::IssueChapterAutomaticType;
 use manax_library::dto::permission::Permission;
 use manax_library::notification::Notification;
 
-use crate::db::Connection;
 use crate::error::{ApiError, ApiResult};
-use crate::files;
 use crate::hub::{Audience, Rated};
 use crate::images::{self, CheckedChapter};
 use crate::issues::set_chapter_issue;
-use crate::schema::{chapters, save_points, series};
+use crate::schema::{chapters, series};
 use crate::serie::{Chapter, SerieChange, serie_changed};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_series};
+use crate::visibility::Visibility;
 
 /// Adds the chapter to its serie.
 pub(crate) async fn add(state: &AppState, uploader_id: i64, chapter: NewChapterDto, archive: Bytes) -> ApiResult<()> {
@@ -34,13 +32,7 @@ pub(crate) async fn add(state: &AppState, uploader_id: i64, chapter: NewChapterD
     let added = state
         .db
         .run(move |connection| -> ApiResult<Chapter> {
-            let _held = held;
-            let path = files::chapter(
-                &save_point_of(connection, serie_id)?,
-                serie_id,
-                i64::from(number),
-                settings.archive_format,
-            );
+            let serie = held.locate(connection, Visibility::Everything)?;
             let now = Utc::now();
             let creation = not_later(chapter.creation, now).unwrap_or(now);
             let last_modification = not_later(chapter.last_modification, now).unwrap_or(now);
@@ -60,7 +52,7 @@ pub(crate) async fn add(state: &AppState, uploader_id: i64, chapter: NewChapterD
                 .returning(Chapter::as_returning())
                 .get_result::<Chapter>(connection)
                 .map_err(ApiError::taken(ErrorCode::ChapterAlreadyExists))?;
-            if let Err(error) = files::write_atomically(&path, &archive) {
+            if let Err(error) = serie.write_chapter(i64::from(number), settings.archive_format, &archive) {
                 tracing::error!(serie = serie_id, number, %error, "writing the chapter failed");
                 diesel::delete(chapters::table.find(added.id)).execute(connection)?;
                 return Err(ApiError::internal());
@@ -105,22 +97,17 @@ pub(crate) async fn replace(
     let replaced = state
         .db
         .run(move |connection| -> ApiResult<Chapter> {
-            let _held = held;
-            // Looked up once the folder is held: the chapter may be gone, the serie moved to another save point.
+            // Looked up once the folder is held: the chapter may be gone.
             let creation = chapters::table
                 .find(chapter_id)
                 .select(chapters::creation)
                 .first::<DateTime<Utc>>(connection)
                 .optional()?
                 .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
-            let path = files::chapter(
-                &save_point_of(connection, serie_id)?,
-                serie_id,
-                i64::from(number),
-                settings.archive_format,
-            );
+            let serie = held.locate(connection, Visibility::Everything)?;
             // The previous file survives until the new one is complete.
-            files::write_atomically(&path, &archive).map_err(|error| {
+            let written = serie.write_chapter(i64::from(number), settings.archive_format, &archive);
+            written.map_err(|error| {
                 tracing::error!(serie = serie_id, number, %error, "writing the chapter failed");
                 ApiError::internal()
             })?;
@@ -184,16 +171,6 @@ async fn raise_too_small(state: &AppState, chapter_id: i64, min_page_width: u32)
         );
     }
     Ok(())
-}
-
-fn save_point_of(connection: &mut Connection, serie_id: i64) -> ApiResult<String> {
-    visible_series(Visibility::Everything)
-        .filter(series::id.eq(serie_id))
-        .inner_join(save_points::table)
-        .select(save_points::path)
-        .first(connection)
-        .optional()?
-        .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))
 }
 
 /// The given date, none when later than now.

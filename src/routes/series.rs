@@ -15,9 +15,10 @@ use super::{serie_edit, serie_search};
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
-use crate::schema::{chapters, reads, save_points, series};
+use crate::schema::{chapters, reads, series};
 use crate::serie::{MAX_LOOKUP, is_visible, load_series};
 use crate::state::AppState;
+use crate::storage::serie_files;
 use crate::visibility::visible_series;
 
 pub fn routes() -> Router<AppState> {
@@ -268,21 +269,13 @@ async fn image(state: AppState, caller: Caller, id: i64, headers: HeaderMap, ima
         state.features.require(FeatureType::Banners)?;
     }
     let visibility = caller.visibility;
-    let save_point: String = state
+    let serie = state
         .db
-        .run(move |connection| -> ApiResult<String> {
-            visible_series(visibility)
-                .inner_join(save_points::table)
-                .filter(series::id.eq(id))
-                .select(save_points::path)
-                .first(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))
-        })
+        .run(move |connection| serie_files::locate(connection, visibility, id))
         .await?;
     let (path, missing) = match image {
-        Image::Poster => (files::poster(&save_point, id), ErrorCode::SerieHasNoPoster),
-        Image::Banner => (files::banner(&save_point, id), ErrorCode::SerieHasNoBanner),
+        Image::Poster => (serie.poster(), ErrorCode::SerieHasNoPoster),
+        Image::Banner => (serie.banner(), ErrorCode::SerieHasNoBanner),
     };
     match files::serve_image(&path, &headers).await {
         Ok(Some(response)) => Ok(response),

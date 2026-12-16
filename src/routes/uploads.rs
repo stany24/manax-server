@@ -23,10 +23,11 @@ use crate::chapter_upload;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
 use crate::logging::sanitize;
-use crate::schema::{chapters, persons, save_points, series};
+use crate::schema::{chapters, persons, series};
 use crate::serie::poster_path;
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_serie_ids, visible_series};
+use crate::storage::serie_files::{self, SerieLocation};
+use crate::visibility::{visible_serie_ids, visible_series};
 use crate::{files, images, issues};
 
 /// The largest image accepted.
@@ -221,30 +222,9 @@ fn check(upload: Upload, format: ImageFormat, max_width: Option<u32>, invalid: E
     }
 }
 
-async fn write(path: std::path::PathBuf, bytes: Bytes) -> ApiResult<()> {
-    let shown = LogName::path(path.to_string_lossy());
-    tokio::task::spawn_blocking(move || files::write_atomically(&path, &bytes))
-        .await?
-        .map_err(|error| {
-            tracing::error!(%error, "cannot write {shown}");
-            ApiError::internal()
-        })
-}
-
-/// The save point of a serie the caller may see.
-async fn save_point_of(state: &AppState, visibility: Visibility, id: i64) -> ApiResult<String> {
-    state
-        .db
-        .run(move |connection| -> ApiResult<String> {
-            visible_series(visibility)
-                .inner_join(save_points::table)
-                .filter(series::id.eq(id))
-                .select(save_points::path)
-                .first(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))
-        })
-        .await
+fn unwritten(path: &std::path::Path, error: std::io::Error) -> ApiError {
+    tracing::error!(%error, "cannot write {}", LogName::path(path.to_string_lossy()));
+    ApiError::internal()
 }
 
 /// 412 when only a first image was wanted (`If-None-Match: *`) and there is one.
@@ -315,13 +295,17 @@ async fn set_serie_image(
         .get(header::IF_NONE_MATCH)
         .is_some_and(|value| value.as_bytes().trim_ascii() == b"*");
     let file = match image {
-        Image::Poster => files::poster,
-        Image::Banner => files::banner,
+        Image::Poster => SerieLocation::poster,
+        Image::Banner => SerieLocation::banner,
     };
+    let visibility = caller.visibility;
 
     // Checked before the folder is held, then again once it is.
-    let save_point = save_point_of(&state, caller.visibility, id).await?;
-    check_absent(&file(&save_point, id), only_when_absent, image)?;
+    let serie = state
+        .db
+        .run(move |connection| serie_files::locate(connection, visibility, id))
+        .await?;
+    check_absent(&file(&serie), only_when_absent, image)?;
     let settings = state.settings.current();
     let (format, max_width) = match image {
         Image::Poster => (settings.poster_format, Some(settings.max_poster_width)),
@@ -330,14 +314,27 @@ async fn set_serie_image(
     let checked = check(upload, format, max_width, image.invalid())?;
 
     let held = state.serie_folders.hold(id).await?;
-    let path = file(&save_point_of(&state, caller.visibility, id).await?, id);
+    let serie = state
+        .db
+        .run(move |connection| held.locate(connection, visibility))
+        .await?;
+    let path = file(&serie);
     check_absent(&path, only_when_absent, image)?;
     let created = !path.exists();
-    write(path.clone(), checked).await?;
+    // The folder stays held until the file is written, even when the request is dropped.
+    let (serie, written) = tokio::task::spawn_blocking(move || {
+        let written = match image {
+            Image::Poster => serie.write_poster(&checked),
+            Image::Banner => serie.write_banner(&checked),
+        };
+        (serie, written)
+    })
+    .await?;
+    written.map_err(|error| unwritten(&path, error))?;
     if matches!(image, Image::Poster) {
         issues::poster_changed(&state, id, path).await;
     }
-    drop(held);
+    drop(serie);
     tracing::info!("{} set the {} of serie {id}", caller.log_name(), image.name());
 
     let notification = match image {
@@ -413,7 +410,10 @@ async fn set_person_poster(
             ApiError::internal()
         })?;
     }
-    write(path, checked).await?;
+    tokio::task::spawn_blocking(move || {
+        files::write_atomically(&path, &checked).map_err(|error| unwritten(&path, error))
+    })
+    .await??;
     drop(held);
     tracing::info!("{} set the poster of person {id}", caller.log_name());
     state.hub.notify(

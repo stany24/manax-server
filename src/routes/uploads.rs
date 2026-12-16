@@ -394,8 +394,7 @@ async fn set_person_poster(
     Path(id): Path<i64>,
     form: Multipart,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::WritePersons)?;
-    state.features.require(FeatureType::Persons)?;
+    caller.allow(&state.features, Permission::WritePersons)?;
     let upload = read_file(form, ErrorCode::InvalidPersonPosterData).await?;
     find_person(&state, id).await?;
     let settings = state.settings.current();

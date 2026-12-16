@@ -30,7 +30,7 @@ use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 use tokio_util::sync::CancellationToken;
 
-use crate::chapter_uploads::post_chapter;
+use crate::chapter_uploads::{chapter_with_pages, post_chapter};
 use crate::common::{PASSWORD, Server};
 use crate::uploads::{picture, upload};
 
@@ -371,6 +371,48 @@ async fn a_missing_save_point_is_reported_and_its_files_are_kept() {
     std::fs::rename(&away, &server.save_point).unwrap();
     Syncer::new(server.state.clone()).pass().await.unwrap();
     assert_eq!(status(&server, &token).await["pendingChanges"], 0);
+}
+
+#[tokio::test]
+async fn files_the_database_expects_are_kept_when_a_mount_point_is_written_in() {
+    let (server, stand_in, token, serie) = backed_up().await;
+    let folder = server.save_point.join(serie.to_string());
+    std::fs::write(folder.join("poster"), b"cover").unwrap();
+    std::fs::write(folder.join("notes"), b"by hand").unwrap();
+    Syncer::new(server.state.clone()).pass().await.unwrap();
+
+    // The disk unplugged, then a chapter uploaded in what is left at its path.
+    std::fs::rename(&server.save_point, server.dir.path().join("away")).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let fields = [("serieId", serie.to_string()), ("number", "2".to_owned())];
+    let added = post_chapter(&server, "/api/chapters", &token, &fields, 1).await;
+    assert_eq!(added.status, StatusCode::CREATED);
+    Syncer::new(server.state.clone()).pass().await.unwrap();
+
+    let held = |file: &str| stand_in.file(Some(server.save_point_id), &format!("{serie}/{file}"));
+    assert!(held("1.cbz").is_some());
+    assert_eq!(held("poster"), Some(b"cover".to_vec()));
+    assert!(held("2.cbz").is_some());
+    // Nothing expects it.
+    assert!(held("notes").is_none());
+    let status = status(&server, &token).await;
+    assert_eq!(status["lastError"], BackupError::SavePointMissing as i32);
+    assert_eq!(status["pendingChanges"], 1);
+}
+
+#[tokio::test]
+async fn a_deleted_chapter_goes_from_the_backup() {
+    let (server, stand_in, token, serie) = backed_up().await;
+    let mut syncer = Syncer::new(server.state.clone());
+    syncer.pass().await.unwrap();
+    let (chapter, _) = chapter_with_pages(&server, serie, 1).await;
+    let uri = format!("/api/chapters/{chapter}");
+    let deleted = server.call(Method::DELETE, &uri, Some(&token), None).await;
+    assert!(deleted.status.is_success(), "{}", deleted.status);
+    syncer.pass().await.unwrap();
+    let held = stand_in.file(Some(server.save_point_id), &format!("{serie}/1.cbz"));
+    assert!(held.is_none());
+    assert_eq!(status(&server, &token).await["lastError"], Value::Null);
 }
 
 #[tokio::test]

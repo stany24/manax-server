@@ -22,7 +22,7 @@ use super::Target;
 use super::client::{Client, Failure, hex};
 use super::journal::{self, DATA, FEATURES, PERSONS, SETTINGS};
 use crate::db::DbError;
-use crate::schema::{save_points, series};
+use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
 
 /// Between two looks at what changed.
@@ -342,6 +342,11 @@ impl Syncer {
             }
             None => Vec::new(),
         };
+        // Asked with the folder still held, so that the database and the listing agree.
+        let lost = match path.parse() {
+            Ok(id) if save_point != DATA => self.lost(save_point, id, &held, &found).await?,
+            _ => HashSet::new(),
+        };
         drop((serie, poster));
 
         let mut present = HashSet::new();
@@ -370,12 +375,78 @@ impl Syncer {
             session.client.send_file(file, content).await?;
             session.files.insert(key, version);
         }
-        for file in held.difference(&present) {
+        for file in held.difference(&present).filter(|file| !lost.contains(*file)) {
             session.client.delete_file(&name_of(save_point, file)).await?;
             session.files.remove(&(save_point, file.clone()));
         }
-        Ok(true)
+        if lost.is_empty() {
+            Ok(true)
+        } else {
+            let path = LogName::path(path);
+            tracing::warn!(
+                save_point,
+                "files of serie folder {path} are missing: the backup keeps them"
+            );
+            Err(Skip::SavePointMissing)
+        }
     }
+
+    /// The held files the database still expects and the folder no longer has: the poster, the banner and the chapters
+    /// of a serie stored here. A disk unplugged leaves its mount point, which may be written in again, so the folders
+    /// there tell nothing of what was deleted.
+    async fn lost(
+        &self,
+        save_point: i64,
+        serie_id: i64,
+        held: &HashSet<String>,
+        found: &[(String, Version)],
+    ) -> Result<HashSet<String>, Failure> {
+        let numbers: Option<Vec<i64>> = self
+            .state
+            .db
+            .run(move |connection| -> Result<_, DbError> {
+                let stored: i64 = series::table
+                    .filter(series::id.eq(serie_id).and(series::save_point_id.eq(save_point)))
+                    .count()
+                    .get_result(connection)?;
+                if stored == 0 {
+                    return Ok(None);
+                }
+                let numbers = chapters::table
+                    .filter(chapters::serie_id.eq(serie_id))
+                    .select(chapters::number)
+                    .load(connection)?;
+                Ok(Some(numbers))
+            })
+            .await
+            .map_err(Failure::local)?;
+        let Some(numbers) = numbers else {
+            return Ok(HashSet::new());
+        };
+        // A chapter is still there in another archive format.
+        let kept = |file: &str| {
+            let name = file.rsplit_once('/').map_or(file, |(_, name)| name);
+            match name.split_once('.') {
+                Some((number, _)) => number.parse().ok().filter(|number| numbers.contains(number)),
+                None => None,
+            }
+            .map(Expected::Chapter)
+            .or_else(|| matches!(name, "poster" | "banner").then(|| Expected::Image(name.to_owned())))
+        };
+        let present: HashSet<Expected> = found.iter().filter_map(|(file, _)| kept(file)).collect();
+        Ok(held
+            .iter()
+            .filter(|file| kept(file).is_some_and(|expected| !present.contains(&expected)))
+            .cloned()
+            .collect())
+    }
+}
+
+/// A file the database expects in a serie folder.
+#[derive(PartialEq, Eq, Hash)]
+enum Expected {
+    Chapter(i64),
+    Image(String),
 }
 
 /// Why an entry stays for later.

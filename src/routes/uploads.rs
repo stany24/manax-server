@@ -19,6 +19,7 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use crate::auth::caller::Caller;
+use crate::backup::journal;
 use crate::chapter_upload;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
@@ -404,6 +405,7 @@ async fn set_person_poster(
     // Deleted meanwhile: its poster would be left behind.
     find_person(&state, id).await?;
     let path = poster_path(&state.config.data_dir, id);
+    journal::note(&state, journal::person_poster(id)).await?;
     if let Some(folder) = path.parent() {
         tokio::fs::create_dir_all(folder).await.map_err(|error| {
             tracing::error!(%error, "cannot create the folder of the posters of persons");

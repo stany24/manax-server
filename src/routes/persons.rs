@@ -18,6 +18,7 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use crate::auth::Caller;
+use crate::backup::journal;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
 use crate::hub::Audience;
@@ -228,6 +229,7 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
     let poster = poster_path(&state.config.data_dir, id);
     // So that a conversion under way does not put it back.
     let _held = state.person_posters.acquire(id).await;
+    journal::note(&state, journal::person_poster(id)).await?;
     match tokio::fs::remove_file(&poster).await {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

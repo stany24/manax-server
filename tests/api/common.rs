@@ -49,6 +49,7 @@ pub(crate) const PASSWORD: &str = "Correct-horse-1";
 
 pub(crate) struct Server {
     pub(crate) app: Router,
+    pub(crate) state: AppState,
     pub(crate) hub: Hub,
     pub(crate) folders: SerieFolders,
     pub(crate) db: Database,
@@ -135,9 +136,10 @@ impl Server {
         }
         let hub = state.hub.clone();
         let folders = state.serie_folders.clone();
-        let app = router(state).layer(MockConnectInfo(setup.peer));
+        let app = router(state.clone()).layer(MockConnectInfo(setup.peer));
         Self {
             app,
+            state,
             hub,
             folders,
             db,

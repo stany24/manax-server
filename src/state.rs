@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::auth::basic::BasicSignIn;
 use crate::auth::password::Turns;
 use crate::auth::tokens::TokenStore;
+use crate::backup::Backup;
 use crate::config::Config;
 use crate::db::Database;
 use crate::features::Features;
@@ -37,6 +38,8 @@ pub struct AppState {
     pub save_point_deletions: SavePointDeletions,
     /// Held while the poster of a person is written or deleted, by person: they have no serie folder.
     pub person_posters: IdLocks,
+    /// The settings and state of the copy on the backup server.
+    pub backup: Backup,
 }
 
 impl AppState {
@@ -44,7 +47,9 @@ impl AppState {
     pub fn new(db: Database, config: Config, settings: Settings, features: Features) -> Self {
         let features = Arc::new(features);
         let hub = Hub::new(db.clone(), features.clone());
+        let backup = Backup::load(&config.data_dir);
         Self {
+            backup,
             hub,
             features,
             db,

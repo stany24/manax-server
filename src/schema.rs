@@ -1,6 +1,14 @@
 // The tables of migrations/, as `diesel print-schema` writes them (INTEGER ids declared BigInt, for i64).
 
 diesel::table! {
+    backup_changes (id) {
+        id -> BigInt,
+        save_point_id -> BigInt,
+        path -> Text,
+    }
+}
+
+diesel::table! {
     age_ratings (id) {
         id -> BigInt,
         name -> Text,

@@ -18,6 +18,7 @@ use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files::{self, PageError};
 use crate::hub::Audience;
+use crate::issues;
 use crate::rate_limit::PagesPermit;
 use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
@@ -265,6 +266,7 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
         Audience::Permission(Permission::ReadChapters),
         Notification::ChapterRemoved(id),
     );
+    issues::serie_changed(&state, serie_id).await;
     state.hub.series_updated(vec![serie_id]);
     Ok(StatusCode::NO_CONTENT)
 }

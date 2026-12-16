@@ -21,13 +21,13 @@ use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_series};
 
-/// Raises the issue of a chapter, or clears it. Nothing changes for one already as wanted.
+/// Raises the issue of a chapter, or clears it. Nothing changes for one already as wanted: whether something did.
 pub fn set_chapter_issue(
     connection: &mut SqliteConnection,
     chapter_id: i64,
     problem: IssueChapterAutomaticType,
     raised: bool,
-) -> QueryResult<()> {
+) -> QueryResult<bool> {
     set_issue(
         connection,
         "automatic_chapter_issues",
@@ -38,13 +38,13 @@ pub fn set_chapter_issue(
     )
 }
 
-/// Raises the issue of a serie, or clears it. Nothing changes for one already as wanted.
+/// Raises the issue of a serie, or clears it. Nothing changes for one already as wanted: whether something did.
 pub fn set_serie_issue(
     connection: &mut SqliteConnection,
     serie_id: i64,
     problem: IssueSerieAutomaticType,
     raised: bool,
-) -> QueryResult<()> {
+) -> QueryResult<bool> {
     set_issue(
         connection,
         "automatic_serie_issues",
@@ -62,22 +62,22 @@ fn set_issue(
     id: i64,
     problem: i32,
     raised: bool,
-) -> QueryResult<()> {
-    if raised {
+) -> QueryResult<bool> {
+    let rows = if raised {
         diesel::sql_query(format!(
             "INSERT OR IGNORE INTO {table} ({key}, problem, created_at) VALUES (?, ?, ?)"
         ))
         .bind::<BigInt, _>(id)
         .bind::<Integer, _>(problem)
         .bind::<TimestamptzSqlite, _>(Utc::now())
-        .execute(connection)?;
+        .execute(connection)?
     } else {
         diesel::sql_query(format!("DELETE FROM {table} WHERE {key} = ? AND problem = ?"))
             .bind::<BigInt, _>(id)
             .bind::<Integer, _>(problem)
-            .execute(connection)?;
-    }
-    Ok(())
+            .execute(connection)?
+    };
+    Ok(rows > 0)
 }
 
 /// Makes the issues of one problem those of the rows `condition` selects, in one transaction so that nothing comes or
@@ -146,7 +146,8 @@ fn check_poster(connection: &mut SqliteConnection, serie_id: i64, path: &Path, m
             !missing && width.is_none(),
         )?;
         let too_small = width.is_some_and(|width| width < i64::from(min));
-        set_serie_issue(connection, serie_id, IssueSerieAutomaticType::PosterTooSmall, too_small)
+        set_serie_issue(connection, serie_id, IssueSerieAutomaticType::PosterTooSmall, too_small)?;
+        Ok(())
     })
 }
 
@@ -246,53 +247,60 @@ pub async fn settings_changed(state: &AppState, old: SettingsDataDto, new: Setti
     }
 }
 
-/// Checks what a serie holds: its missing chapters and its description. A failure is only logged.
+/// Checks what a serie holds: its missing chapters and its description, and tells the readers of issues which problems
+/// changed. A failure is only logged.
 pub async fn serie_changed(state: &AppState, serie_id: i64) {
     let settings = state.settings.current();
     let checked = state
         .db
         .run(move |connection| {
-            connection.immediate_transaction(|connection| -> Result<(), DbError> {
+            connection.immediate_transaction(|connection| -> Result<Vec<IssueSerieAutomaticType>, DbError> {
                 let Some(description) = series::table
                     .find(serie_id)
                     .select(series::description)
                     .first::<String>(connection)
                     .optional()?
                 else {
-                    return Ok(());
+                    return Ok(Vec::new());
                 };
                 let numbers: Vec<i64> = chapters::table
                     .filter(chapters::serie_id.eq(serie_id))
                     .select(chapters::number)
                     .load(connection)?;
                 // Chapters are numbered from one, so a serie missing none has as many chapters as its highest number.
+                // One without chapters misses none.
                 let missing = numbers
                     .iter()
                     .max()
-                    .is_none_or(|highest| *highest != numbers.len() as i64);
-                set_serie_issue(connection, serie_id, IssueSerieAutomaticType::MissingChapter, missing)?;
+                    .is_some_and(|highest| *highest != numbers.len() as i64);
                 let length = description.chars().count() as u64;
                 let (min, max) = (
                     u64::from(settings.min_description_length),
                     u64::from(settings.max_description_length),
                 );
-                set_serie_issue(
-                    connection,
-                    serie_id,
-                    IssueSerieAutomaticType::DescriptionTooLong,
-                    length > max,
-                )?;
-                set_serie_issue(
-                    connection,
-                    serie_id,
-                    IssueSerieAutomaticType::DescriptionTooShort,
-                    length < min,
-                )?;
-                Ok(())
+                let mut changed = Vec::new();
+                for (problem, raised) in [
+                    (IssueSerieAutomaticType::MissingChapter, missing),
+                    (IssueSerieAutomaticType::DescriptionTooLong, length > max),
+                    (IssueSerieAutomaticType::DescriptionTooShort, length < min),
+                ] {
+                    if set_serie_issue(connection, serie_id, problem, raised)? {
+                        changed.push(problem);
+                    }
+                }
+                Ok(changed)
             })
         })
         .await;
-    if let Err(error) = checked {
-        tracing::error!(serie = serie_id, %error, "the serie could not be checked for issues");
+    match checked {
+        Ok(changed) => {
+            for problem in changed {
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadAllIssues),
+                    Notification::AutomaticSerieIssuesChanged(problem),
+                );
+            }
+        }
+        Err(error) => tracing::error!(serie = serie_id, %error, "the serie could not be checked for issues"),
     }
 }

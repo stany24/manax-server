@@ -147,6 +147,7 @@ pub async fn create(
         caller.log_name(),
         LogName::serie(id, sanitize(&title))
     );
+    issues::serie_changed(&state, id).await;
     state.hub.serie_created(id);
     Ok((
         StatusCode::CREATED,

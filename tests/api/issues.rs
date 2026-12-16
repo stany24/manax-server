@@ -4,6 +4,7 @@ use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::issue::IssueChapterAutomaticType;
+use manax_library::dto::issue::IssueSerieAutomaticType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::setting::ImageFormat;
 use manax_library::dto::setting::SettingsDataDto;
@@ -16,6 +17,7 @@ use serde_json::Value;
 use serde_json::json;
 use std::time::Duration;
 
+use crate::chapter_uploads::post_chapter;
 use crate::common::{PASSWORD, Server, png};
 use crate::push::{connect, events};
 use crate::series::serie_update;
@@ -402,6 +404,78 @@ async fn a_serie_is_checked_for_missing_chapters_and_its_description_after_an_ed
         )
         .await;
     assert_eq!(server.serie_problems(&token, serie, &[3, 5]).await, [3, 5]);
+}
+
+#[tokio::test]
+async fn deleting_a_chapter_checks_its_serie_for_missing_chapters_again() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    server.enable_issues(&token).await;
+    let serie = server.add_serie("Serie", None).await;
+    server.add_chapter(serie, 1, &[("1.png", png(10, 10))]).await;
+    let second = server.add_chapter(serie, 2, &[("1.png", png(10, 10))]).await;
+    let third = server.add_chapter(serie, 3, &[("1.png", png(10, 10))]).await;
+
+    for (chapter, problems) in [(second, &[3, 4][..]), (third, &[4])] {
+        let uri = format!("/api/chapters/{chapter}");
+        let answer = server.call(Method::DELETE, &uri, Some(&token), None).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        assert_eq!(server.serie_problems(&token, serie, problems).await, problems);
+    }
+}
+
+#[tokio::test]
+async fn an_upload_tells_the_readers_of_issues_what_changed() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    server.enable_issues(&token).await;
+    server.set_min_chapter_width(&token, 600).await;
+    let serie = server.add_serie("Serie", None).await;
+    std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
+    let owner_id = owner_of(&server, "owner").await;
+    let address = server.listen().await;
+    let mut socket = connect(address, &token).await;
+
+    // The pages are 40 pixels wide, chapter 1 is missing and the description is empty.
+    let fields = [("serieId", serie.to_string()), ("number", "2".to_owned())];
+    let added = post_chapter(&server, "/api/chapters", &token, &fields, 1).await;
+    assert_eq!(added.status, StatusCode::CREATED);
+    // Nothing changes for a replacement alike.
+    let replaced = post_chapter(&server, "/api/chapters/replacements", &token, &fields, 1).await;
+    assert_eq!(replaced.status, StatusCode::OK);
+    server
+        .hub
+        .notify(Audience::User(owner_id), Notification::PersonDeleted(0));
+    let pushed: Vec<Value> = events(&mut socket)
+        .await
+        .into_iter()
+        .filter(|event| event["type"].as_str().unwrap().starts_with("Automatic"))
+        .collect();
+    let expected = [
+        Notification::AutomaticChapterIssuesChanged(IssueChapterAutomaticType::ImageTooSmall),
+        Notification::AutomaticSerieIssuesChanged(IssueSerieAutomaticType::MissingChapter),
+        Notification::AutomaticSerieIssuesChanged(IssueSerieAutomaticType::DescriptionTooShort),
+    ]
+    .map(|notification| serde_json::to_value(notification).unwrap());
+    assert_eq!(pushed, expected);
+}
+
+#[tokio::test]
+async fn a_new_serie_has_a_short_description_and_no_missing_chapter() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    server.enable_issues(&token).await;
+    let created = server
+        .call(
+            Method::POST,
+            "/api/series",
+            Some(&token),
+            Some(json!({ "title": "Serie" })),
+        )
+        .await;
+    let serie: i64 = created.json();
+    // DescriptionTooShort 4.
+    assert_eq!(server.serie_problems(&token, serie, &[4]).await, [4]);
 }
 
 #[tokio::test]

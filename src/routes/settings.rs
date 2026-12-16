@@ -6,6 +6,7 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::setting::SettingsDataDto;
 
 use crate::auth::Caller;
+use crate::backup::journal;
 use crate::error::{ApiError, ApiResult};
 use crate::issues;
 use crate::settings::SettingsError;
@@ -54,6 +55,7 @@ async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json
             return Err(ApiError::internal());
         }
     };
+    journal::note(&state, journal::SETTINGS.into()).await?;
     let json = serde_json::to_string(&wanted).unwrap_or_default();
     tracing::info!("{} changed the server settings to {json}", caller.log_name());
     issues::settings_changed(&state, previous, wanted).await;

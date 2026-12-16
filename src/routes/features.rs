@@ -8,6 +8,7 @@ use manax_library::notification::Notification;
 use serde_json::Value;
 
 use crate::auth::Caller;
+use crate::backup::journal;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::state::AppState;
@@ -103,6 +104,7 @@ async fn set(state: &AppState, caller: &Caller, wanted: Vec<Feature>) -> ApiResu
             return Err(ApiError::internal());
         }
     };
+    journal::note(state, journal::FEATURES.into()).await?;
     for feature in requested {
         tracing::info!(
             "{} set feature {:?} enabled: {}",

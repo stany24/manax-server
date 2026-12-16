@@ -1,13 +1,17 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use axum::Router;
+use manax_server::address::Network;
 use manax_server::auth::lockout;
+use manax_server::backup::sync;
 use manax_server::config::Config;
 use manax_server::db::{Database, DbError};
 use manax_server::features::Features;
 use manax_server::server::{self, Limits};
 use manax_server::settings::Settings;
 use manax_server::{AppState, logging, router};
+use tokio_util::sync::CancellationToken;
 
 const SWEEP_PERIOD: Duration = Duration::from_secs(5 * 60);
 /// From the stop signal, for the requests to finish.
@@ -79,6 +83,9 @@ async fn serve(database: Database, config: Config) -> ExitCode {
         }
     });
 
+    let stop_backup = CancellationToken::new();
+    let backup = tokio::spawn(sync::run(state.clone(), stop_backup.clone()));
+
     let listener = match tokio::net::TcpListener::bind(listen).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -88,7 +95,15 @@ async fn serve(database: Database, config: Config) -> ExitCode {
     };
     tracing::info!(%listen, "listening");
     let trusted = state.config.trusted_proxies.clone();
-    let app = router(state);
+    let code = serve_until_stopped(listener, router(state), trusted).await;
+    stop_backup.cancel();
+    if let Err(error) = backup.await {
+        tracing::error!(%error, "backup task failed");
+    }
+    code
+}
+
+async fn serve_until_stopped(listener: tokio::net::TcpListener, app: Router, trusted: Vec<Network>) -> ExitCode {
     let (signalled, deadline) = tokio::sync::oneshot::channel();
     let serving = server::serve(listener, app, Limits::default(), trusted, async move {
         shutdown().await;

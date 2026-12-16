@@ -16,6 +16,7 @@ use manax_library::notification::Notification;
 use tokio::runtime::Handle;
 
 use super::disk;
+use crate::backup::journal;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
 use crate::hub::Audience;
@@ -461,6 +462,8 @@ impl Mover {
             diesel::update(series::table.find(serie_id))
                 .set(series::save_point_id.eq(target_id))
                 .execute(connection)?;
+            // What it leaves behind goes from the backup at the next full compare.
+            journal::serie_changed(connection, target_id, serie_id)?;
             Ok(())
         })?;
         *switched = true;

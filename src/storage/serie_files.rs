@@ -11,6 +11,7 @@ use manax_library::ErrorCode;
 use manax_library::dto::setting::ArchiveFormat;
 
 use super::SerieFolder;
+use crate::backup::journal;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
 use crate::schema::{save_points, series};
@@ -67,6 +68,12 @@ impl SerieFolder {
     /// [`locate`], now that the serie cannot move.
     pub fn locate(self, connection: &mut SqliteConnection, visibility: Visibility) -> ApiResult<HeldSerie> {
         let location = locate(connection, visibility, self.serie_id())?;
+        // Noted before anything is written, so that not even a crash hides a change from the backup.
+        let save_point: i64 = series::table
+            .find(self.serie_id())
+            .select(series::save_point_id)
+            .first(connection)?;
+        journal::serie_changed(connection, save_point, self.serie_id())?;
         Ok(HeldSerie {
             location,
             _folder: self,

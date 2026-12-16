@@ -3,6 +3,7 @@
 mod access;
 mod age_ratings;
 mod auth;
+mod backup;
 mod categories;
 mod chapter_uploads;
 mod chapters;

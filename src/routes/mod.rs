@@ -1,5 +1,6 @@
 mod age_ratings;
 mod auth;
+mod backup;
 pub(crate) mod chapters;
 mod features;
 mod filesystem;
@@ -44,6 +45,7 @@ pub fn router(state: AppState) -> Router {
     let development = state.config.development;
     let routes = Router::new()
         .merge(auth::routes())
+        .merge(backup::routes())
         .merge(series::routes())
         .merge(chapters::routes())
         .merge(settings::routes())

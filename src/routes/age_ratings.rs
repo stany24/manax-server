@@ -11,7 +11,6 @@ use axum::{Json, Router};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::age_rating::{AgeRatingCreateDto, AgeRatingDto, AgeRatingUpdateDto};
-use manax_library::dto::feature::FeatureType;
 use manax_library::dto::library::LibraryDto;
 use manax_library::dto::permission::Permission;
 use manax_library::logging::LogName;
@@ -184,8 +183,7 @@ fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<AgeRating> {
     security(("bearer" = [])),
 )]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<AgeRatingDto>>> {
-    caller.require(Permission::ReadAgeRatings)?;
-    state.features.require(FeatureType::AgeRating)?;
+    caller.allow(&state.features, Permission::ReadAgeRatings)?;
     let ratings = state
         .db
         .run(|connection| -> ApiResult<Vec<AgeRating>> {
@@ -214,8 +212,7 @@ async fn create(
     caller: Caller,
     Json(wanted): Json<AgeRatingCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
-    caller.require(Permission::WriteAgeRatings)?;
-    state.features.require(FeatureType::AgeRating)?;
+    caller.allow(&state.features, Permission::WriteAgeRatings)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidAgeRatingData));
     }
@@ -264,8 +261,7 @@ async fn update(
     Path(id): Path<i64>,
     Json(wanted): Json<AgeRatingUpdateDto>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteAgeRatings)?;
-    state.features.require(FeatureType::AgeRating)?;
+    caller.allow(&state.features, Permission::WriteAgeRatings)?;
     let (previous, rating, changes) = state
         .db
         .run(move |connection| {
@@ -354,8 +350,7 @@ async fn update(
     security(("bearer" = [])),
 )]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    caller.require(Permission::DeleteAgeRatings)?;
-    state.features.require(FeatureType::AgeRating)?;
+    caller.allow(&state.features, Permission::DeleteAgeRatings)?;
     let rating = state
         .db
         .run(move |connection| {

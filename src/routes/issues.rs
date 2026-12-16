@@ -59,8 +59,9 @@ fn visible_chapter_ids(
         .into_boxed()
 }
 
+/// `allow` lets either kind of issue through, so the handlers here also require the one they serve.
 fn read_access(caller: &Caller, state: &AppState, feature: FeatureType) -> ApiResult<()> {
-    caller.require(Permission::ReadAllIssues)?;
+    caller.allow(&state.features, Permission::ReadAllIssues)?;
     state.features.require(feature)
 }
 
@@ -309,7 +310,7 @@ async fn report_chapter(
     caller: Caller,
     Json(wanted): Json<IssueChapterReportedCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
-    caller.require(Permission::WriteIssues)?;
+    caller.allow(&state.features, Permission::WriteIssues)?;
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
     let user_id = caller.user_id();
@@ -393,7 +394,7 @@ async fn report_serie(
     caller: Caller,
     Json(wanted): Json<IssueSerieReportedCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
-    caller.require(Permission::WriteIssues)?;
+    caller.allow(&state.features, Permission::WriteIssues)?;
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
     let user_id = caller.user_id();
@@ -470,7 +471,7 @@ async fn report_serie(
     security(("bearer" = [])),
 )]
 async fn close_chapter(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    caller.require(Permission::DeleteIssues)?;
+    caller.allow(&state.features, Permission::DeleteIssues)?;
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
     state
@@ -508,7 +509,7 @@ async fn close_chapter(State(state): State<AppState>, caller: Caller, Path(id): 
     security(("bearer" = [])),
 )]
 async fn close_serie(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    caller.require(Permission::DeleteIssues)?;
+    caller.allow(&state.features, Permission::DeleteIssues)?;
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
     state

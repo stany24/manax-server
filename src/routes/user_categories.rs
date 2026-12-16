@@ -12,7 +12,6 @@ use axum::{Json, Router};
 use chrono::Utc;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::user_category::{UserCategoryCreateDto, UserCategoryDto, UserCategoryUpdateDto};
 
@@ -59,8 +58,7 @@ fn find(connection: &mut SqliteConnection, user_id: i64, id: i64) -> ApiResult<(
     security(("bearer" = [])),
 )]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<UserCategoryDto>>> {
-    caller.require(Permission::ReadMyCategories)?;
-    state.features.require(FeatureType::UserCategories)?;
+    caller.allow(&state.features, Permission::ReadMyCategories)?;
     let (user_id, visibility) = (caller.user_id(), caller.visibility);
     let categories = state
         .db
@@ -111,8 +109,7 @@ async fn create(
     caller: Caller,
     Json(wanted): Json<UserCategoryCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
-    caller.require(Permission::WriteMyCategories)?;
-    state.features.require(FeatureType::UserCategories)?;
+    caller.allow(&state.features, Permission::WriteMyCategories)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidUserCategoryData));
     }
@@ -160,8 +157,7 @@ async fn rename(
     Path(id): Path<i64>,
     Json(wanted): Json<UserCategoryUpdateDto>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteMyCategories)?;
-    state.features.require(FeatureType::UserCategories)?;
+    caller.allow(&state.features, Permission::WriteMyCategories)?;
     let user_id = caller.user_id();
     state
         .db
@@ -195,8 +191,7 @@ async fn rename(
     security(("bearer" = [])),
 )]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteMyCategories)?;
-    state.features.require(FeatureType::UserCategories)?;
+    caller.allow(&state.features, Permission::WriteMyCategories)?;
     let user_id = caller.user_id();
     let deleted = state
         .db
@@ -228,8 +223,7 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
     security(("bearer" = [])),
 )]
 async fn order(State(state): State<AppState>, caller: Caller, Json(ids): Json<Vec<i64>>) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteMyCategories)?;
-    state.features.require(FeatureType::UserCategories)?;
+    caller.allow(&state.features, Permission::WriteMyCategories)?;
     let user_id = caller.user_id();
     state
         .db
@@ -274,8 +268,7 @@ async fn add_serie(
     caller: Caller,
     Path((id, serie_id)): Path<(i64, i64)>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteMyCategories)?;
-    state.features.require(FeatureType::UserCategories)?;
+    caller.allow(&state.features, Permission::WriteMyCategories)?;
     let (user_id, visibility) = (caller.user_id(), caller.visibility);
     state
         .db
@@ -321,8 +314,7 @@ async fn remove_serie(
     caller: Caller,
     Path((id, serie_id)): Path<(i64, i64)>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteMyCategories)?;
-    state.features.require(FeatureType::UserCategories)?;
+    caller.allow(&state.features, Permission::WriteMyCategories)?;
     let (user_id, visibility) = (caller.user_id(), caller.visibility);
     state
         .db

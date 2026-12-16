@@ -1,4 +1,5 @@
 use axum::extract::FromRequestParts;
+use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use diesel::prelude::*;
@@ -11,6 +12,7 @@ use manax_library::logging::LogName;
 use super::basic;
 use super::tokens::AccessToken;
 use crate::error::{ApiError, ApiResult};
+use crate::features::Features;
 use crate::logging::sanitize;
 use crate::schema::{age_ratings, users};
 use crate::state::AppState;
@@ -39,6 +41,16 @@ impl Caller {
             Ok(())
         } else {
             Err(ApiError::forbidden())
+        }
+    }
+
+    /// [`require`](Self::require), then 403 `FeatureDisabled` when every feature the permission is about is off.
+    pub fn allow(&self, features: &Features, permission: Permission) -> ApiResult<()> {
+        self.require(permission)?;
+        if permission.allowed(|feature| features.is_enabled(feature)) {
+            Ok(())
+        } else {
+            Err(ApiError::new(StatusCode::FORBIDDEN, ErrorCode::FeatureDisabled))
         }
     }
 

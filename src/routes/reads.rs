@@ -11,6 +11,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::action::Action;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::read::{ContinueReadingDto, ReadCreateDto, ReadDto, SerieProgressDto, is_finished, last_page};
 use manax_library::notification::Notification;
@@ -231,8 +232,7 @@ async fn continue_reading(
     caller: Caller,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Vec<ContinueReadingDto>>> {
-    caller.require(Permission::ReadChapterRead)?;
-    caller.require(Permission::ReadChapters)?;
+    caller.allow_action(&state.features, Action::ReadProgress)?;
     let count = match query.get("count") {
         Some(count) => count
             .parse::<i64>()
@@ -344,8 +344,7 @@ async fn continue_reading(
     security(("bearer" = [])),
 )]
 async fn progress(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<SerieProgressDto>>> {
-    caller.require(Permission::ReadChapterRead)?;
-    caller.require(Permission::ReadChapters)?;
+    caller.allow_action(&state.features, Action::ReadProgress)?;
     let visibility = caller.visibility;
     let user_id = caller.user_id();
     let items = state

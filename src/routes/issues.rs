@@ -310,6 +310,7 @@ async fn report_chapter(
     caller: Caller,
     Json(wanted): Json<IssueChapterReportedCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
+    // Not `Action::ReportIssue`, the client's rule: it also needs `ReadAllIssues`, to list the problem types.
     caller.allow(&state.features, Permission::WriteIssues)?;
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
@@ -394,6 +395,7 @@ async fn report_serie(
     caller: Caller,
     Json(wanted): Json<IssueSerieReportedCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
+    // Not `Action::ReportIssue`, the client's rule: it also needs `ReadAllIssues`, to list the problem types.
     caller.allow(&state.features, Permission::WriteIssues)?;
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;

@@ -4,6 +4,7 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::action::Action;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::user::UserRole;
@@ -53,6 +54,19 @@ impl Caller {
     pub fn allow(&self, features: &Features, permission: Permission) -> ApiResult<()> {
         self.require(permission)?;
         if permission.allowed(|feature| features.is_enabled(feature)) {
+            Ok(())
+        } else {
+            Err(ApiError::new(StatusCode::FORBIDDEN, ErrorCode::FeatureDisabled))
+        }
+    }
+
+    /// [`require`](Self::require) for every permission of the action, then 403 `FeatureDisabled` when the features do
+    /// not allow it.
+    pub fn allow_action(&self, features: &Features, action: Action) -> ApiResult<()> {
+        for permission in action.permissions() {
+            self.require(*permission)?;
+        }
+        if action.allowed(|_| true, |feature| features.is_enabled(feature)) {
             Ok(())
         } else {
             Err(ApiError::new(StatusCode::FORBIDDEN, ErrorCode::FeatureDisabled))

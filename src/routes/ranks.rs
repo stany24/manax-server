@@ -10,7 +10,6 @@ use axum::routing::{self, get, put};
 use axum::{Json, Router};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::rank::{
     RankCreateDto, RankDeletionAction, RankDto, RankUpdateDto, UserRankCreateDto, UserRankDto,
@@ -72,8 +71,7 @@ fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<Rank> {
     security(("bearer" = [])),
 )]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<RankDto>>> {
-    caller.require(Permission::ReadRanks)?;
-    state.features.require(FeatureType::Ranks)?;
+    caller.allow(&state.features, Permission::ReadRanks)?;
     let ranks = state
         .db
         .run(|connection| -> ApiResult<Vec<Rank>> {
@@ -102,8 +100,7 @@ async fn create(
     caller: Caller,
     Json(wanted): Json<RankCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
-    caller.require(Permission::WriteRanks)?;
-    state.features.require(FeatureType::Ranks)?;
+    caller.allow(&state.features, Permission::WriteRanks)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidRankData));
     }
@@ -149,8 +146,7 @@ async fn update(
     Path(id): Path<i64>,
     Json(wanted): Json<RankUpdateDto>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteRanks)?;
-    state.features.require(FeatureType::Ranks)?;
+    caller.allow(&state.features, Permission::WriteRanks)?;
     let rank = state
         .db
         .run(move |connection| {
@@ -198,8 +194,7 @@ async fn delete(
     Path(id): Path<i64>,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::DeleteRanks)?;
-    state.features.require(FeatureType::Ranks)?;
+    caller.allow(&state.features, Permission::DeleteRanks)?;
     let action = match query.get("action").map(String::as_str) {
         None | Some("Remove") => RankDeletionAction::Remove,
         Some("MoveAbove") => RankDeletionAction::MoveAbove,
@@ -273,8 +268,7 @@ async fn delete(
     security(("bearer" = [])),
 )]
 async fn my_ranks(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<UserRankDto>>> {
-    caller.require(Permission::ReadRanks)?;
-    state.features.require(FeatureType::Ranks)?;
+    caller.allow(&state.features, Permission::ReadRanks)?;
     let (user_id, visibility) = (caller.user_id(), caller.visibility);
     let given = state
         .db
@@ -315,8 +309,7 @@ async fn set_my_rank(
     caller: Caller,
     Json(wanted): Json<UserRankCreateDto>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::SetMyRank)?;
-    state.features.require(FeatureType::Ranks)?;
+    caller.allow(&state.features, Permission::SetMyRank)?;
     let (user_id, visibility) = (caller.user_id(), caller.visibility);
     state
         .db
@@ -363,8 +356,7 @@ async fn remove_my_rank(
     caller: Caller,
     Path(serie_id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::SetMyRank)?;
-    state.features.require(FeatureType::Ranks)?;
+    caller.allow(&state.features, Permission::SetMyRank)?;
     let (user_id, visibility) = (caller.user_id(), caller.visibility);
     state
         .db

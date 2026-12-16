@@ -288,6 +288,8 @@ async fn reads() {
         chapter_id: chapter,
         page: 0,
         date: None,
+        seconds: 0,
+        mark: false,
     };
     api.mark_as_read(&read).await.unwrap();
     assert_eq!(api.serie_reads(serie).await.unwrap()[0].chapter_id, chapter);

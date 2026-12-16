@@ -23,8 +23,8 @@ use crate::chapter_upload;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
 use crate::logging::sanitize;
-use crate::routes::persons::poster_path;
 use crate::schema::{chapters, persons, save_points, series};
+use crate::serie::poster_path;
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_serie_ids, visible_series};
 use crate::{files, images, issues};
@@ -156,7 +156,6 @@ async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Mul
         })
         .await?;
     chapter_upload::add(&state, caller.user_id(), chapter, archive).await?;
-    issues::serie_changed(&state, serie_id).await;
     Ok(StatusCode::CREATED)
 }
 
@@ -191,7 +190,6 @@ async fn replace_chapter(State(state): State<AppState>, caller: Caller, form: Mu
         })
         .await?;
     chapter_upload::replace(&state, chapter_id, chapter, archive).await?;
-    issues::serie_changed(&state, serie_id).await;
     Ok(StatusCode::OK)
 }
 

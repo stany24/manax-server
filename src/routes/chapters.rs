@@ -5,7 +5,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::chapter::{ChapterDto, PageSizeDto};
@@ -13,14 +12,13 @@ use manax_library::dto::permission::Permission;
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
-use super::MAX_LOOKUP;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files::{self, PageError};
 use crate::hub::Audience;
-use crate::issues;
 use crate::rate_limit::PagesPermit;
 use crate::schema::{chapters, save_points, series};
+use crate::serie::{Chapter, MAX_LOOKUP, SerieChange, serie_changed};
 use crate::state::AppState;
 use crate::visibility::visible_serie_ids;
 
@@ -32,32 +30,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/chapters/{id}/archive", get(archive))
         .route("/api/chapters/{id}/page-sizes", get(page_sizes))
         .route("/api/chapters/{id}/pages/{number}", get(page))
-}
-
-#[derive(Queryable, Selectable)]
-#[diesel(table_name = chapters, check_for_backend(diesel::sqlite::Sqlite))]
-pub(crate) struct Chapter {
-    pub(crate) id: i64,
-    pub(crate) serie_id: i64,
-    pub(crate) number: i64,
-    title: Option<String>,
-    pub(crate) number_of_pages: i64,
-    creation: DateTime<Utc>,
-    last_modification: DateTime<Utc>,
-}
-
-impl Chapter {
-    pub(crate) fn into_dto(self) -> ChapterDto {
-        ChapterDto {
-            id: self.id,
-            serie_id: self.serie_id,
-            number: self.number as u32,
-            title: self.title,
-            number_of_pages: self.number_of_pages as u32,
-            creation: self.creation,
-            last_modification: self.last_modification,
-        }
-    }
 }
 
 /// The ids of every chapter the caller may see.
@@ -266,8 +238,7 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
         Audience::Permission(Permission::ReadChapters),
         Notification::ChapterRemoved(id),
     );
-    issues::serie_changed(&state, serie_id).await;
-    state.hub.series_updated(vec![serie_id]);
+    serie_changed(&state, SerieChange::Chapters(serie_id)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

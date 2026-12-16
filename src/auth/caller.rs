@@ -16,7 +16,7 @@ use crate::features::Features;
 use crate::logging::sanitize;
 use crate::schema::{age_ratings, users};
 use crate::state::AppState;
-use crate::visibility::Visibility;
+use crate::visibility::{ReadContext, Visibility};
 
 /// The signed-in caller of a request. Extracting it refuses requests without a valid access token.
 #[derive(Debug, Clone)]
@@ -34,6 +34,11 @@ impl Caller {
     pub fn log_name(&self) -> LogName {
         let id = self.token.user_id;
         LogName::user(id, format!("{} ({id})", sanitize(&self.token.username)))
+    }
+
+    /// What the caller gets of a serie.
+    pub fn read_context(&self, features: &Features) -> ReadContext {
+        ReadContext::new(self.visibility, features)
     }
 
     pub fn require(&self, permission: Permission) -> ApiResult<()> {

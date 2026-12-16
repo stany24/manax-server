@@ -9,12 +9,32 @@ use diesel::prelude::*;
 use diesel::sql_types::Bool;
 use diesel::sqlite::Sqlite;
 
+use manax_library::dto::feature::FeatureType;
+
+use crate::features::Features;
 use crate::schema::{age_ratings, libraries, series, tags};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
     Everything,
     UpTo(i64),
+}
+
+/// What one reader gets of a serie.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadContext {
+    pub visibility: Visibility,
+    /// Whether the `Persons` feature is on; off, series have no credits.
+    pub credits: bool,
+}
+
+impl ReadContext {
+    pub fn new(visibility: Visibility, features: &Features) -> Self {
+        Self {
+            visibility,
+            credits: features.is_enabled(FeatureType::Persons),
+        }
+    }
 }
 
 type SerieFilter = Box<dyn BoxableExpression<series::table, Sqlite, SqlType = Bool>>;

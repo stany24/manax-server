@@ -17,6 +17,16 @@ diesel::table! {
 }
 
 diesel::table! {
+    history (chapter_id, user_id) {
+        chapter_id -> BigInt,
+        user_id -> BigInt,
+        date -> TimestamptzSqlite,
+        seconds -> BigInt,
+        listed -> Bool,
+    }
+}
+
+diesel::table! {
     libraries (id) {
         id -> BigInt,
         name -> Text,
@@ -247,6 +257,8 @@ diesel::joinable!(user_ranks -> users (user_id));
 diesel::joinable!(alternative_titles -> series (serie_id));
 diesel::joinable!(reads -> chapters (chapter_id));
 diesel::joinable!(reads -> users (user_id));
+diesel::joinable!(history -> chapters (chapter_id));
+diesel::joinable!(history -> users (user_id));
 diesel::table! {
     automatic_chapter_issues (chapter_id, problem) {
         chapter_id -> BigInt,
@@ -324,6 +336,7 @@ diesel::joinable!(users -> age_ratings (age_rating_id));
 diesel::joinable!(volumes -> series (serie_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    history,
     age_ratings,
     alternative_titles,
     automatic_chapter_issues,

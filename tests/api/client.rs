@@ -303,6 +303,27 @@ async fn reads() {
 }
 
 #[tokio::test]
+async fn history() {
+    let (_server, api) = owner().await;
+    let serie = create_serie(&api).await;
+    let chapter = upload_chapter(&api, serie).await;
+    let read = ReadCreateDto {
+        chapter_id: chapter,
+        page: 0,
+        date: None,
+        seconds: 5,
+        mark: false,
+    };
+    api.mark_as_read(&read).await.unwrap();
+    let entries = api.history(20, None).await.unwrap();
+    assert_eq!(entries[0].chapter.id, chapter);
+    assert!(api.history(20, Some(entries[0].date)).await.unwrap().is_empty());
+    api.remove_from_history(serie).await.unwrap();
+    api.clear_history().await.unwrap();
+    assert!(api.history(20, None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn users() {
     let (_server, api) = owner().await;
     let user = UserCreateDto {

@@ -467,6 +467,22 @@ async fn progress_counts_the_finished_chapters_of_each_serie_started() {
 }
 
 #[tokio::test]
+async fn a_one_page_chapter_is_finished_on_its_only_page() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Short", None).await;
+    let chapter = server.add_pages(serie, 1, 1).await;
+    let answer = server.mark_read(&token, json!({"chapterId": chapter, "page": 0})).await;
+    assert_eq!(answer.status, StatusCode::OK);
+
+    let answer = server.call(Method::GET, "/api/me/progress", Some(&token), None).await;
+    assert_eq!(
+        answer.json::<Value>(),
+        json!([{"serieId": serie, "chapters": 1, "finished": 1}])
+    );
+}
+
+#[tokio::test]
 async fn reading_progress_needs_its_permissions() {
     let server = Server::start().await;
     server.sign_in("owner", PASSWORD).await;

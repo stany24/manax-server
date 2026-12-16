@@ -20,7 +20,7 @@ use manax_library::dto::stats::{RankCountDto, ServerStatsDto, UserStatsDto};
 use crate::auth::Caller;
 use crate::error::ApiResult;
 use crate::routes::reads::unsigned;
-use crate::schema::{chapters, ranks, reads, save_points, series, user_ranks, users};
+use crate::schema::{chapters, history, ranks, reads, save_points, series, user_ranks, users};
 use crate::state::AppState;
 use crate::storage::{deletion, disk};
 use crate::visibility::{visible_libraries, visible_serie_ids, visible_series};
@@ -37,6 +37,18 @@ pub fn routes() -> Router<AppState> {
 
 fn clamp_i32(count: i64) -> i32 {
     count.try_into().unwrap_or(i32::MAX)
+}
+
+/// `hh:mm:ss`, with `d.` in front from a day on: how the C# server wrote a `TimeSpan`.
+fn time_span(seconds: i64) -> String {
+    let days = seconds / 86_400;
+    let clock = format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    if days == 0 { clock } else { format!("{days}.{clock}") }
 }
 
 #[utoipa::path(
@@ -105,13 +117,23 @@ async fn self_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<
                 .select((ranks::id, ranks::value, ranks::name, count_star()))
                 .load(connection)?;
 
+            // Removed entries included: removing hides them and keeps their time.
+            let seconds: i64 = history::table
+                .inner_join(chapters::table)
+                .filter(history::user_id.eq(user_id))
+                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+                .select(history::seconds)
+                .load::<i64>(connection)?
+                .into_iter()
+                .fold(0, i64::saturating_add);
+
             Ok(UserStatsDto {
                 series_total,
                 series_completed,
                 series_in_progress: series_started - series_completed,
                 chapters_total,
                 chapters_read,
-                reading_time: "00:00:00".into(),
+                reading_time: time_span(seconds),
                 ranks: rank_counts
                     .into_iter()
                     .map(|(id, value, name, count)| RankCountDto {
@@ -243,4 +265,16 @@ async fn server_stats(State(state): State<AppState>, caller: Caller) -> ApiResul
         users: clamp_i32(users_count),
         active_users: clamp_i32(active_users),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::time_span;
+
+    #[test]
+    fn time_spans_show_days_from_a_day_on() {
+        assert_eq!(time_span(0), "00:00:00");
+        assert_eq!(time_span(86_399), "23:59:59");
+        assert_eq!(time_span(90_061), "1.01:01:01");
+    }
 }

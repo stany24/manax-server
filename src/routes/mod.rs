@@ -3,6 +3,7 @@ mod auth;
 pub(crate) mod chapters;
 mod features;
 mod filesystem;
+mod history;
 mod issues;
 mod libraries;
 mod notifications;
@@ -57,6 +58,7 @@ pub fn router(state: AppState) -> Router {
         .merge(persons::routes())
         .merge(ranks::routes())
         .merge(reads::routes())
+        .merge(history::routes())
         .merge(user_categories::routes())
         .merge(source_plugins::routes())
         .merge(volumes::routes())

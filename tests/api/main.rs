@@ -9,6 +9,7 @@ mod chapters;
 mod client;
 mod common;
 mod features;
+mod history;
 mod issues;
 mod libraries;
 mod opds;

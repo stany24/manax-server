@@ -19,6 +19,7 @@ use manax_library::notification::Notification;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
+use crate::routes::history;
 use crate::schema::{chapters, reads};
 use crate::serie::Chapter;
 use crate::state::AppState;
@@ -78,12 +79,13 @@ fn store(
 }
 
 /// Replaces the page reached before, unless the chapter was already finished. A date later than now is now.
+/// Without `mark` it also enters the history, with its `seconds`, finished chapter or not.
 #[utoipa::path(
     post,
     path = "/api/me/reads",
     operation_id = "reads_read",
     tag = "reads",
-    description = "Replaces the page reached before, unless the chapter was already finished. A date later than now is now.",
+    description = "Replaces the page reached before, unless the chapter was already finished. A date later than now is now. Without `mark` it also enters the history, with its `seconds`, finished chapter or not.",
     request_body = ReadCreateDto,
     responses((status = 200)),
     security(("bearer" = [])),
@@ -103,12 +105,15 @@ async fn read(State(state): State<AppState>, caller: Caller, Json(create): Json<
                     .select(reads::page)
                     .first(connection)
                     .optional()?;
+                let now = Utc::now();
+                let date = create.date.filter(|date| *date < now).unwrap_or(now);
+                if !create.mark {
+                    history::record(connection, user_id, create.chapter_id, date, create.seconds)?;
+                }
                 // A finished chapter stays finished, with the date it was read on, until it is marked as unread.
                 if existing.is_some_and(|page| is_finished(unsigned(page), pages)) {
                     return Ok(None);
                 }
-                let now = Utc::now();
-                let date = create.date.filter(|date| *date < now).unwrap_or(now);
                 let page = i64::from(create.page.min(last_page(pages)));
                 store(connection, user_id, create.chapter_id, page, date).map(Some)
             })

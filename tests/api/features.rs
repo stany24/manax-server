@@ -335,3 +335,114 @@ async fn volumes_categories_banners_and_source_plugins_need_their_feature() {
         StatusCode::OK
     );
 }
+
+/// Every route gated by a permission with features refuses the owner, who has them all, once those are off.
+#[tokio::test]
+async fn every_route_of_a_feature_permission_needs_the_feature() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let token = token.as_str();
+    for feature in FeatureType::ALL {
+        server.set_feature(token, *feature, false).await;
+    }
+    let person = json!({ "firstName": "", "lastName": "", "pseudonym": "One", "description": "" });
+    let named = json!({ "name": "One" });
+    let rank = json!({ "value": 1, "name": "One" });
+    let volume = json!({ "startIndex": 1, "endIndex": 2 });
+    let report_chapter = json!({ "chapterId": 1, "problemId": 1 });
+    let report_serie = json!({ "serieId": 1, "problemId": 1 });
+    let routes = [
+        (Method::GET, "/api/ranks", None),
+        (Method::POST, "/api/ranks", Some(rank.clone())),
+        (Method::PUT, "/api/ranks/1", Some(rank.clone())),
+        (Method::DELETE, "/api/ranks/1", None),
+        (Method::GET, "/api/me/ranks", None),
+        (
+            Method::POST,
+            "/api/me/ranks",
+            Some(json!({ "serieId": 1, "rankId": 1 })),
+        ),
+        (Method::DELETE, "/api/me/ranks/1", None),
+        (Method::GET, "/api/persons", None),
+        (Method::POST, "/api/persons", Some(person.clone())),
+        (Method::PUT, "/api/persons/1", Some(person)),
+        (Method::DELETE, "/api/persons/1", None),
+        (Method::GET, "/api/persons/1/poster", None),
+        (Method::GET, "/api/person-roles", None),
+        (Method::POST, "/api/person-roles", Some(named.clone())),
+        (Method::PUT, "/api/person-roles/1", Some(named.clone())),
+        (Method::DELETE, "/api/person-roles/1", None),
+        (Method::GET, "/api/age-ratings", None),
+        (Method::POST, "/api/age-ratings", Some(rank.clone())),
+        (Method::PUT, "/api/age-ratings/1", Some(rank)),
+        (Method::DELETE, "/api/age-ratings/1", None),
+        (Method::GET, "/api/series/1/volumes", None),
+        (Method::PUT, "/api/series/1/volumes", Some(json!({}))),
+        (
+            Method::POST,
+            "/api/volumes",
+            Some(json!({ "serieId": 1, "startIndex": 1, "endIndex": 2 })),
+        ),
+        (Method::GET, "/api/volumes/1", None),
+        (Method::PUT, "/api/volumes/1", Some(volume)),
+        (Method::DELETE, "/api/volumes/1", None),
+        (Method::GET, "/api/me/categories", None),
+        (Method::POST, "/api/me/categories", Some(named.clone())),
+        (Method::PUT, "/api/me/categories/order", Some(json!([]))),
+        (Method::PUT, "/api/me/categories/1", Some(named)),
+        (Method::DELETE, "/api/me/categories/1", None),
+        (Method::PUT, "/api/me/categories/1/series/1", None),
+        (Method::DELETE, "/api/me/categories/1/series/1", None),
+        (Method::GET, "/api/issues/chapters/automatic", None),
+        (Method::GET, "/api/issues/series/automatic", None),
+        (Method::GET, "/api/issues/chapters/reported", None),
+        (Method::GET, "/api/issues/series/reported", None),
+        (Method::GET, "/api/issues/chapters/reported/types", None),
+        (Method::GET, "/api/issues/series/reported/types", None),
+        (
+            Method::POST,
+            "/api/issues/chapters/reported",
+            Some(report_chapter.clone()),
+        ),
+        (Method::POST, "/api/issues/series/reported", Some(report_serie.clone())),
+        (Method::DELETE, "/api/issues/chapters/reported/1", None),
+        (Method::DELETE, "/api/issues/series/reported/1", None),
+    ];
+    for (method, uri, body) in routes {
+        let answer = server.call(method.clone(), uri, Some(token), body).await;
+        assert_refused_as_disabled(&answer.body, answer.status, &format!("{method} {uri}"));
+    }
+    upload(
+        &server,
+        "/api/persons/1/poster",
+        token,
+        &picture(40, 60, ImageFormat::Webp),
+        false,
+    )
+    .await
+    .assert_refused(StatusCode::FORBIDDEN, ErrorCode::FeatureDisabled);
+
+    // Automatic issues alone let the permissions through, not the reports.
+    server.set_feature(token, FeatureType::AutomaticIssues, true).await;
+    for (method, uri, body) in [
+        (Method::GET, "/api/issues/chapters/reported", None),
+        (Method::POST, "/api/issues/chapters/reported", Some(report_chapter)),
+        (Method::POST, "/api/issues/series/reported", Some(report_serie)),
+        (Method::DELETE, "/api/issues/chapters/reported/1", None),
+        (Method::DELETE, "/api/issues/series/reported/1", None),
+    ] {
+        let answer = server.call(method.clone(), uri, Some(token), body).await;
+        assert_refused_as_disabled(&answer.body, answer.status, &format!("{method} {uri}"));
+    }
+}
+
+fn assert_refused_as_disabled(body: &[u8], status: StatusCode, route: &str) {
+    assert_eq!(
+        (
+            status,
+            ErrorCode::parse_body(std::str::from_utf8(body).unwrap_or_default())
+        ),
+        (StatusCode::FORBIDDEN, Some(ErrorCode::FeatureDisabled)),
+        "{route}"
+    );
+}

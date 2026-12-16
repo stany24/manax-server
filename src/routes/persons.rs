@@ -12,7 +12,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::person::{PersonCreateDto, PersonDto, PersonSerieDto, PersonUpdateDto};
 use manax_library::dto::person_role::{PersonRoleCreateDto, PersonRoleDto, PersonRoleUpdateDto};
@@ -168,8 +167,7 @@ fn credited_series(connection: &mut SqliteConnection, person: i64) -> QueryResul
     security(("bearer" = [])),
 )]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<PersonDto>>> {
-    caller.require(Permission::ReadPersons)?;
-    state.features.require(FeatureType::Persons)?;
+    caller.allow(&state.features, Permission::ReadPersons)?;
     let visibility = caller.visibility;
     let persons = state
         .db
@@ -195,8 +193,7 @@ async fn create(
     caller: Caller,
     Json(wanted): Json<PersonCreateDto>,
 ) -> ApiResult<Response> {
-    caller.require(Permission::WritePersons)?;
-    state.features.require(FeatureType::Persons)?;
+    caller.allow(&state.features, Permission::WritePersons)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidPersonData));
     }
@@ -252,8 +249,7 @@ async fn update(
     Path(id): Path<i64>,
     Json(wanted): Json<PersonUpdateDto>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::WritePersons)?;
-    state.features.require(FeatureType::Persons)?;
+    caller.allow(&state.features, Permission::WritePersons)?;
     let person = state
         .db
         .run(move |connection| {
@@ -300,8 +296,7 @@ async fn update(
     security(("bearer" = [])),
 )]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    caller.require(Permission::DeletePersons)?;
-    state.features.require(FeatureType::Persons)?;
+    caller.allow(&state.features, Permission::DeletePersons)?;
     let (person, series_ids) = state
         .db
         .run(move |connection| {
@@ -353,8 +348,7 @@ async fn poster(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    caller.require(Permission::ReadPersons)?;
-    state.features.require(FeatureType::Persons)?;
+    caller.allow(&state.features, Permission::ReadPersons)?;
     state.db.run(move |connection| find(connection, id).map(|_| ())).await?;
     let path = poster_path(&state.config.data_dir, id);
     match files::serve_image(&path, &headers).await {
@@ -491,8 +485,7 @@ fn find_role(connection: &mut SqliteConnection, id: i64) -> ApiResult<PersonRole
     security(("bearer" = [])),
 )]
 async fn list_roles(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<PersonRoleDto>>> {
-    caller.require(Permission::ReadPersons)?;
-    state.features.require(FeatureType::Persons)?;
+    caller.allow(&state.features, Permission::ReadPersons)?;
     let roles: Vec<PersonRole> = state
         .db
         .run(|connection| -> ApiResult<_> {
@@ -521,8 +514,7 @@ async fn create_role(
     caller: Caller,
     Json(wanted): Json<PersonRoleCreateDto>,
 ) -> ApiResult<Response> {
-    caller.require(Permission::WritePersonRoles)?;
-    state.features.require(FeatureType::Persons)?;
+    caller.allow(&state.features, Permission::WritePersonRoles)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidPersonRoleData));
     }
@@ -572,8 +564,7 @@ async fn update_role(
     Path(id): Path<i64>,
     Json(wanted): Json<PersonRoleUpdateDto>,
 ) -> ApiResult<StatusCode> {
-    caller.require(Permission::WritePersonRoles)?;
-    state.features.require(FeatureType::Persons)?;
+    caller.allow(&state.features, Permission::WritePersonRoles)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidPersonRoleData));
     }
@@ -617,8 +608,7 @@ async fn update_role(
     security(("bearer" = [])),
 )]
 async fn delete_role(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    caller.require(Permission::DeletePersonRoles)?;
-    state.features.require(FeatureType::Persons)?;
+    caller.allow(&state.features, Permission::DeletePersonRoles)?;
     let (role, credits) = state
         .db
         .run(move |connection| {

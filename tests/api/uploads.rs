@@ -3,11 +3,15 @@ use axum::http::Method;
 use axum::http::Request;
 use axum::http::StatusCode;
 use axum::http::header;
+use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::setting::ImageFormat;
 use manax_library::dto::setting::SettingsDataDto;
+use manax_server::db::DbError;
 use manax_server::images;
+use manax_server::schema::{save_points, series};
 use std::path::Path;
+use std::time::Duration;
 
 use crate::common::{Answer, PASSWORD, Server};
 
@@ -139,4 +143,44 @@ async fn invalid_and_unwanted_uploads_are_refused() {
     upload(&server, &format!("/api/series/{serie}/poster"), &token, &image, false)
         .await
         .assert_refused(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::ServerBusy);
+}
+
+#[tokio::test]
+async fn an_upload_waiting_for_a_folder_follows_the_serie_to_its_new_save_point() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    let old = server.save_point.join(serie.to_string());
+    let target = server.dir.path().join("moved");
+    let new = target.join(serie.to_string());
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let image = picture(40, 60, ImageFormat::Webp);
+    let uri = format!("/api/series/{serie}/poster");
+
+    let held = server.folders.acquire(serie).await;
+    let moving = async {
+        // Long enough for the upload to be waiting, well under `SERIE_FOLDER_WAIT`.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let path = target.to_string_lossy().into_owned();
+        server
+            .db
+            .run(move |connection| -> Result<usize, DbError> {
+                let save_point: i64 = diesel::insert_into(save_points::table)
+                    .values((save_points::path.eq(path), save_points::creation.eq(chrono::Utc::now())))
+                    .returning(save_points::id)
+                    .get_result(connection)?;
+                Ok(diesel::update(series::table.find(serie))
+                    .set(series::save_point_id.eq(save_point))
+                    .execute(connection)?)
+            })
+            .await
+            .unwrap();
+        drop(held);
+    };
+    let (answer, ()) = tokio::join!(upload(&server, &uri, &token, &image, false), moving);
+
+    assert_eq!(answer.status, StatusCode::CREATED);
+    assert_eq!(std::fs::read(new.join("poster")).unwrap(), image);
+    assert!(!old.join("poster").exists());
 }

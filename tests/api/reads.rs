@@ -513,4 +513,16 @@ async fn reading_progress_needs_its_permissions() {
             .await
             .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
     }
+
+    // The other half of `Action::ReadProgress`: the chapters without what was read of them.
+    server
+        .add_user("chapters", PASSWORD, "Adult", &[Permission::ReadChapters])
+        .await;
+    let token = server.sign_in("chapters", PASSWORD).await.access_token;
+    for uri in ["/api/me/continue-reading", "/api/me/progress"] {
+        server
+            .call(Method::GET, uri, Some(&token), None)
+            .await
+            .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    }
 }

@@ -31,6 +31,8 @@ struct Current {
     target: Option<Target>,
     last_complete_copy: Option<DateTime<Utc>>,
     reachable: bool,
+    /// The first of the failed passes since the last that worked.
+    unreachable_since: Option<DateTime<Utc>>,
     last_error: Option<BackupError>,
 }
 
@@ -128,6 +130,7 @@ impl Backup {
         let current = self.current();
         BackupStatusDto {
             reachable: current.reachable,
+            unreachable_since: current.unreachable_since,
             last_complete_copy: current.last_complete_copy,
             // Nothing is waiting for a backup server that is not there.
             pending_changes: if current.target.is_some() { pending_changes } else { 0 },
@@ -138,6 +141,7 @@ impl Backup {
     fn report(&self, reachable: bool, last_error: Option<BackupError>) {
         let mut current = self.current();
         current.reachable = reachable;
+        current.unreachable_since = (!reachable).then(|| current.unreachable_since.unwrap_or_else(Utc::now));
         current.last_error = last_error;
     }
 

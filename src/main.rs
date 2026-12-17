@@ -50,6 +50,13 @@ async fn serve(database: Database, config: Config) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let limits = match Settings::load(&config.data_dir) {
+        Ok(limits) => limits,
+        Err(error) => {
+            tracing::error!(%error, "cannot read the limits");
+            return ExitCode::FAILURE;
+        }
+    };
     let features = match Features::load(&config.data_dir) {
         Ok(features) => features,
         Err(error) => {
@@ -57,7 +64,7 @@ async fn serve(database: Database, config: Config) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let state = AppState::new(database, config, settings, features);
+    let state = AppState::new(database, config, settings, limits, features);
 
     let sweeper = state.clone();
     tokio::spawn(async move {
@@ -73,9 +80,10 @@ async fn serve(database: Database, config: Config) -> ExitCode {
             {
                 tracing::warn!(%error, "token sweep failed");
             }
+            let history = chrono::TimeDelta::days(sweeper.limits.current().login_history_days.into());
             if let Err(error) = sweeper
                 .db
-                .run(|connection| lockout::sweep(connection, chrono::Utc::now()).map_err(DbError::from))
+                .run(move |connection| lockout::sweep(connection, chrono::Utc::now(), history).map_err(DbError::from))
                 .await
             {
                 tracing::warn!(%error, "login attempt sweep failed");

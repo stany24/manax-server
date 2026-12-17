@@ -12,6 +12,7 @@ use crate::state::AppState;
 pub const DATA: i64 = 0;
 pub const SETTINGS: &str = "settings.json";
 pub const FEATURES: &str = "features.json";
+pub const LIMITS: &str = "limits.json";
 pub const PERSONS: &str = "persons";
 
 pub fn person_poster(person_id: i64) -> String {

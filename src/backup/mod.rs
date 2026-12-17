@@ -145,6 +145,17 @@ impl Backup {
         current.last_error = last_error;
     }
 
+    /// Something got through, in a pass still running: a first copy lasts long, and its end is not waited for to say the
+    /// server is back. An error told while it was reachable stays until the pass ends.
+    fn reached(&self) {
+        let mut current = self.current();
+        if !current.reachable {
+            current.reachable = true;
+            current.unreachable_since = None;
+            current.last_error = None;
+        }
+    }
+
     /// `stored` writes the date to the file too, for the next start.
     fn completed(&self, stored: bool) {
         let mut current = self.current();

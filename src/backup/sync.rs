@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::Target;
 use super::client::{Client, Failure, hex};
-use super::journal::{self, DATA, FEATURES, PERSONS, SETTINGS};
+use super::journal::{self, DATA, FEATURES, LIMITS, PERSONS, SETTINGS};
 use crate::db::DbError;
 use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
@@ -221,13 +221,14 @@ impl Syncer {
         let sent = session.client.send_snapshot(snapshot, content).await;
         remove(&path).map_err(Failure::local)?;
         sent?;
+        self.state.backup.reached();
         session.last_snapshot = Some(taken);
         Ok(())
     }
 
     /// The full compare: every serie folder, poster and file of the data folder, here or there.
     async fn note_everything(&self, files: &Held) -> Result<(), Failure> {
-        let mut entries: BTreeSet<(i64, String)> = [SETTINGS, FEATURES]
+        let mut entries: BTreeSet<(i64, String)> = [SETTINGS, FEATURES, LIMITS]
             .map(|path| (DATA, path.to_owned()))
             .into_iter()
             .collect();
@@ -373,10 +374,12 @@ impl Syncer {
                 offset: 0,
             };
             session.client.send_file(file, content).await?;
+            self.state.backup.reached();
             session.files.insert(key, version);
         }
         for file in held.difference(&present).filter(|file| !lost.contains(*file)) {
             session.client.delete_file(&name_of(save_point, file)).await?;
+            self.state.backup.reached();
             session.files.remove(&(save_point, file.clone()));
         }
         if lost.is_empty() {

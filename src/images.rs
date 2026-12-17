@@ -14,7 +14,6 @@ const MAX_HEIGHT: usize = 20000;
 const MAX_PIXELS: usize = 100_000_000;
 
 /// The limits of a chapter's archive.
-const MAX_ENTRIES: usize = 500;
 const MAX_ENTRY_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 500 * 1024 * 1024;
 
@@ -69,15 +68,16 @@ pub struct CheckedChapter {
 }
 
 /// A chapter is taken when every file of its archive is a page in `format`, named with its extension, and no wider
-/// than `max_width`.
+/// than `max_width`, and there are at most `max_pages` of them.
 pub fn check_chapter(
     source: impl Read + Seek,
     format: ImageFormat,
     max_width: u32,
+    max_pages: u32,
 ) -> Result<CheckedChapter, InvalidImage> {
     let archive_error = |error: &dyn std::fmt::Display| InvalidImage::Archive(error.to_string());
     let mut archive = ZipArchive::new(source).map_err(|error| archive_error(&error))?;
-    if archive.len() > MAX_ENTRIES {
+    if archive.len() > max_pages as usize {
         return Err(InvalidImage::Archive(format!("{} entries", archive.len())));
     }
     let pages = files::sorted_pages(&mut archive).map_err(|error| InvalidImage::Archive(format!("{error:?}")))?;
@@ -137,7 +137,7 @@ mod tests {
             writer.start_file(*name, SimpleFileOptions::default()).unwrap();
             writer.write_all(bytes).unwrap();
         }
-        check_chapter(writer.finish().unwrap(), ImageFormat::Png, 100)
+        check_chapter(writer.finish().unwrap(), ImageFormat::Png, 100, 500)
     }
 
     #[test]
@@ -168,7 +168,7 @@ mod tests {
             Err(InvalidImage::Format(_))
         ));
         assert!(matches!(
-            check_chapter(Cursor::new(b"not a zip".to_vec()), ImageFormat::Png, 100),
+            check_chapter(Cursor::new(b"not a zip".to_vec()), ImageFormat::Png, 100, 500),
             Err(InvalidImage::Archive(_))
         ));
     }

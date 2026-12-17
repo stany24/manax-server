@@ -13,6 +13,7 @@ mod features;
 mod history;
 mod issues;
 mod libraries;
+mod limits;
 mod opds;
 mod persons;
 mod pipeline;

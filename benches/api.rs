@@ -56,6 +56,7 @@ impl Server {
         };
         let database = Database::open(&config.database_path()).unwrap();
         let settings = Settings::load(&config.data_dir).unwrap();
+        let limits = Settings::load(&config.data_dir).unwrap();
         let features = Features::load(&config.data_dir).unwrap();
         features
             .set(&[Feature {
@@ -65,7 +66,7 @@ impl Server {
             .unwrap();
 
         let app = runtime.block_on(async {
-            let mut state = AppState::new(database.clone(), config, settings, features);
+            let mut state = AppState::new(database.clone(), config, settings, limits, features);
             // Pages are limited per address, and every request here comes from one.
             state.pages = Arc::new(RateLimiter::new(u32::MAX, Duration::from_nanos(1), 0));
             router(state).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))))

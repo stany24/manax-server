@@ -1,8 +1,9 @@
 //! Chapters, posters and banners sent as `multipart/form-data` with the content as `file`. Clients convert to the formats and widths of the settings: what does not match is refused
 //! ([`crate::images`]). Chapters are stored before the answer ([`crate::chapter_upload`]).
 
+use axum::extract::multipart::MultipartRejection;
 use axum::extract::multipart::{Multipart, MultipartError};
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{post, put};
@@ -31,24 +32,46 @@ use crate::storage::serie_files::{self, SerieLocation};
 use crate::visibility::{visible_serie_ids, visible_series};
 use crate::{files, images, issues};
 
-/// The largest image accepted.
-const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
-/// The largest request.
-const MAX_BODY_BYTES: usize = 30_000_000;
-/// The largest chapter upload, form included.
-const MAX_CHAPTER_BYTES: usize = 300 * 1024 * 1024;
+/// What an image's request may hold over the image itself. Past it, 413 rather than the image's own error.
+const FORM_MARGIN_BYTES: usize = 10 * 1024 * 1024;
+
+/// The form of a chapter upload, of at most the size of the owner's limits.
+struct ChapterForm(Multipart);
+
+impl FromRequest<AppState> for ChapterForm {
+    type Rejection = MultipartRejection;
+
+    async fn from_request(mut request: Request, state: &AppState) -> Result<Self, Self::Rejection> {
+        let megabytes = state.limits.current().max_chapter_upload_mb;
+        DefaultBodyLimit::max(megabytes as usize * 1024 * 1024).apply(&mut request);
+        Multipart::from_request(request, state).await.map(Self)
+    }
+}
+
+/// The form of a poster or banner upload, with the largest image the owner's limits take.
+struct ImageForm {
+    form: Multipart,
+    max_bytes: usize,
+}
+
+impl FromRequest<AppState> for ImageForm {
+    type Rejection = MultipartRejection;
+
+    async fn from_request(mut request: Request, state: &AppState) -> Result<Self, Self::Rejection> {
+        let max_bytes = state.limits.current().max_image_upload_mb as usize * 1024 * 1024;
+        DefaultBodyLimit::max(max_bytes + FORM_MARGIN_BYTES).apply(&mut request);
+        let form = Multipart::from_request(request, state).await?;
+        Ok(Self { form, max_bytes })
+    }
+}
 
 pub fn routes() -> Router<AppState> {
-    let chapters = Router::new()
-        .route("/api/chapters", post(upload_chapter))
-        .route("/api/chapters/replacements", post(replace_chapter))
-        .layer(DefaultBodyLimit::max(MAX_CHAPTER_BYTES));
     Router::new()
         .route("/api/series/{id}/poster", put(set_poster))
         .route("/api/series/{id}/banner", put(set_banner))
         .route("/api/persons/{id}/poster", put(set_person_poster))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .merge(chapters)
+        .route("/api/chapters", post(upload_chapter))
+        .route("/api/chapters/replacements", post(replace_chapter))
 }
 
 #[derive(Clone, Copy)]
@@ -130,7 +153,11 @@ async fn read_chapter(mut form: Multipart) -> ApiResult<(NewChapterDto, Bytes)> 
     responses((status = 201)),
     security(("bearer" = [])),
 )]
-async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Multipart) -> ApiResult<StatusCode> {
+async fn upload_chapter(
+    State(state): State<AppState>,
+    caller: Caller,
+    ChapterForm(form): ChapterForm,
+) -> ApiResult<StatusCode> {
     caller.require(Permission::UploadChapter)?;
     let (chapter, archive) = read_chapter(form).await?;
     let (serie_id, number) = (chapter.serie_id, chapter.number);
@@ -172,7 +199,11 @@ async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Mul
     responses((status = 200)),
     security(("bearer" = [])),
 )]
-async fn replace_chapter(State(state): State<AppState>, caller: Caller, form: Multipart) -> ApiResult<StatusCode> {
+async fn replace_chapter(
+    State(state): State<AppState>,
+    caller: Caller,
+    ChapterForm(form): ChapterForm,
+) -> ApiResult<StatusCode> {
     caller.require(Permission::UploadChapter)?;
     let (chapter, archive) = read_chapter(form).await?;
     let (serie_id, number) = (chapter.serie_id, chapter.number);
@@ -196,14 +227,14 @@ async fn replace_chapter(State(state): State<AppState>, caller: Caller, form: Mu
 }
 
 /// The `file` field of the form, refused with `invalid` when there is none or it is too large.
-async fn read_file(mut form: Multipart, invalid: ErrorCode) -> ApiResult<Upload> {
+async fn read_file(ImageForm { mut form, max_bytes }: ImageForm, invalid: ErrorCode) -> ApiResult<Upload> {
     while let Some(field) = form.next_field().await.map_err(unreadable)? {
         if !field.name().is_some_and(|name| name.eq_ignore_ascii_case("file")) {
             continue;
         }
         let file_name = sanitize(field.file_name().unwrap_or_default());
         let bytes = field.bytes().await.map_err(unreadable)?;
-        if bytes.len() > MAX_IMAGE_BYTES {
+        if bytes.len() > max_bytes {
             break;
         }
         return Ok(Upload { file_name, bytes });
@@ -252,7 +283,7 @@ async fn set_poster(
     caller: Caller,
     Path(id): Path<i64>,
     headers: HeaderMap,
-    form: Multipart,
+    form: ImageForm,
 ) -> ApiResult<Response> {
     set_serie_image(state, caller, id, headers, form, Image::Poster).await
 }
@@ -273,7 +304,7 @@ async fn set_banner(
     caller: Caller,
     Path(id): Path<i64>,
     headers: HeaderMap,
-    form: Multipart,
+    form: ImageForm,
 ) -> ApiResult<Response> {
     set_serie_image(state, caller, id, headers, form, Image::Banner).await
 }
@@ -284,7 +315,7 @@ async fn set_serie_image(
     caller: Caller,
     id: i64,
     headers: HeaderMap,
-    form: Multipart,
+    form: ImageForm,
     image: Image,
 ) -> ApiResult<Response> {
     caller.require(Permission::UploadChapter)?;
@@ -310,7 +341,7 @@ async fn set_serie_image(
     let settings = state.settings.current();
     let (format, max_width) = match image {
         Image::Poster => (settings.poster_format, Some(settings.max_poster_width)),
-        Image::Banner => (settings.banner_format, None),
+        Image::Banner => (settings.banner_format, Some(settings.max_banner_width)),
     };
     let checked = check(upload, format, max_width, image.invalid())?;
 
@@ -388,7 +419,7 @@ async fn set_person_poster(
     State(state): State<AppState>,
     caller: Caller,
     Path(id): Path<i64>,
-    form: Multipart,
+    form: ImageForm,
 ) -> ApiResult<StatusCode> {
     caller.allow(&state.features, Permission::WritePersons)?;
     let upload = read_file(form, ErrorCode::InvalidPersonPosterData).await?;

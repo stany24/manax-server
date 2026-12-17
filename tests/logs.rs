@@ -54,8 +54,15 @@ async fn sign_ins_and_panics_are_in_both_files_anonymized_in_the_second() {
     let db = Database::open(&config.database_path()).unwrap();
     let logs = config.logs_dir();
     let settings = Settings::load(&config.data_dir).unwrap();
-    let app = router(AppState::new(db, config, settings, Features::load(dir.path()).unwrap()))
-        .layer(MockConnectInfo(SocketAddr::from(([10, 1, 2, 3], 40000))));
+    let limits = Settings::load(&config.data_dir).unwrap();
+    let app = router(AppState::new(
+        db,
+        config,
+        settings,
+        limits,
+        Features::load(dir.path()).unwrap(),
+    ))
+    .layer(MockConnectInfo(SocketAddr::from(([10, 1, 2, 3], 40000))));
 
     assert_eq!(login(&app, "Rosalind", PASSWORD).await, StatusCode::OK);
     assert_eq!(login(&app, "Rosalind", PASSWORD).await, StatusCode::OK);

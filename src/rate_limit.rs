@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::extract::FromRequestParts;
@@ -29,10 +29,35 @@ pub enum Admission {
 
 #[derive(Debug)]
 pub struct RateLimiter {
-    capacity: i64,
-    period: Duration,
     queue: i64,
-    buckets: Mutex<HashMap<IpAddr, Bucket>>,
+    state: Mutex<State>,
+}
+
+#[derive(Debug)]
+struct State {
+    rate: Rate,
+    buckets: HashMap<IpAddr, Bucket>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Rate {
+    capacity: i64,
+    /// One token comes back every `period`.
+    period: Duration,
+}
+
+impl Rate {
+    fn new(capacity: u32, period: Duration) -> Self {
+        assert!(capacity > 0 && !period.is_zero(), "a rate limit lets requests in");
+        Self {
+            capacity: capacity.into(),
+            period,
+        }
+    }
+
+    fn per_minute(requests: u32) -> Self {
+        Self::new(requests, Duration::from_secs(60) / requests)
+    }
 }
 
 /// `tokens` below zero counts the requests waiting for theirs.
@@ -44,47 +69,69 @@ struct Bucket {
 
 impl RateLimiter {
     pub fn new(capacity: u32, period: Duration, queue: u32) -> Self {
-        assert!(capacity > 0 && !period.is_zero(), "a rate limit lets requests in");
+        Self::with_rate(Rate::new(capacity, period), queue)
+    }
+
+    fn with_rate(rate: Rate, queue: u32) -> Self {
         Self {
-            capacity: capacity.into(),
-            period,
             queue: queue.into(),
-            buckets: Mutex::default(),
+            state: Mutex::new(State {
+                rate,
+                buckets: HashMap::new(),
+            }),
         }
     }
 
-    /// The chapter pages: 300 per minute and address, given back one at a time, 100 more waiting.
-    pub fn pages() -> Self {
-        Self::new(300, Duration::from_millis(200), 100)
+    /// The chapter pages: `per_minute` per address, given back one at a time, 100 more waiting.
+    pub fn pages(per_minute: u32) -> Self {
+        Self::with_rate(Rate::per_minute(per_minute), 100)
+    }
+
+    /// Changes the rate of a running limiter; an address keeps no more than the new one gives.
+    pub fn set_per_minute(&self, requests: u32) {
+        let mut state = self.state();
+        let rate = Rate::per_minute(requests);
+        state.rate = rate;
+        for bucket in state.buckets.values_mut() {
+            bucket.tokens = bucket.tokens.min(rate.capacity);
+        }
     }
 
     pub fn admit(&self, address: IpAddr, now: Instant) -> Admission {
-        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        let bucket = buckets.entry(address).or_insert(Bucket {
-            tokens: self.capacity,
+        let mut state = self.state();
+        let rate = state.rate;
+        let bucket = state.buckets.entry(address).or_insert(Bucket {
+            tokens: rate.capacity,
             refilled: now,
         });
-        self.refill(bucket, now);
+        rate.refill(bucket, now);
         if bucket.tokens > 0 {
             bucket.tokens -= 1;
             return Admission::Now;
         }
         if bucket.tokens > -self.queue {
             bucket.tokens -= 1;
-            return Admission::After(self.due(bucket, -bucket.tokens, now));
+            return Admission::After(rate.due(bucket, -bucket.tokens, now));
         }
-        Admission::Refused(self.due(bucket, 1 - bucket.tokens, now))
+        Admission::Refused(rate.due(bucket, 1 - bucket.tokens, now))
     }
 
     /// Forgets the addresses whose bucket is full again: they are as new.
     pub fn sweep(&self, now: Instant) {
-        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        buckets.retain(|_, bucket| {
-            self.refill(bucket, now);
-            bucket.tokens < self.capacity
+        let mut state = self.state();
+        let rate = state.rate;
+        state.buckets.retain(|_, bucket| {
+            rate.refill(bucket, now);
+            bucket.tokens < rate.capacity
         });
     }
 
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Rate {
     fn refill(&self, bucket: &mut Bucket, now: Instant) {
         let periods = now.saturating_duration_since(bucket.refilled).as_nanos() / self.period.as_nanos();
         let missing = self.capacity - bucket.tokens;
@@ -186,7 +233,20 @@ mod tests {
         limiter.admit(address(2), start);
         limiter.admit(address(2), start);
         limiter.sweep(start + 150 * MS);
-        let left: Vec<IpAddr> = limiter.buckets.lock().unwrap().keys().copied().collect();
+        let left: Vec<IpAddr> = limiter.state().buckets.keys().copied().collect();
         assert_eq!(left, [address(2)]);
+    }
+
+    #[test]
+    fn a_lowered_rate_applies_to_the_addresses_already_counted() {
+        let limiter = RateLimiter::new(10, 100 * MS, 0);
+        let address = IpAddr::from([10, 0, 0, 1]);
+        let now = Instant::now();
+        assert!(matches!(limiter.admit(address, now), Admission::Now));
+        limiter.set_per_minute(2);
+        for _ in 0..2 {
+            assert!(matches!(limiter.admit(address, now), Admission::Now));
+        }
+        assert!(!matches!(limiter.admit(address, now), Admission::Now));
     }
 }

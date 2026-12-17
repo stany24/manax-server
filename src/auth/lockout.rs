@@ -13,8 +13,6 @@ const FREE_ATTEMPTS: u32 = 5;
 const BASE_BACKOFF_SECONDS: f64 = 15.0;
 const LOOKBACK: i64 = 20;
 const MAX_LOCKOUT_SECONDS: f64 = 3600.0;
-/// How long the attempts are kept, as the log files: far past any lockout.
-pub const HISTORY: chrono::TimeDelta = chrono::TimeDelta::days(30);
 
 /// What an attempt was, stored by name in `kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,9 +117,9 @@ pub fn record(
     Ok(())
 }
 
-/// Deletes the attempts older than [`HISTORY`]: answers how many.
-pub fn sweep(connection: &mut SqliteConnection, now: DateTime<Utc>) -> QueryResult<usize> {
-    diesel::delete(login_attempts::table.filter(login_attempts::timestamp.lt(now - HISTORY))).execute(connection)
+/// Deletes the attempts older than the `history` of the owner's limits: answers how many.
+pub fn sweep(connection: &mut SqliteConnection, now: DateTime<Utc>, history: chrono::TimeDelta) -> QueryResult<usize> {
+    diesel::delete(login_attempts::table.filter(login_attempts::timestamp.lt(now - history))).execute(connection)
 }
 
 /// `recent` is newest first.

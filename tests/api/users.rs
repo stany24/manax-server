@@ -250,7 +250,7 @@ async fn a_password_reset_answers_a_new_password_and_ends_the_sessions() {
             .starts_with("text/plain")
     );
     let generated = String::from_utf8(answer.body.to_vec()).unwrap();
-    assert!(password::is_valid(&generated), "{generated}");
+    assert!(password::is_valid(&generated, 14), "{generated}");
 
     server
         .call(Method::GET, "/api/series", Some(&session.access_token), None)

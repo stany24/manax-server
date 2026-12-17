@@ -11,6 +11,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use diesel::prelude::*;
 use diesel::sql_types::Text;
+use manax_library::backup::client::hex;
 use manax_library::backup::{FileNameDto, SendFileDto, SendSnapshotDto};
 use manax_library::dto::backup::BackupError;
 use manax_library::logging::LogName;
@@ -19,7 +20,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::Target;
-use super::client::{Client, Failure, hex};
+use super::client::{Client, Failure};
 use super::journal::{self, DATA, FEATURES, LIMITS, PERSONS, SETTINGS};
 use crate::db::DbError;
 use crate::schema::{chapters, save_points, series};

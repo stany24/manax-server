@@ -16,14 +16,13 @@ httpdate = "1.0.3"
 hyper = { version = "1.13.1", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["server-auto", "tokio", "service", "http1", "http2"] }
 imagesize = "0.15.0"
-manax-library = { version = "0.1.0", path = "../manax-library", default-features = false, features = ["openapi"] }
+# The backup client (src/backup/client.rs) is the library's.
+manax-library = { version = "0.1.0", path = "../manax-library", default-features = false, features = ["openapi", "backup-client"] }
 serde = "1.0.230"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "fs", "net", "io-util", "sync", "time"] }
-# The connection to the backup server (src/backup/client.rs).
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["catch-panic", "timeout", "trace"] }
@@ -48,6 +47,8 @@ manax-library = { path = "../manax-library", default-features = false, features 
 # The certificate of the stand-in backup server (tests/api/backup.rs).
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 tempfile = "3.27.0"
+# The TLS side of the stand-in backup server (tests/api/backup.rs).
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = "0.30.0"
 
 [[bench]]

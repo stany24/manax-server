@@ -20,17 +20,16 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use crate::auth::caller::Caller;
-use crate::backup::journal;
 use crate::chapter_upload;
+use crate::data_folder::{self, DataFile};
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
 use crate::logging::sanitize;
 use crate::schema::{chapters, persons, series};
-use crate::serie::poster_path;
 use crate::state::AppState;
 use crate::storage::serie_files::{self, SerieLocation};
 use crate::visibility::{visible_serie_ids, visible_series};
-use crate::{files, images, issues};
+use crate::{images, issues};
 
 /// What an image's request may hold over the image itself. Past it, 413 rather than the image's own error.
 const FORM_MARGIN_BYTES: usize = 10 * 1024 * 1024;
@@ -432,22 +431,12 @@ async fn set_person_poster(
         ErrorCode::InvalidPersonPosterData,
     )?;
 
-    let held = state.person_posters.acquire(id).await;
+    let file = DataFile::PersonPoster(id);
+    let open = data_folder::open(&state, file).await?;
     // Deleted meanwhile: its poster would be left behind.
     find_person(&state, id).await?;
-    let path = poster_path(&state.config.data_dir, id);
-    journal::note(&state, journal::person_poster(id)).await?;
-    if let Some(folder) = path.parent() {
-        tokio::fs::create_dir_all(folder).await.map_err(|error| {
-            tracing::error!(%error, "cannot create the folder of the posters of persons");
-            ApiError::internal()
-        })?;
-    }
-    tokio::task::spawn_blocking(move || {
-        files::write_atomically(&path, &checked).map_err(|error| unwritten(&path, error))
-    })
-    .await??;
-    drop(held);
+    tokio::task::spawn_blocking(move || open.write(&checked).map_err(|error| data_folder::failed(file, error)))
+        .await??;
     tracing::info!("{} set the poster of person {id}", caller.log_name());
     state.hub.notify(
         Audience::Permission(Permission::ReadPersons),

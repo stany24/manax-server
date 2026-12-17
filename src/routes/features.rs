@@ -8,7 +8,7 @@ use manax_library::notification::Notification;
 use serde_json::Value;
 
 use crate::auth::Caller;
-use crate::backup::journal;
+use crate::data_folder::{self, DataFile};
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::state::AppState;
@@ -95,6 +95,7 @@ async fn set_many(State(state): State<AppState>, caller: Caller, Json(wanted): J
 }
 
 async fn set(state: &AppState, caller: &Caller, wanted: Vec<Feature>) -> ApiResult<()> {
+    let _open = data_folder::open(state, DataFile::Features).await?;
     let features = state.features.clone();
     let requested = wanted.clone();
     let changed = match tokio::task::spawn_blocking(move || features.set(&wanted)).await? {
@@ -104,7 +105,6 @@ async fn set(state: &AppState, caller: &Caller, wanted: Vec<Feature>) -> ApiResu
             return Err(ApiError::internal());
         }
     };
-    journal::note(state, journal::FEATURES.into()).await?;
     for feature in requested {
         tracing::info!(
             "{} set feature {:?} enabled: {}",

@@ -7,7 +7,7 @@ use manax_library::ErrorCode;
 use manax_library::dto::limits::{PasswordRulesDto, ServerLimitsDto};
 
 use crate::auth::Caller;
-use crate::backup::journal;
+use crate::data_folder::{self, DataFile};
 use crate::error::{ApiError, ApiResult};
 use crate::settings::SettingsError;
 use crate::state::AppState;
@@ -46,6 +46,7 @@ async fn read(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<S
 )]
 async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json<ServerLimitsDto>) -> ApiResult<()> {
     caller.require_owner(&state).await?;
+    let _open = data_folder::open(&state, DataFile::Limits).await?;
     let limits = state.limits.clone();
     match tokio::task::spawn_blocking(move || limits.overwrite(wanted)).await? {
         Ok(_) => {}
@@ -56,7 +57,6 @@ async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json
         }
     }
     state.pages.set_per_minute(wanted.pages_per_minute);
-    journal::note(&state, journal::LIMITS.into()).await?;
     let json = serde_json::to_string(&wanted).unwrap_or_default();
     tracing::info!("{} changed the server limits to {json}", caller.log_name());
     Ok(())

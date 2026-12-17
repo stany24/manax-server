@@ -4,20 +4,10 @@
 use diesel::prelude::*;
 
 use crate::db::DbError;
-use crate::error::ApiResult;
 use crate::schema::backup_changes;
-use crate::state::AppState;
 
 /// The `save_point_id` of what is in the data folder.
 pub const DATA: i64 = 0;
-pub const SETTINGS: &str = "settings.json";
-pub const FEATURES: &str = "features.json";
-pub const LIMITS: &str = "limits.json";
-pub const PERSONS: &str = "persons";
-
-pub fn person_poster(person_id: i64) -> String {
-    format!("{PERSONS}/{person_id}")
-}
 
 pub fn add(connection: &mut SqliteConnection, save_point_id: i64, path: &str) -> QueryResult<()> {
     diesel::insert_into(backup_changes::table)
@@ -31,14 +21,6 @@ pub fn add(connection: &mut SqliteConnection, save_point_id: i64, path: &str) ->
 
 pub fn serie_changed(connection: &mut SqliteConnection, save_point_id: i64, serie_id: i64) -> QueryResult<()> {
     add(connection, save_point_id, &serie_id.to_string())
-}
-
-/// Notes a change in the data folder.
-pub async fn note(state: &AppState, path: String) -> ApiResult<()> {
-    state
-        .db
-        .run(move |connection| -> ApiResult<()> { Ok(add(connection, DATA, &path)?) })
-        .await
 }
 
 /// `(id, save point, path)`, oldest first.

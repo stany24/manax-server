@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
+use crate::data_folder::DataFile;
 use manax_library::dto::limits::ServerLimitsDto;
 use manax_library::dto::setting::SettingsDataDto;
 use manax_library::logging::LogName;
@@ -12,14 +13,13 @@ use serde::de::DeserializeOwned;
 
 /// What [`Settings`] keeps in a file of the data directory.
 pub trait Stored: Copy + Default + Serialize + DeserializeOwned {
-    /// The file, without its `.json`.
-    const NAME: &'static str;
+    const FILE: DataFile;
 
     fn validate(&self) -> Result<(), &'static str>;
 }
 
 impl Stored for SettingsDataDto {
-    const NAME: &'static str = "settings";
+    const FILE: DataFile = DataFile::Settings;
 
     fn validate(&self) -> Result<(), &'static str> {
         SettingsDataDto::validate(self)
@@ -27,7 +27,7 @@ impl Stored for SettingsDataDto {
 }
 
 impl Stored for ServerLimitsDto {
-    const NAME: &'static str = "limits";
+    const FILE: DataFile = DataFile::Limits;
 
     fn validate(&self) -> Result<(), &'static str> {
         ServerLimitsDto::validate(self)
@@ -52,12 +52,12 @@ impl<T: Stored> Settings<T> {
     /// file is moved to `<name>_backup.json` for inspection and the defaults are used.
     pub fn load(data_dir: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(data_dir)?;
-        let path = data_dir.join(format!("{}.json", T::NAME));
+        let path = T::FILE.path(data_dir);
         let current = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<T>(&bytes) {
                 Ok(settings) if settings.validate().is_ok() => settings,
                 _ => {
-                    let backup = data_dir.join(format!("{}_backup.json", T::NAME));
+                    let backup = data_dir.join(T::FILE.backup_name());
                     tracing::error!(
                         "{} is unreadable or invalid: it was moved to {} and the defaults are used",
                         LogName::path(path.display().to_string()),

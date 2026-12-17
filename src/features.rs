@@ -11,6 +11,7 @@ use manax_library::dto::feature::{Feature, FeatureType};
 use manax_library::logging::LogName;
 use serde_json::{Value, json};
 
+use crate::data_folder::DataFile;
 use crate::error::{ApiError, ApiResult};
 
 pub struct Features {
@@ -34,12 +35,12 @@ impl Features {
     /// moved to `features_backup.json` for inspection and every feature is off. Keys that are no feature are dropped.
     pub fn load(data_dir: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(data_dir)?;
-        let path = data_dir.join("features.json");
+        let path = DataFile::Features.path(data_dir);
         let stored = match std::fs::read(&path) {
             Ok(bytes) => match parse(&bytes) {
                 Some(stored) => stored,
                 None => {
-                    let backup = data_dir.join("features_backup.json");
+                    let backup = data_dir.join(DataFile::Features.backup_name());
                     tracing::error!(
                         "{} is unreadable: it was moved to {} and every feature is off",
                         LogName::path(path.display().to_string()),

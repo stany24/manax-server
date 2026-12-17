@@ -13,9 +13,11 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::user::{UserCreateDto, UserDto, UserRole, UserUpdateDto};
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
+use manax_library::password as rule;
 
 use super::auth::{User, role_of};
-use crate::auth::{Caller, password, permissions};
+use super::limits;
+use crate::auth::{Caller, permissions};
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::logging::sanitize;
@@ -158,7 +160,7 @@ async fn create(
     if request.password.chars().count() > MAX_PASSWORD_LENGTH {
         return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
     }
-    if !password::is_valid(&request.password, state.limits.current().min_password_length) {
+    if !rule::is_valid(&request.password, &limits::current_rules(&state)) {
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
     }
     let password = request.password;
@@ -316,7 +318,7 @@ async fn reset_password(
         })
         .await?;
 
-    let generated = password::generate(state.limits.current().min_password_length);
+    let generated = rule::generate(&limits::current_rules(&state));
     let new_password = generated.clone();
     let hash = state.passwords.hash(new_password).await?;
     let tokens = state.tokens.clone();

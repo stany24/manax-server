@@ -75,7 +75,12 @@ async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json
     responses((status = 200, body = PasswordRulesDto)),
 )]
 async fn password_rules(State(state): State<AppState>) -> Json<PasswordRulesDto> {
-    Json(PasswordRulesDto {
+    Json(current_rules(&state))
+}
+
+/// The rule a new password must follow now.
+pub fn current_rules(state: &AppState) -> PasswordRulesDto {
+    PasswordRulesDto {
         min_length: state.limits.current().min_password_length,
-    })
+    }
 }

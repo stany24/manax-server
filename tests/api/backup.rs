@@ -339,12 +339,19 @@ async fn a_server_that_was_down_is_compared_in_full_once_back() {
     let down = status(&server, &token).await;
     assert_eq!(down["reachable"], false);
     assert_eq!(down["lastError"], BackupError::Unreachable as i32);
+    assert!(down["unreachableSince"].is_string());
+    // It dates from the first failure.
+    assert_eq!(syncer.pass().await, Err(BackupError::Unreachable));
+    let still_down = status(&server, &token).await;
+    assert_eq!(still_down["unreachableSince"], down["unreachableSince"]);
 
     stand_in.restart().await;
     syncer.pass().await.unwrap();
     let file = stand_in.file(Some(server.save_point_id), &format!("{serie}/notes"));
     assert_eq!(file, Some(b"by hand".to_vec()));
-    assert_eq!(status(&server, &token).await["reachable"], true);
+    let back = status(&server, &token).await;
+    assert_eq!(back["reachable"], true);
+    assert_eq!(back["unreachableSince"], Value::Null);
 }
 
 #[tokio::test]

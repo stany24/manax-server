@@ -1,7 +1,6 @@
 //! Persons as readers get them, and the credits of the series.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 
 use diesel::prelude::*;
 use manax_library::dto::person::{PersonDto, PersonSerieDto};
@@ -11,11 +10,6 @@ use manax_library::logging::LogName;
 use crate::logging::sanitize;
 use crate::schema::{person_roles, persons, serie_persons};
 use crate::visibility::{Visibility, visible_serie_ids};
-
-/// Where the picture of a person is kept: `{data dir}/persons/{id}`.
-pub(crate) fn poster_path(data_dir: &Path, id: i64) -> PathBuf {
-    data_dir.join("persons").join(id.to_string())
-}
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = persons, check_for_backend(diesel::sqlite::Sqlite))]

@@ -21,7 +21,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::Target;
 use super::client::{Client, Failure};
-use super::journal::{self, DATA, FEATURES, LIMITS, PERSONS, SETTINGS};
+use super::journal::{self, DATA};
+use crate::data_folder::{self, DataFile};
 use crate::db::DbError;
 use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
@@ -229,26 +230,15 @@ impl Syncer {
 
     /// The full compare: every serie folder, poster and file of the data folder, here or there.
     async fn note_everything(&self, files: &Held) -> Result<(), Failure> {
-        let mut entries: BTreeSet<(i64, String)> = [SETTINGS, FEATURES, LIMITS]
-            .map(|path| (DATA, path.to_owned()))
-            .into_iter()
-            .collect();
+        let mut entries: BTreeSet<(i64, String)> =
+            DataFile::FIXED.map(|file| (DATA, file.name())).into_iter().collect();
         for (save_point, path) in files.keys() {
             let parts = if *save_point == DATA { 2 } else { 1 };
             let folder: Vec<&str> = path.split('/').take(parts).collect();
             entries.insert((*save_point, folder.join("/")));
         }
-        match std::fs::read_dir(self.state.config.data_dir.join(PERSONS)) {
-            Ok(posters) => {
-                for poster in posters {
-                    let name = poster.map_err(Failure::local)?.file_name();
-                    if let Ok(id) = name.to_string_lossy().parse() {
-                        entries.insert((DATA, journal::person_poster(id)));
-                    }
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(Failure::local(error)),
+        for id in data_folder::poster_owners(&self.state.config.data_dir).map_err(Failure::local)? {
+            entries.insert((DATA, DataFile::PersonPoster(id).name()));
         }
         self.state
             .db
@@ -329,10 +319,8 @@ impl Syncer {
                     return Ok(false);
                 }
             }
-        } else if let Some(id) = path.strip_prefix(PERSONS).and_then(|rest| rest.strip_prefix('/'))
-            && let Ok(id) = id.parse()
-        {
-            poster = Some(self.state.person_posters.acquire(id).await);
+        } else if let Some(file @ DataFile::PersonPoster(_)) = DataFile::parse(path) {
+            poster = data_folder::lock(&self.state, file).await;
         }
         let found = match &root {
             Some(root) => {

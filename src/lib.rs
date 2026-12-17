@@ -3,6 +3,7 @@ pub mod auth;
 pub mod backup;
 pub mod chapter_upload;
 pub mod config;
+pub mod data_folder;
 pub mod db;
 pub mod error;
 pub mod features;

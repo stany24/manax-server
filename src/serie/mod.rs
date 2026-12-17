@@ -20,7 +20,7 @@ mod tags;
 
 pub use changed::{SerieChange, serie_changed};
 pub(crate) use chapter::Chapter;
-pub(crate) use persons::{Person, load_persons, poster_path, serie_person_pairs, store_serie_persons};
+pub(crate) use persons::{Person, load_persons, serie_person_pairs, store_serie_persons};
 pub use rating::{SeriesToRate, refresh_series};
 pub(crate) use tags::{Tag, load_tag, serie_tag_pairs, store_serie_tags};
 

@@ -561,3 +561,46 @@ async fn the_settings_are_the_owners_and_never_give_the_key_back() {
     assert_eq!(removed.status, StatusCode::OK);
     assert_eq!(get(token).await.json::<Value>(), Value::Null);
 }
+
+#[tokio::test]
+async fn data_folder_changes_reach_the_backup_through_the_journal() {
+    let (server, stand_in, token, _) = backed_up().await;
+    let mut syncer = Syncer::new(server.state.clone());
+    syncer.pass().await.unwrap();
+    stand_in.held.lock().unwrap().received.clear();
+
+    let person = server.create_person(&token, "Pen").await;
+    let poster = picture(40, 60, manax_library::dto::setting::ImageFormat::Webp);
+    let uri = format!("/api/persons/{person}/poster");
+    assert_eq!(
+        upload(&server, &uri, &token, &poster, false).await.status,
+        StatusCode::OK
+    );
+    let mut settings: Value = server
+        .call(Method::GET, "/api/settings", Some(&token), None)
+        .await
+        .json();
+    settings["posterQuality"] = json!(42);
+    let written = server
+        .call(Method::PUT, "/api/settings", Some(&token), Some(settings))
+        .await;
+    assert_eq!(written.status, StatusCode::OK);
+    assert_eq!(status(&server, &token).await["pendingChanges"], 2);
+    syncer.pass().await.unwrap();
+
+    let name = format!("persons/{person}");
+    assert_eq!(stand_in.file(None, &name), Some(poster));
+    let held = stand_in.file(None, "settings.json").unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&held).unwrap()["posterQuality"], 42);
+    let mut received = stand_in.held.lock().unwrap().received.clone();
+    received.sort();
+    assert_eq!(received, [name.clone(), "settings.json".to_owned()]);
+
+    let deleted = server
+        .call(Method::DELETE, &format!("/api/persons/{person}"), Some(&token), None)
+        .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    assert_eq!(status(&server, &token).await["pendingChanges"], 1);
+    syncer.pass().await.unwrap();
+    assert!(stand_in.file(None, &name).is_none());
+}

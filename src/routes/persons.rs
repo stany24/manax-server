@@ -18,13 +18,13 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use crate::auth::Caller;
-use crate::backup::journal;
+use crate::data_folder::{self, DataFile};
 use crate::error::{ApiError, ApiResult};
 use crate::files;
 use crate::hub::Audience;
 use crate::logging::sanitize;
 use crate::schema::{person_roles, persons, serie_persons};
-use crate::serie::{Person, load_persons, poster_path};
+use crate::serie::{Person, load_persons};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -226,19 +226,13 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
             })
         })
         .await?;
-    let poster = poster_path(&state.config.data_dir, id);
     // So that a conversion under way does not put it back.
-    let _held = state.person_posters.acquire(id).await;
-    journal::note(&state, journal::person_poster(id)).await?;
-    match tokio::fs::remove_file(&poster).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => tracing::error!(
-            person = id,
-            %error,
-            "deleting {} failed",
-            LogName::path(poster.to_string_lossy())
-        ),
+    let poster = data_folder::open(&state, DataFile::PersonPoster(id)).await?;
+    if let Err(error) =
+        tokio::task::spawn_blocking(move || poster.remove().map_err(|e| (poster.path().to_owned(), e))).await?
+    {
+        let (path, error) = error;
+        tracing::error!(person = id, %error, "deleting {} failed", LogName::path(path.to_string_lossy()));
     }
     tracing::info!("{} deleted person {id} ({})", caller.log_name(), person.log_name());
     state.hub.notify(
@@ -269,7 +263,7 @@ async fn poster(
 ) -> ApiResult<Response> {
     caller.allow(&state.features, Permission::ReadPersons)?;
     state.db.run(move |connection| find(connection, id).map(|_| ())).await?;
-    let path = poster_path(&state.config.data_dir, id);
+    let path = DataFile::PersonPoster(id).path(&state.config.data_dir);
     match files::serve_image(&path, &headers).await {
         Ok(Some(response)) => Ok(response),
         Ok(None) => Err(ApiError::not_found(ErrorCode::PersonHasNoPoster)),

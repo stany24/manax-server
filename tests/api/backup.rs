@@ -44,6 +44,8 @@ struct Held {
     retention: u32,
     /// The files received, in order.
     received: Vec<String>,
+    /// Once this many files are received, the next send is never answered.
+    stall_after: Option<usize>,
 }
 
 type Shared = Arc<Mutex<Held>>;
@@ -109,6 +111,13 @@ fn router(held: Shared) -> Router {
             "/files",
             put(
                 |State(held): State<Shared>, Query(query): Query<SendFileDto>, body: Bytes| async move {
+                    let stalled = {
+                        let held = held.lock().unwrap();
+                        held.stall_after.is_some_and(|after| held.received.len() >= after)
+                    };
+                    if stalled {
+                        std::future::pending::<()>().await;
+                    }
                     let mut held = held.lock().unwrap();
                     let content = append(&mut held, &query.sha256, query.size, query.offset, &body)?;
                     let file = HeldFileDto {
@@ -352,6 +361,37 @@ async fn a_server_that_was_down_is_compared_in_full_once_back() {
     let back = status(&server, &token).await;
     assert_eq!(back["reachable"], true);
     assert_eq!(back["unreachableSince"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_server_that_is_back_is_told_before_the_pass_ends() {
+    let (server, mut stand_in, token, serie) = backed_up().await;
+    let mut syncer = Syncer::new(server.state.clone());
+    syncer.pass().await.unwrap();
+    stand_in.stop().await;
+    assert_eq!(syncer.pass().await, Err(BackupError::Unreachable));
+
+    for file in ["first", "second"] {
+        std::fs::write(server.save_point.join(format!("{serie}/{file}")), file).unwrap();
+    }
+    {
+        let mut held = stand_in.held.lock().unwrap();
+        held.stall_after = Some(held.received.len() + 1);
+    }
+    stand_in.restart().await;
+    let pass = tokio::spawn(async move { syncer.pass().await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while status(&server, &token).await["reachable"] != true {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let back = status(&server, &token).await;
+    assert_eq!(back["unreachableSince"], Value::Null);
+    assert_eq!(back["lastError"], Value::Null);
+    assert!(!pass.is_finished());
+    pass.abort();
 }
 
 #[tokio::test]

@@ -221,6 +221,7 @@ impl Syncer {
         let sent = session.client.send_snapshot(snapshot, content).await;
         remove(&path).map_err(Failure::local)?;
         sent?;
+        self.state.backup.reached();
         session.last_snapshot = Some(taken);
         Ok(())
     }
@@ -373,10 +374,12 @@ impl Syncer {
                 offset: 0,
             };
             session.client.send_file(file, content).await?;
+            self.state.backup.reached();
             session.files.insert(key, version);
         }
         for file in held.difference(&present).filter(|file| !lost.contains(*file)) {
             session.client.delete_file(&name_of(save_point, file)).await?;
+            self.state.backup.reached();
             session.files.remove(&(save_point, file.clone()));
         }
         if lost.is_empty() {

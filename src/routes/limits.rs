@@ -50,7 +50,10 @@ async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json
     let limits = state.limits.clone();
     match tokio::task::spawn_blocking(move || limits.overwrite(wanted)).await? {
         Ok(_) => {}
-        Err(SettingsError::Invalid(_)) => return Err(ApiError::bad_request(ErrorCode::InvalidSettings)),
+        Err(SettingsError::Invalid(error)) => {
+            tracing::warn!(%error, "limits refused");
+            return Err(ApiError::bad_request(ErrorCode::InvalidSettings));
+        }
         Err(SettingsError::Io(error)) => {
             tracing::error!(%error, "cannot write the limits");
             return Err(ApiError::internal());

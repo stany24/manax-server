@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::chapter_uploads::post_chapter;
 use crate::common::{PASSWORD, Server};
+use crate::uploads::upload;
 
 async fn set(server: &Server, token: &str, limits: ServerLimitsDto) {
     let body = serde_json::to_value(limits).unwrap();
@@ -151,4 +152,26 @@ async fn chapters_over_the_limits_are_refused() {
         .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidChapterData);
     let taken = post_chapter(&server, "/api/chapters", token, &fields, 100).await;
     assert_eq!(taken.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn an_image_over_the_limit_is_refused() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    let limits = ServerLimitsDto {
+        max_image_upload_mb: 1,
+        ..ServerLimitsDto::default()
+    };
+    set(&server, &token, limits).await;
+
+    let uri = format!("/api/series/{serie}/poster");
+    let over = vec![0; 1024 * 1024 + 1];
+    upload(&server, &uri, &token, &over, false)
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidPosterData);
+    // Far past the limit, the form itself is refused.
+    let far_over = vec![0; 12 * 1024 * 1024];
+    let answer = upload(&server, &uri, &token, &far_over, false).await;
+    assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
 }

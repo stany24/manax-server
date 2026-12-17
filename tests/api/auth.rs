@@ -428,17 +428,18 @@ async fn a_username_too_long_for_any_user_is_refused_unstored() {
 #[tokio::test]
 async fn the_sweep_forgets_attempts_older_than_the_history() {
     let server = Server::start().await;
+    let history = chrono::TimeDelta::days(7);
     server.sign_in("owner", PASSWORD).await;
     let now = chrono::Utc::now();
     let kept = server
         .db
         .run(move |c| {
             let old = diesel::update(login_attempts::table)
-                .set(login_attempts::timestamp.eq(now - lockout::HISTORY - chrono::TimeDelta::seconds(1)))
+                .set(login_attempts::timestamp.eq(now - history - chrono::TimeDelta::seconds(1)))
                 .execute(c)?;
             assert!(old > 0);
             lockout::record(c, AttemptKind::Logout, "owner", "127.0.0.1", true)?;
-            assert_eq!(lockout::sweep(c, now)?, old);
+            assert_eq!(lockout::sweep(c, now, history)?, old);
             login_attempts::table
                 .select(login_attempts::kind)
                 .load::<String>(c)

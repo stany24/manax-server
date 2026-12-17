@@ -80,9 +80,10 @@ async fn serve(database: Database, config: Config) -> ExitCode {
             {
                 tracing::warn!(%error, "token sweep failed");
             }
+            let history = chrono::TimeDelta::days(sweeper.limits.current().login_history_days.into());
             if let Err(error) = sweeper
                 .db
-                .run(|connection| lockout::sweep(connection, chrono::Utc::now()).map_err(DbError::from))
+                .run(move |connection| lockout::sweep(connection, chrono::Utc::now(), history).map_err(DbError::from))
                 .await
             {
                 tracing::warn!(%error, "login attempt sweep failed");

@@ -9,6 +9,7 @@ use manax_library::dto::user::{
     TokenRefreshRequestDto, UserDto, UserLoginDto, UserLoginResultDto, UserPasswordChangeDto, UserRole,
 };
 use manax_library::logging::LogName;
+use manax_library::password as rule;
 
 use crate::address::ClientAddress;
 use crate::auth::lockout::AttemptKind;
@@ -21,6 +22,8 @@ use crate::hub::Hub;
 use crate::logging::sanitize;
 use crate::schema::{age_ratings, users};
 use crate::state::AppState;
+
+use super::limits;
 
 /// No user has a longer name, and every sign-in stores the one it was given: a longer one is refused unstored.
 const MAX_USERNAME_LENGTH: usize = 50;
@@ -228,7 +231,7 @@ async fn claim_server(
 }
 
 async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiResult<Json<UserLoginResultDto>> {
-    if !password::is_valid(&request.password, state.limits.current().min_password_length) {
+    if !rule::is_valid(&request.password, &limits::current_rules(state)) {
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
     }
     let username = request.username.trim().to_owned();
@@ -520,7 +523,7 @@ async fn change_password(
         .db
         .run(move |connection| lockout::succeed(connection, attempt).map_err(ApiError::from))
         .await?;
-    if !password::is_valid(&request.new_password, state.limits.current().min_password_length) {
+    if !rule::is_valid(&request.new_password, &limits::current_rules(&state)) {
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
     }
     let hash = state.passwords.hash(request.new_password).await?;

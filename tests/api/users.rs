@@ -3,12 +3,13 @@ use axum::http::StatusCode;
 use axum::http::header;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::limits::PasswordRulesDto;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::user::UserDto;
 use manax_library::dto::user::UserLoginResultDto;
 use manax_library::dto::user::UserRole;
 use manax_library::notification::Notification;
-use manax_server::auth::password;
+use manax_library::password;
 use manax_server::db::DbError;
 use manax_server::hub::Audience;
 use manax_server::schema::users;
@@ -250,7 +251,10 @@ async fn a_password_reset_answers_a_new_password_and_ends_the_sessions() {
             .starts_with("text/plain")
     );
     let generated = String::from_utf8(answer.body.to_vec()).unwrap();
-    assert!(password::is_valid(&generated, 14), "{generated}");
+    assert!(
+        password::is_valid(&generated, &PasswordRulesDto { min_length: 14 }),
+        "{generated}"
+    );
 
     server
         .call(Method::GET, "/api/series", Some(&session.access_token), None)

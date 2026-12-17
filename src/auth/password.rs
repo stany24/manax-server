@@ -58,8 +58,6 @@ const PARALLELISM: u32 = 2;
 const SALT_SIZE: usize = 16;
 const HASH_SIZE: usize = 32;
 
-const SPECIAL_CHARACTERS: &str = r#"!@#$%^&*()_+-=[]{};':"\|,.<>/?"#;
-
 /// Verified against when the user does not exist, so both cases take as long.
 pub const DUMMY_HASH: &str = "+hqSD+OdqiikfDuVVoz6qQ==:0xoPvEeN+YkuYjHHC/HypEEvTZkaPYg9sHHBGCKm0n8=";
 
@@ -91,57 +89,6 @@ pub fn verify(password: &str, stored: &str) -> bool {
     hash_with_salt(password, &salt).is_some_and(|actual| constant_time_eq(&actual, &expected))
 }
 
-/// The rule for a new password: `min_length` characters or more, a lowercase and an uppercase letter,
-/// and a digit or a special character.
-pub fn is_valid(password: &str, min_length: u32) -> bool {
-    password.chars().count() >= min_length as usize
-        && password.chars().any(|c| c.is_ascii_lowercase())
-        && password.chars().any(|c| c.is_ascii_uppercase())
-        && password
-            .chars()
-            .any(|c| c.is_ascii_digit() || SPECIAL_CHARACTERS.contains(c))
-}
-
-const GENERATED_LENGTH: usize = 14;
-
-/// A random password that passes `is_valid`: 14 characters or `min_length` when longer, at least one
-/// lowercase and one uppercase letter, a digit and a special character.
-pub fn generate(min_length: u32) -> String {
-    let length = GENERATED_LENGTH.max(min_length as usize);
-    const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
-    const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    const DIGITS: &str = "0123456789";
-    let all: Vec<char> = [LOWER, UPPER, DIGITS, SPECIAL_CHARACTERS].concat().chars().collect();
-    let pick = |set: &[char]| set[random_below(set.len())];
-
-    let mut password: Vec<char> = [LOWER, UPPER, DIGITS, SPECIAL_CHARACTERS]
-        .iter()
-        .map(|set| pick(&set.chars().collect::<Vec<_>>()))
-        .collect();
-    while password.len() < length {
-        password.push(pick(&all));
-    }
-    // Fisher-Yates, so the required characters are not always first.
-    for i in (1..password.len()).rev() {
-        password.swap(i, random_below(i + 1));
-    }
-    password.into_iter().collect()
-}
-
-/// Uniform in `0..bound`, by rejection.
-fn random_below(bound: usize) -> usize {
-    let bound = bound as u32;
-    let zone = u32::MAX - u32::MAX % bound;
-    loop {
-        let mut bytes = [0u8; 4];
-        getrandom::fill(&mut bytes).expect("no random source");
-        let value = u32::from_le_bytes(bytes);
-        if value < zone {
-            return (value % bound) as usize;
-        }
-    }
-}
-
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |difference, (x, y)| difference | (x ^ y)) == 0
 }
@@ -156,29 +103,5 @@ mod tests {
         assert!(verify("secret", &stored));
         assert!(!verify("Secret", &stored));
         assert!(!verify("secret", "not a hash"));
-    }
-
-    #[test]
-    fn new_passwords_follow_the_rule() {
-        assert!(is_valid("Correct-horse-battery", 14));
-        assert!(is_valid("Correcthorsebattery7", 14));
-        assert!(!is_valid("", 14));
-        assert!(!is_valid("Short-pass-1", 14));
-        assert!(!is_valid("no-uppercase-here-1", 14));
-        assert!(!is_valid("NO-LOWERCASE-HERE-1", 14));
-        assert!(!is_valid("NoDigitNorSpecialHere", 14));
-    }
-
-    #[test]
-    fn generated_passwords_are_valid_and_differ() {
-        let first = generate(14);
-        for _ in 0..100 {
-            let password = generate(14);
-            assert_eq!(password.chars().count(), GENERATED_LENGTH);
-            assert!(is_valid(&password, 14), "{password}");
-            assert!(password.chars().any(|c| c.is_ascii_digit()), "{password}");
-            assert!(password.chars().any(|c| SPECIAL_CHARACTERS.contains(c)), "{password}");
-        }
-        assert_ne!(first, generate(14));
     }
 }

@@ -228,7 +228,7 @@ async fn claim_server(
 }
 
 async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiResult<Json<UserLoginResultDto>> {
-    if !password::is_valid(&request.password) {
+    if !password::is_valid(&request.password, state.limits.current().min_password_length) {
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
     }
     let username = request.username.trim().to_owned();
@@ -520,7 +520,7 @@ async fn change_password(
         .db
         .run(move |connection| lockout::succeed(connection, attempt).map_err(ApiError::from))
         .await?;
-    if !password::is_valid(&request.new_password) {
+    if !password::is_valid(&request.new_password, state.limits.current().min_password_length) {
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
     }
     let hash = state.passwords.hash(request.new_password).await?;

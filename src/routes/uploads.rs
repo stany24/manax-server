@@ -1,8 +1,9 @@
 //! Chapters, posters and banners sent as `multipart/form-data` with the content as `file`. Clients convert to the formats and widths of the settings: what does not match is refused
 //! ([`crate::images`]). Chapters are stored before the answer ([`crate::chapter_upload`]).
 
+use axum::extract::multipart::MultipartRejection;
 use axum::extract::multipart::{Multipart, MultipartError};
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{post, put};
@@ -35,20 +36,29 @@ use crate::{files, images, issues};
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 /// The largest request.
 const MAX_BODY_BYTES: usize = 30_000_000;
-/// The largest chapter upload, form included.
-const MAX_CHAPTER_BYTES: usize = 300 * 1024 * 1024;
+
+/// The form of a chapter upload, of at most the size of the owner's limits.
+struct ChapterForm(Multipart);
+
+impl FromRequest<AppState> for ChapterForm {
+    type Rejection = MultipartRejection;
+
+    async fn from_request(mut request: Request, state: &AppState) -> Result<Self, Self::Rejection> {
+        let megabytes = state.limits.current().max_chapter_upload_mb;
+        DefaultBodyLimit::max(megabytes as usize * 1024 * 1024).apply(&mut request);
+        Multipart::from_request(request, state).await.map(Self)
+    }
+}
 
 pub fn routes() -> Router<AppState> {
-    let chapters = Router::new()
-        .route("/api/chapters", post(upload_chapter))
-        .route("/api/chapters/replacements", post(replace_chapter))
-        .layer(DefaultBodyLimit::max(MAX_CHAPTER_BYTES));
     Router::new()
         .route("/api/series/{id}/poster", put(set_poster))
         .route("/api/series/{id}/banner", put(set_banner))
         .route("/api/persons/{id}/poster", put(set_person_poster))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .merge(chapters)
+        // Added after the layer: their limit is set on each request.
+        .route("/api/chapters", post(upload_chapter))
+        .route("/api/chapters/replacements", post(replace_chapter))
 }
 
 #[derive(Clone, Copy)]
@@ -130,7 +140,11 @@ async fn read_chapter(mut form: Multipart) -> ApiResult<(NewChapterDto, Bytes)> 
     responses((status = 201)),
     security(("bearer" = [])),
 )]
-async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Multipart) -> ApiResult<StatusCode> {
+async fn upload_chapter(
+    State(state): State<AppState>,
+    caller: Caller,
+    ChapterForm(form): ChapterForm,
+) -> ApiResult<StatusCode> {
     caller.require(Permission::UploadChapter)?;
     let (chapter, archive) = read_chapter(form).await?;
     let (serie_id, number) = (chapter.serie_id, chapter.number);
@@ -172,7 +186,11 @@ async fn upload_chapter(State(state): State<AppState>, caller: Caller, form: Mul
     responses((status = 200)),
     security(("bearer" = [])),
 )]
-async fn replace_chapter(State(state): State<AppState>, caller: Caller, form: Multipart) -> ApiResult<StatusCode> {
+async fn replace_chapter(
+    State(state): State<AppState>,
+    caller: Caller,
+    ChapterForm(form): ChapterForm,
+) -> ApiResult<StatusCode> {
     caller.require(Permission::UploadChapter)?;
     let (chapter, archive) = read_chapter(form).await?;
     let (serie_id, number) = (chapter.serie_id, chapter.number);
@@ -310,7 +328,7 @@ async fn set_serie_image(
     let settings = state.settings.current();
     let (format, max_width) = match image {
         Image::Poster => (settings.poster_format, Some(settings.max_poster_width)),
-        Image::Banner => (settings.banner_format, None),
+        Image::Banner => (settings.banner_format, Some(settings.max_banner_width)),
     };
     let checked = check(upload, format, max_width, image.invalid())?;
 

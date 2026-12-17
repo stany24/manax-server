@@ -58,7 +58,6 @@ const PARALLELISM: u32 = 2;
 const SALT_SIZE: usize = 16;
 const HASH_SIZE: usize = 32;
 
-const MIN_LENGTH: usize = 14;
 const SPECIAL_CHARACTERS: &str = r#"!@#$%^&*()_+-=[]{};':"\|,.<>/?"#;
 
 /// Verified against when the user does not exist, so both cases take as long.
@@ -92,10 +91,10 @@ pub fn verify(password: &str, stored: &str) -> bool {
     hash_with_salt(password, &salt).is_some_and(|actual| constant_time_eq(&actual, &expected))
 }
 
-/// The rule for a new password: 14 characters or more, a lowercase and an uppercase letter,
+/// The rule for a new password: `min_length` characters or more, a lowercase and an uppercase letter,
 /// and a digit or a special character.
-pub fn is_valid(password: &str) -> bool {
-    password.chars().count() >= MIN_LENGTH
+pub fn is_valid(password: &str, min_length: u32) -> bool {
+    password.chars().count() >= min_length as usize
         && password.chars().any(|c| c.is_ascii_lowercase())
         && password.chars().any(|c| c.is_ascii_uppercase())
         && password
@@ -105,9 +104,10 @@ pub fn is_valid(password: &str) -> bool {
 
 const GENERATED_LENGTH: usize = 14;
 
-/// A random password that passes `is_valid`: 14 characters, at least one
+/// A random password that passes `is_valid`: 14 characters or `min_length` when longer, at least one
 /// lowercase and one uppercase letter, a digit and a special character.
-pub fn generate() -> String {
+pub fn generate(min_length: u32) -> String {
+    let length = GENERATED_LENGTH.max(min_length as usize);
     const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
     const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     const DIGITS: &str = "0123456789";
@@ -118,7 +118,7 @@ pub fn generate() -> String {
         .iter()
         .map(|set| pick(&set.chars().collect::<Vec<_>>()))
         .collect();
-    while password.len() < GENERATED_LENGTH {
+    while password.len() < length {
         password.push(pick(&all));
     }
     // Fisher-Yates, so the required characters are not always first.
@@ -160,25 +160,25 @@ mod tests {
 
     #[test]
     fn new_passwords_follow_the_rule() {
-        assert!(is_valid("Correct-horse-battery"));
-        assert!(is_valid("Correcthorsebattery7"));
-        assert!(!is_valid(""));
-        assert!(!is_valid("Short-pass-1"));
-        assert!(!is_valid("no-uppercase-here-1"));
-        assert!(!is_valid("NO-LOWERCASE-HERE-1"));
-        assert!(!is_valid("NoDigitNorSpecialHere"));
+        assert!(is_valid("Correct-horse-battery", 14));
+        assert!(is_valid("Correcthorsebattery7", 14));
+        assert!(!is_valid("", 14));
+        assert!(!is_valid("Short-pass-1", 14));
+        assert!(!is_valid("no-uppercase-here-1", 14));
+        assert!(!is_valid("NO-LOWERCASE-HERE-1", 14));
+        assert!(!is_valid("NoDigitNorSpecialHere", 14));
     }
 
     #[test]
     fn generated_passwords_are_valid_and_differ() {
-        let first = generate();
+        let first = generate(14);
         for _ in 0..100 {
-            let password = generate();
+            let password = generate(14);
             assert_eq!(password.chars().count(), GENERATED_LENGTH);
-            assert!(is_valid(&password), "{password}");
+            assert!(is_valid(&password, 14), "{password}");
             assert!(password.chars().any(|c| c.is_ascii_digit()), "{password}");
             assert!(password.chars().any(|c| SPECIAL_CHARACTERS.contains(c)), "{password}");
         }
-        assert_ne!(first, generate());
+        assert_ne!(first, generate(14));
     }
 }

@@ -158,7 +158,7 @@ async fn create(
     if request.password.chars().count() > MAX_PASSWORD_LENGTH {
         return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
     }
-    if !password::is_valid(&request.password) {
+    if !password::is_valid(&request.password, state.limits.current().min_password_length) {
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
     }
     let password = request.password;
@@ -316,7 +316,7 @@ async fn reset_password(
         })
         .await?;
 
-    let generated = password::generate();
+    let generated = password::generate(state.limits.current().min_password_length);
     let new_password = generated.clone();
     let hash = state.passwords.hash(new_password).await?;
     let tokens = state.tokens.clone();

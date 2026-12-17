@@ -24,9 +24,6 @@ use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_series};
 
-/// Left free on a disk receiving series, so that it never fills up to the last byte.
-const HEADROOM: u64 = 100 * 1024 * 1024;
-
 /// The folder is copied again while the serie is written to, so that little is left to copy once it is held.
 const UNHELD_PASSES: u32 = 3;
 
@@ -113,24 +110,29 @@ pub fn size_of(folder: &Path, stop: &AtomicBool) -> u64 {
     size
 }
 
-/// Whether series of these sizes fit on the disks of the targets.
-pub fn can_hold(source: &Path, targets: &[(i64, PathBuf)], sizes: impl Iterator<Item = u64>) -> bool {
+/// Left free on a disk receiving series, so that it never fills up to the last byte.
+pub fn headroom(state: &AppState) -> u64 {
+    u64::from(state.limits.current().disk_headroom_mb) * 1024 * 1024
+}
+
+/// Whether series of these sizes fit on the disks of the targets, `headroom` bytes left free on each.
+pub fn can_hold(source: &Path, targets: &[(i64, PathBuf)], sizes: impl Iterator<Item = u64>, headroom: u64) -> bool {
     let free: BTreeMap<String, u64> = targets
         .iter()
         .map(|(_, path)| (disk::disk_of(path), available(path)))
         .collect();
-    fits(sizes.collect(), &disk::disk_of(source), free)
+    fits(sizes.collect(), &disk::disk_of(source), free, headroom)
 }
 
 /// Moved one after the other from `source`, the largest first, each to the disk with the most free space left. A serie
 /// is copied before it is deleted, so it needs room even on its own disk, which gets it back afterwards.
-fn fits(mut sizes: Vec<u64>, source: &str, mut free: BTreeMap<String, u64>) -> bool {
+fn fits(mut sizes: Vec<u64>, source: &str, mut free: BTreeMap<String, u64>, headroom: u64) -> bool {
     sizes.sort_unstable_by(|a, b| b.cmp(a));
     for size in sizes {
         let Some(space) = free.values_mut().max() else {
             return false;
         };
-        if space.checked_sub(HEADROOM).is_none_or(|room| room < size) {
+        if space.checked_sub(headroom).is_none_or(|room| room < size) {
             return false;
         }
         *space -= size;
@@ -356,11 +358,12 @@ impl Mover {
                 .select((save_points::id, save_points::path))
                 .load(connection)?)
         })?;
+        let headroom = headroom(&self.state);
         let mut targets: Vec<(u64, i64, PathBuf)> = targets_of(&self.source, others)
             .into_iter()
             .map(|(id, path)| (available(&path), id, path))
             .filter(|(free, _, path)| {
-                if free.checked_sub(HEADROOM).is_none_or(|room| room < size) {
+                if free.checked_sub(headroom).is_none_or(|room| room < size) {
                     return false;
                 }
                 let folder = self.folder_in(path, serie_id);
@@ -681,6 +684,7 @@ mod tests {
     use super::*;
 
     const GB: u64 = 1024 * 1024 * 1024;
+    const HEADROOM: u64 = 100 * 1024 * 1024;
 
     fn free(disks: &[(&str, u64)]) -> BTreeMap<String, u64> {
         disks
@@ -691,17 +695,22 @@ mod tests {
 
     #[test]
     fn series_fit_with_the_headroom_kept_free() {
-        assert!(fits(vec![], "a", free(&[])));
-        assert!(!fits(vec![1], "a", free(&[])));
-        assert!(fits(vec![GB], "a", free(&[("b", GB)])));
-        assert!(!fits(vec![GB + 1], "a", free(&[("b", GB)])));
-        assert!(!fits(vec![3 * GB, 3 * GB], "a", free(&[("b", 5 * GB)])));
+        assert!(fits(vec![], "a", free(&[]), HEADROOM));
+        assert!(!fits(vec![1], "a", free(&[]), HEADROOM));
+        assert!(fits(vec![GB], "a", free(&[("b", GB)]), HEADROOM));
+        assert!(!fits(vec![GB + 1], "a", free(&[("b", GB)]), HEADROOM));
+        assert!(!fits(vec![3 * GB, 3 * GB], "a", free(&[("b", 5 * GB)]), HEADROOM));
     }
 
     #[test]
     fn the_source_disk_gets_each_moved_serie_back_and_the_largest_go_first() {
-        assert!(fits(vec![3 * GB, 3 * GB], "a", free(&[("a", 3 * GB)])));
-        assert!(fits(vec![3 * GB, 5 * GB], "a", free(&[("b", 5 * GB), ("c", 3 * GB)])));
+        assert!(fits(vec![3 * GB, 3 * GB], "a", free(&[("a", 3 * GB)]), HEADROOM));
+        assert!(fits(
+            vec![3 * GB, 5 * GB],
+            "a",
+            free(&[("b", 5 * GB), ("c", 3 * GB)]),
+            HEADROOM
+        ));
     }
 
     #[test]

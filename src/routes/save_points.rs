@@ -217,6 +217,7 @@ async fn check_deletion(state: &AppState, id: i64, measure_refused: bool) -> Api
     let running = state.save_point_deletions.current().is_some();
     let abandoned = Abandoned(Arc::new(AtomicBool::new(false)));
     let stop = abandoned.0.clone();
+    let headroom = deletion::headroom(state);
     let check = tokio::task::spawn_blocking(move || {
         let source = PathBuf::from(&path);
         let targets = deletion::targets_of(&source, others);
@@ -237,7 +238,7 @@ async fn check_deletion(state: &AppState, id: i64, measure_refused: bool) -> Api
                 sizes.insert(serie_id, deletion::size_of(&folder, &stop));
             }
         }
-        if refusal.is_none() && !deletion::can_hold(&source, &targets, sizes.values().copied()) {
+        if refusal.is_none() && !deletion::can_hold(&source, &targets, sizes.values().copied(), headroom) {
             refusal = Some(ErrorCode::NotEnoughSpaceInSavePoints);
         }
         DeletionCheck { path, sizes, refusal }

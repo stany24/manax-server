@@ -13,6 +13,7 @@ use crate::rate_limit::RateLimiter;
 use crate::settings::Settings;
 use crate::storage::deletion::SavePointDeletions;
 use crate::storage::{IdLocks, SerieFolders};
+use manax_library::dto::limits::ServerLimitsDto;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -24,6 +25,8 @@ pub struct AppState {
     pub passwords: Turns,
     pub config: Arc<Config>,
     pub settings: Arc<Settings>,
+    /// The owner's limits.
+    pub limits: Arc<Settings<ServerLimitsDto>>,
     /// The optional features; `AgeRating` hides the series rated above a user's age rating.
     pub features: Arc<Features>,
     /// The push channel's connections and fan-out.
@@ -44,7 +47,14 @@ pub struct AppState {
 
 impl AppState {
     /// Needs a Tokio runtime, for the hub's task.
-    pub fn new(db: Database, config: Config, settings: Settings, features: Features) -> Self {
+    pub fn new(
+        db: Database,
+        config: Config,
+        settings: Settings,
+        limits: Settings<ServerLimitsDto>,
+        features: Features,
+    ) -> Self {
+        let limits = Arc::new(limits);
         let features = Arc::new(features);
         let hub = Hub::new(db.clone(), features.clone());
         let backup = Backup::load(&config.data_dir);
@@ -53,12 +63,13 @@ impl AppState {
             hub,
             features,
             db,
-            tokens: Arc::new(TokenStore::default()),
+            tokens: Arc::new(TokenStore::new(limits.clone())),
             basic: Arc::new(BasicSignIn::default()),
             passwords: Turns::default(),
             config: Arc::new(config),
             settings: Arc::new(settings),
-            pages: Arc::new(RateLimiter::pages()),
+            pages: Arc::new(RateLimiter::pages(limits.current().pages_per_minute)),
+            limits,
             page_indexes: Arc::default(),
             serie_folders: SerieFolders::default(),
             person_posters: IdLocks::default(),

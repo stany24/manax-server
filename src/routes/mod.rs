@@ -7,6 +7,7 @@ mod filesystem;
 mod history;
 mod issues;
 mod libraries;
+mod limits;
 mod notifications;
 mod opds;
 mod openapi;
@@ -49,6 +50,7 @@ pub fn router(state: AppState) -> Router {
         .merge(series::routes())
         .merge(chapters::routes())
         .merge(settings::routes())
+        .merge(limits::routes())
         .merge(features::routes())
         .merge(filesystem::routes())
         .merge(users::routes())

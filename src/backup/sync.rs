@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::Target;
 use super::client::{Client, Failure, hex};
-use super::journal::{self, DATA, FEATURES, PERSONS, SETTINGS};
+use super::journal::{self, DATA, FEATURES, LIMITS, PERSONS, SETTINGS};
 use crate::db::DbError;
 use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
@@ -228,7 +228,7 @@ impl Syncer {
 
     /// The full compare: every serie folder, poster and file of the data folder, here or there.
     async fn note_everything(&self, files: &Held) -> Result<(), Failure> {
-        let mut entries: BTreeSet<(i64, String)> = [SETTINGS, FEATURES]
+        let mut entries: BTreeSet<(i64, String)> = [SETTINGS, FEATURES, LIMITS]
             .map(|path| (DATA, path.to_owned()))
             .into_iter()
             .collect();

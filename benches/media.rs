@@ -43,7 +43,7 @@ fn uploads(criterion: &mut Criterion) {
     });
     let chapter = cbz(200, &page);
     criterion.bench_function("upload/check a chapter of 200 pages", |bencher| {
-        bencher.iter(|| images::check_chapter(Cursor::new(black_box(&chapter)), ImageFormat::Jpeg, 800).unwrap())
+        bencher.iter(|| images::check_chapter(Cursor::new(black_box(&chapter)), ImageFormat::Jpeg, 800, 500).unwrap())
     });
 }
 

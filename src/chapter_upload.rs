@@ -135,11 +135,13 @@ pub(crate) async fn replace(
 
 async fn check(state: &AppState, archive: Bytes) -> ApiResult<(CheckedChapter, Bytes)> {
     let settings = state.settings.current();
+    let max_pages = state.limits.current().max_chapter_pages;
     tokio::task::spawn_blocking(move || {
         images::check_chapter(
             Cursor::new(&archive[..]),
             settings.image_format,
             settings.max_chapter_width,
+            max_pages,
         )
         .map(|checked| (checked, archive))
     })

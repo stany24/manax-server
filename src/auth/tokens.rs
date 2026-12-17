@@ -9,16 +9,14 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
 use diesel::prelude::*;
+use manax_library::dto::limits::ServerLimitsDto;
 use manax_library::dto::permission::Permission;
 use sha2::{Digest, Sha256};
 
 use crate::schema::{sessions, user_permissions, users};
+use crate::settings::Settings;
 
 const ACCESS_TOKEN_LIFETIME: Duration = Duration::minutes(30);
-const REFRESH_TOKEN_LIFETIME: Duration = Duration::days(30);
-/// However often it is refreshed, a session ends this long after its sign-in.
-const SESSION_LIFETIME: Duration = Duration::days(90);
-
 #[derive(Debug, Clone)]
 pub struct AccessToken {
     pub user_id: i64,
@@ -57,12 +55,29 @@ struct Session {
     expiry: DateTime<Utc>,
 }
 
-#[derive(Default)]
 pub struct TokenStore {
     access: RwLock<HashMap<String, AccessToken>>,
+    /// For the lifetimes of the sessions.
+    limits: Arc<Settings<ServerLimitsDto>>,
 }
 
 impl TokenStore {
+    pub fn new(limits: Arc<Settings<ServerLimitsDto>>) -> Self {
+        Self {
+            access: RwLock::default(),
+            limits,
+        }
+    }
+
+    /// How long a session lasts without a refresh, and how long at most.
+    fn lifetimes(&self) -> (Duration, Duration) {
+        let limits = self.limits.current();
+        (
+            Duration::days(limits.refresh_idle_days.into()),
+            Duration::days(limits.session_lifetime_days.into()),
+        )
+    }
+
     pub fn validate(&self, token: &str) -> Option<AccessToken> {
         let access = self.access.read().unwrap().get(token).cloned()?;
         (access.expiry > Utc::now()).then_some(access)
@@ -77,7 +92,7 @@ impl TokenStore {
                 sessions::user_id.eq(user_id),
                 sessions::token_hash.eq(hash(&refresh)),
                 sessions::created.eq(now),
-                sessions::expiry.eq(now + REFRESH_TOKEN_LIFETIME),
+                sessions::expiry.eq(now + self.lifetimes().0),
             ))
             .returning(sessions::id)
             .get_result(connection)?;
@@ -106,7 +121,9 @@ impl TokenStore {
             return Ok(Refreshed::Refused);
         };
         let now = Utc::now();
-        if now > session.expiry {
+        let (idle, lifetime) = self.lifetimes();
+        // The lifetime is read now too: a shortened one ends the sessions already older.
+        if now > session.expiry.min(session.created + lifetime) {
             diesel::delete(sessions::table.find(session.id)).execute(connection)?;
             return Ok(Refreshed::Refused);
         }
@@ -115,7 +132,7 @@ impl TokenStore {
         }
 
         let rotated = random_token(64);
-        let expiry = (now + REFRESH_TOKEN_LIFETIME).min(session.created + SESSION_LIFETIME);
+        let expiry = (now + idle).min(session.created + lifetime);
         let updated = diesel::update(
             sessions::table
                 .find(session.id)

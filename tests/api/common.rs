@@ -130,7 +130,9 @@ impl Server {
             })
             .await
             .unwrap();
-        let mut state = AppState::new(db.clone(), config.clone(), settings_of(&config), features_of(&config));
+        let limits = Settings::load(&config.data_dir).unwrap();
+        let settings = settings_of(&config);
+        let mut state = AppState::new(db.clone(), config.clone(), settings, limits, features_of(&config));
         if let Some(pages) = setup.pages {
             state.pages = Arc::new(pages);
         }

@@ -50,7 +50,10 @@ async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json
     let settings = state.settings.clone();
     let previous = match tokio::task::spawn_blocking(move || settings.overwrite(wanted)).await? {
         Ok(previous) => previous,
-        Err(SettingsError::Invalid(_)) => return Err(ApiError::bad_request(ErrorCode::InvalidSettings)),
+        Err(SettingsError::Invalid(error)) => {
+            tracing::warn!(%error, "settings refused");
+            return Err(ApiError::bad_request(ErrorCode::InvalidSettings));
+        }
         Err(SettingsError::Io(error)) => {
             tracing::error!(%error, "cannot write the settings");
             return Err(ApiError::internal());

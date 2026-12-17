@@ -5,6 +5,7 @@ use std::backtrace::{Backtrace, BacktraceStatus};
 use std::io;
 use std::panic::PanicHookInfo;
 
+use manax_library::dto::bounds::Bounded;
 use manax_library::dto::limits::ServerLimitsDto;
 use manax_library::logging::log_files;
 use tracing_subscriber::EnvFilter;

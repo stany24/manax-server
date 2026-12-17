@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use crate::data_folder::DataFile;
+use manax_library::dto::bounds::{BoundError, Bounded};
 use manax_library::dto::limits::ServerLimitsDto;
 use manax_library::dto::setting::SettingsDataDto;
 use manax_library::logging::LogName;
@@ -15,22 +16,22 @@ use serde::de::DeserializeOwned;
 pub trait Stored: Copy + Default + Serialize + DeserializeOwned {
     const FILE: DataFile;
 
-    fn validate(&self) -> Result<(), &'static str>;
+    fn validate(&self) -> Result<(), BoundError>;
 }
 
 impl Stored for SettingsDataDto {
     const FILE: DataFile = DataFile::Settings;
 
-    fn validate(&self) -> Result<(), &'static str> {
-        SettingsDataDto::validate(self)
+    fn validate(&self) -> Result<(), BoundError> {
+        Bounded::validate(self)
     }
 }
 
 impl Stored for ServerLimitsDto {
     const FILE: DataFile = DataFile::Limits;
 
-    fn validate(&self) -> Result<(), &'static str> {
-        ServerLimitsDto::validate(self)
+    fn validate(&self) -> Result<(), BoundError> {
+        Bounded::validate(self)
     }
 }
 
@@ -42,7 +43,7 @@ pub struct Settings<T = SettingsDataDto> {
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
     #[error("{0}")]
-    Invalid(&'static str),
+    Invalid(BoundError),
     #[error("cannot write the settings: {0}")]
     Io(#[from] io::Error),
 }

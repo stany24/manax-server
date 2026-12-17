@@ -357,6 +357,11 @@ async fn continue_reading_lists_series_in_progress_with_their_next_chapter() {
     let together_three = server.add_pages(together, 3, 2).await;
     server.add_read_at(together_one, me, 1, "2019-06-01T00:00:00Z").await;
     server.add_read_at(together_two, me, 1, "2019-06-01T00:00:00Z").await;
+    // Nothing unfinished after the chapter read last: back to an earlier unfinished one.
+    let back = server.add_serie("Back", None).await;
+    let back_one = server.add_pages(back, 1, 2).await;
+    let back_two = server.add_pages(back, 2, 2).await;
+    server.add_read_at(back_two, me, 1, "2019-03-01T00:00:00Z").await;
     // Another user's reads are ignored.
     let theirs = server.add_serie("Theirs", None).await;
     let theirs_one = server.add_pages(theirs, 1, 2).await;
@@ -373,6 +378,7 @@ async fn continue_reading_lists_series_in_progress_with_their_next_chapter() {
             (next_two, None),
             (partly_one, Some(2)),
             (together_three, None),
+            (back_one, None),
         ]
     );
     assert_eq!(

@@ -10,10 +10,12 @@ use diesel::prelude::*;
 use diesel::sqlite::Sqlite;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
+use manax_library::dto::read::is_finished;
 use manax_library::dto::search::{ReadStatus, Search};
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
+use crate::routes::reads::unsigned;
 use crate::schema::{alternative_titles, chapters, reads, serie_persons, serie_tags, series, user_ranks};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_series, visible_tag_ids};
@@ -200,17 +202,17 @@ pub(super) fn by_chapters(
             .select((chapters::serie_id, count_star()))
             .load(connection)?,
     );
-    // A chapter only counts as read once finished, its last page being its number of pages minus 1.
-    let finished = per_serie(
-        reads::table
-            .inner_join(chapters::table)
-            .filter(reads::user_id.eq(user_id))
-            .filter(chapters::serie_id.eq_any(&ids))
-            .filter((reads::page + 1).ge(chapters::number_of_pages))
-            .group_by(chapters::serie_id)
-            .select((chapters::serie_id, count_star()))
-            .load(connection)?,
-    );
+    // A chapter only counts as read once finished (the library's `is_finished`).
+    let mut finished: HashMap<i64, i64> = HashMap::new();
+    for (serie_id, page, pages) in reads::table
+        .inner_join(chapters::table)
+        .filter(reads::user_id.eq(user_id))
+        .filter(chapters::serie_id.eq_any(&ids))
+        .select((chapters::serie_id, reads::page, chapters::number_of_pages))
+        .load::<(i64, i64, i64)>(connection)?
+    {
+        *finished.entry(serie_id).or_default() += i64::from(is_finished(unsigned(page), unsigned(pages)));
+    }
     let count_of = |counts: &HashMap<i64, i64>, id: i64| counts.get(&id).copied().unwrap_or(0);
     Ok(ids
         .into_iter()

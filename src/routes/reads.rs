@@ -13,7 +13,10 @@ use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::action::Action;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::read::{ContinueReadingDto, ReadCreateDto, ReadDto, SerieProgressDto, is_finished, last_page};
+use manax_library::dto::read::{
+    ChapterProgress, ContinueReadingDto, ReadCreateDto, ReadDto, SerieProgressDto, is_finished, last_page,
+    reading_position,
+};
 use manax_library::notification::Notification;
 
 use crate::auth::Caller;
@@ -250,62 +253,44 @@ async fn continue_reading(
     let items = state
         .db
         .run(move |connection| -> ApiResult<Vec<ContinueReadingDto>> {
-            let read: Vec<(i64, i64, i64, i64, DateTime<Utc>)> = reads::table
+            let read: Vec<(i64, i64, i64, DateTime<Utc>)> = reads::table
                 .inner_join(chapters::table)
                 .filter(reads::user_id.eq(user_id))
                 .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select((
-                    chapters::serie_id,
-                    chapters::number,
-                    reads::chapter_id,
-                    reads::page,
-                    reads::date,
-                ))
+                .select((chapters::serie_id, reads::chapter_id, reads::page, reads::date))
                 .load(connection)?;
 
-            // Per serie: the date of the last read and the furthest chapter number read then.
-            let mut positions: HashMap<i64, (DateTime<Utc>, i64)> = HashMap::new();
+            // Per serie: the date of its last read, for the order of the list.
+            let mut last_dates: HashMap<i64, DateTime<Utc>> = HashMap::new();
             let mut pages_read: HashMap<i64, (i64, DateTime<Utc>)> = HashMap::new();
-            for &(serie_id, number, chapter_id, page, date) in &read {
+            for &(serie_id, chapter_id, page, date) in &read {
                 pages_read.insert(chapter_id, (page, date));
-                positions
-                    .entry(serie_id)
-                    .and_modify(|position| {
-                        if date > position.0 || (date == position.0 && number > position.1) {
-                            *position = (date, number);
-                        }
-                    })
-                    .or_insert((date, number));
+                let last = last_dates.entry(serie_id).or_insert(date);
+                *last = (*last).max(date);
             }
-            let mut order: Vec<(i64, DateTime<Utc>, i64)> = positions
-                .iter()
-                .map(|(&serie_id, &(date, number))| (serie_id, date, number))
-                .collect();
+            let mut order: Vec<(i64, DateTime<Utc>)> = last_dates.into_iter().collect();
             order.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
 
-            // Only the numbers of the chapters: whole rows are loaded for those returned alone.
-            let serie_ids: Vec<i64> = order.iter().map(|&(serie_id, _, _)| serie_id).collect();
-            let mut by_serie: HashMap<i64, Vec<(i64, i64, i64)>> = HashMap::new();
-            for (serie_id, id, number, pages) in chapters::table
+            // Only the sizes of the chapters: whole rows are loaded for those returned alone.
+            let serie_ids: Vec<i64> = order.iter().map(|&(serie_id, _)| serie_id).collect();
+            let mut by_serie: HashMap<i64, Vec<ChapterProgress>> = HashMap::new();
+            for (serie_id, chapter_id, pages) in chapters::table
                 .filter(chapters::serie_id.eq_any(&serie_ids))
                 .order((chapters::serie_id, chapters::number))
-                .select((
-                    chapters::serie_id,
-                    chapters::id,
-                    chapters::number,
-                    chapters::number_of_pages,
-                ))
-                .load::<(i64, i64, i64, i64)>(connection)?
+                .select((chapters::serie_id, chapters::id, chapters::number_of_pages))
+                .load::<(i64, i64, i64)>(connection)?
             {
-                by_serie.entry(serie_id).or_default().push((id, number, pages));
+                by_serie.entry(serie_id).or_default().push(ChapterProgress {
+                    chapter_id,
+                    number_of_pages: unsigned(pages),
+                    read: pages_read.get(&chapter_id).map(|&(page, date)| (unsigned(page), date)),
+                });
             }
 
             let picked: Vec<(i64, Option<ReadDto>)> = order
                 .iter()
-                .filter_map(|&(serie_id, _, position)| {
-                    let &(id, _, _) = by_serie.get(&serie_id)?.iter().find(|&&(id, number, pages)| {
-                        number >= position && pages_read.get(&id).is_none_or(|&(page, _)| page + 1 < pages)
-                    })?;
+                .filter_map(|(serie_id, _)| {
+                    let id = reading_position(by_serie.get(serie_id)?).next?;
                     let read = pages_read.get(&id).map(|&(page, date)| ReadDto {
                         chapter_id: id,
                         page: page as u32,

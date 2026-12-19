@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev
 WORKDIR /src
 COPY --from=library Cargo.toml /src/manax-library/
 COPY --from=library src /src/manax-library/src
+COPY --from=library sources /src/manax-library/sources
 COPY Cargo.toml Cargo.lock /src/manax-server/
 COPY src /src/manax-server/src
 COPY migrations /src/manax-server/migrations

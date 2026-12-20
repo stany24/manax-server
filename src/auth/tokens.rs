@@ -1,6 +1,8 @@
 //! Access tokens are opaque random strings held in memory, with the caller's name and permissions snapshotted in
 //! them.
 //! Sessions (refresh tokens, stored hashed and rotated on use) are in the database and survive a restart.
+//! The web UI's sessions are rows of the same table (`kind` [`WEB`]): their token is the cookie's, not rotated (a
+//! browser sends requests in parallel), its idle expiry slid on use.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
@@ -17,6 +19,14 @@ use crate::schema::{sessions, user_permissions, users};
 use crate::settings::Settings;
 
 const ACCESS_TOKEN_LIFETIME: Duration = Duration::minutes(30);
+
+/// The `kind` of a session opened by a client: a refresh token, rotated on use.
+const CLIENT: i32 = 0;
+/// The `kind` of a session opened by the web UI: a cookie token, never rotated.
+const WEB: i32 = 1;
+/// The idle expiry of a web session is written at most this often.
+const SLIDE_EVERY: Duration = Duration::minutes(1);
+
 #[derive(Debug, Clone)]
 pub struct AccessToken {
     pub user_id: i64,
@@ -31,6 +41,21 @@ pub struct TokenPair {
     pub user_id: i64,
     pub access: String,
     pub refresh: String,
+}
+
+/// A web session just opened.
+pub struct WebSignIn {
+    /// For the cookie.
+    pub token: String,
+    /// How long the cookie is good for: the sessions' lifetime.
+    pub lifetime: Duration,
+}
+
+/// The session a cookie belongs to.
+#[derive(Debug, Clone, Copy)]
+pub struct WebSession {
+    pub id: i64,
+    pub user_id: i64,
 }
 
 /// What presenting a refresh token came to.
@@ -109,6 +134,7 @@ impl TokenStore {
     pub fn refresh(&self, connection: &mut SqliteConnection, refresh: &str) -> QueryResult<Refreshed> {
         let presented = hash(refresh);
         let Some(session) = sessions::table
+            .filter(sessions::kind.eq(CLIENT))
             .filter(
                 sessions::token_hash
                     .eq(&presented)
@@ -162,6 +188,55 @@ impl TokenStore {
             user_id: session.user_id,
             session_id: session.id,
         })
+    }
+
+    /// Opens a web session for a user who just signed in. The token is random and stored hashed, as a refresh token
+    /// is, but never traded for another.
+    pub fn sign_in_web(&self, connection: &mut SqliteConnection, user_id: i64) -> QueryResult<WebSignIn> {
+        let token = random_token(32);
+        let now = Utc::now();
+        let (idle, lifetime) = self.lifetimes();
+        diesel::insert_into(sessions::table)
+            .values((
+                sessions::user_id.eq(user_id),
+                sessions::token_hash.eq(hash(&token)),
+                sessions::created.eq(now),
+                sessions::expiry.eq((now + idle).min(now + lifetime)),
+                sessions::kind.eq(WEB),
+            ))
+            .execute(connection)?;
+        Ok(WebSignIn { token, lifetime })
+    }
+
+    /// The web session of a cookie's token, its idle expiry slid. `None` when unknown or expired (an expired one is
+    /// deleted); the lifetime and idle time are read now, so a shortened one applies at once.
+    pub fn web_session(&self, connection: &mut SqliteConnection, token: &str) -> QueryResult<Option<WebSession>> {
+        let Some(session) = sessions::table
+            .filter(sessions::kind.eq(WEB))
+            .filter(sessions::token_hash.eq(hash(token)))
+            .select(Session::as_select())
+            .first(connection)
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        let (idle, lifetime) = self.lifetimes();
+        let last = session.created + lifetime;
+        if now > session.expiry.min(last) {
+            diesel::delete(sessions::table.find(session.id)).execute(connection)?;
+            return Ok(None);
+        }
+        let expiry = (now + idle).min(last);
+        if (expiry - session.expiry).abs() >= SLIDE_EVERY {
+            diesel::update(sessions::table.find(session.id))
+                .set(sessions::expiry.eq(expiry))
+                .execute(connection)?;
+        }
+        Ok(Some(WebSession {
+            id: session.id,
+            user_id: session.user_id,
+        }))
     }
 
     pub fn sign_out(&self, connection: &mut SqliteConnection, session_id: i64) -> QueryResult<()> {

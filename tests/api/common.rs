@@ -75,6 +75,18 @@ impl Answer {
         serde_json::from_slice(&self.body).unwrap()
     }
 
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    /// A header's value, empty when there is none.
+    pub(crate) fn header(&self, name: &str) -> String {
+        self.headers
+            .get(name)
+            .map(|value| value.to_str().unwrap().to_owned())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn assert_refused(&self, status: StatusCode, code: ErrorCode) {
         assert_eq!(self.status, status, "{}", String::from_utf8_lossy(&self.body));
         assert_eq!(
@@ -361,4 +373,137 @@ pub(crate) fn png(width: u32, height: u32) -> Vec<u8> {
     bytes.extend(height.to_be_bytes());
     bytes.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
     bytes
+}
+
+/// The host a browser of the tests says it reached the server by.
+pub(crate) const WEB_HOST: &str = "manax.test";
+
+/// A browser of the web UI: keeps the session cookie the server sets and sends it back, with the `Host` and `Origin`
+/// a page of the server sends.
+pub(crate) struct Browser<'a> {
+    pub(crate) server: &'a Server,
+    pub(crate) cookie: std::sync::Mutex<Option<String>>,
+    /// Sent with every request: the language, for one.
+    pub(crate) headers: Vec<(&'static str, &'static str)>,
+}
+
+impl<'a> Browser<'a> {
+    pub(crate) fn new(server: &'a Server) -> Self {
+        Self {
+            server,
+            cookie: std::sync::Mutex::new(None),
+            headers: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with(mut self, name: &'static str, value: &'static str) -> Self {
+        self.headers.push((name, value));
+        self
+    }
+
+    pub(crate) fn cookie(&self) -> Option<String> {
+        self.cookie.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_cookie(&self, token: Option<&str>) {
+        *self.cookie.lock().unwrap() = token.map(str::to_owned);
+    }
+
+    pub(crate) async fn get(&self, path: &str) -> Answer {
+        self.request(Method::GET, path, &[], None).await
+    }
+
+    pub(crate) async fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> Answer {
+        self.request(Method::GET, path, headers, None).await
+    }
+
+    /// A form post from a page of the server.
+    pub(crate) async fn post(&self, path: &str, fields: &[(&str, &str)]) -> Answer {
+        let origin = format!("http://{WEB_HOST}");
+        self.post_with(path, fields, &[("origin", origin.as_str())]).await
+    }
+
+    pub(crate) async fn post_with(&self, path: &str, fields: &[(&str, &str)], headers: &[(&str, &str)]) -> Answer {
+        let body = fields
+            .iter()
+            .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
+            .collect::<Vec<_>>()
+            .join("&");
+        self.request(Method::POST, path, headers, Some(body)).await
+    }
+
+    pub(crate) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        form: Option<String>,
+    ) -> Answer {
+        let mut request = Request::builder().method(method).uri(path);
+        if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("host")) {
+            request = request.header(header::HOST, WEB_HOST);
+        }
+        if let Some(cookie) = self.cookie() {
+            request = request.header(header::COOKIE, format!("manax_web_session={cookie}"));
+        }
+        for (name, value) in self.headers.iter().copied().chain(headers.iter().copied()) {
+            request = request.header(name, value);
+        }
+        let request = match form {
+            Some(form) => request
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form)),
+            None => request.body(Body::empty()),
+        }
+        .unwrap();
+        let answer = self.server.send(request).await;
+        for value in answer.headers.get_all(header::SET_COOKIE) {
+            let pair = value.to_str().unwrap().split(';').next().unwrap();
+            if let Some(token) = pair.strip_prefix("manax_web_session=") {
+                self.set_cookie((!token.is_empty()).then_some(token));
+            }
+        }
+        answer
+    }
+
+    /// Signs in through the form.
+    pub(crate) async fn sign_in(&self, username: &str, password: &str) -> Answer {
+        self.post("/web/login", &[("username", username), ("password", password)])
+            .await
+    }
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+impl Server {
+    /// A server whose web UI is on, with an owner and a reader (both with the password `PASSWORD`).
+    pub(crate) async fn with_web() -> Self {
+        let server = Self::start().await;
+        server.sign_in("owner", PASSWORD).await;
+        server
+            .add_user("reader", PASSWORD, "Adult", &[Permission::ReadSeries])
+            .await;
+        server.set_web(true);
+        server
+    }
+
+    pub(crate) fn set_web(&self, on: bool) {
+        self.state
+            .features
+            .set(&[Feature {
+                key: FeatureType::WebUi,
+                value: on,
+            }])
+            .unwrap();
+    }
 }

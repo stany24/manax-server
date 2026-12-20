@@ -1,0 +1,16 @@
+<h1>{{ lang.t("Sign in") }}</h1>
+{% if claimable %}
+<p class="notice">{{ lang.t("Set the server up with the desktop client first.") }}</p>
+{% else %}
+{% if let Some(message) = error %}
+<p class="notice error" role="alert">{{ message }}</p>
+{% endif %}
+<form class="card" method="post" action="/web/login" hx-boost="false">
+  <label for="username">{{ lang.t("Username") }}</label>
+  <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" required autofocus>
+  <label for="password">{{ lang.t("Password") }}</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <input type="hidden" name="next" value="{{ next }}">
+  <button type="submit">{{ lang.t("Sign in") }}</button>
+</form>
+{% endif %}

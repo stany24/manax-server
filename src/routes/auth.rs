@@ -39,7 +39,7 @@ pub fn routes() -> Router<AppState> {
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = users, check_for_backend(diesel::sqlite::Sqlite))]
-pub(super) struct User {
+pub(crate) struct User {
     pub id: i64,
     pub username: String,
     pub password_hash: String,
@@ -144,7 +144,7 @@ async fn login(
 
 /// Refuses a password replaced while it was being checked: what was given is no longer right, and the sessions it opened
 /// have ended. In the immediate transaction using the answer, so that it holds until then.
-fn still_current(connection: &mut SqliteConnection, user: &User) -> ApiResult<()> {
+pub(crate) fn still_current(connection: &mut SqliteConnection, user: &User) -> ApiResult<()> {
     let current: Option<String> = users::table
         .find(user.id)
         .select(users::password_hash)

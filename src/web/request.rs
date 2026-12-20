@@ -1,0 +1,196 @@
+//! What a web request tells before its handler: the language, whether the answer is a fragment, how the client
+//! reached the server (for the cookie's `Secure` and the CSRF check), and the cookie.
+
+use std::net::{IpAddr, SocketAddr};
+
+use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::header::{ACCEPT_LANGUAGE, COOKIE, HOST, ORIGIN, REFERER};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
+
+use super::lang::Lang;
+use crate::address::{Network, is_proxy};
+use crate::state::AppState;
+
+pub const COOKIE_NAME: &str = "manax_web_session";
+
+const FORWARDED_HOST: &str = "x-forwarded-host";
+const FORWARDED_PROTO: &str = "x-forwarded-proto";
+const HX_REQUEST: &str = "hx-request";
+const HX_HISTORY_RESTORE: &str = "hx-history-restore-request";
+
+/// How a request came in.
+#[derive(Debug, Clone)]
+pub struct Ctx {
+    pub lang: Lang,
+    /// An htmx request that wants the content alone. A history restore wants the whole page: the cache is off, so
+    /// going back never shows a bare fragment.
+    pub fragment: bool,
+    /// Whether the client reached the server over HTTPS, as told by a trusted proxy.
+    pub secure: bool,
+    /// The host the client used, as told by a trusted proxy or the `Host` header.
+    pub host: Option<String>,
+}
+
+impl Ctx {
+    pub fn of(peer: IpAddr, headers: &HeaderMap, trusted: &[Network]) -> Self {
+        let proxied = is_proxy(peer, trusted);
+        let forwarded = |name: &str| proxied.then(|| last_hop(headers, name)).flatten();
+        Self {
+            lang: Lang::negotiate(header(headers, ACCEPT_LANGUAGE.as_str())),
+            fragment: header(headers, HX_REQUEST) == Some("true") && header(headers, HX_HISTORY_RESTORE).is_none(),
+            secure: forwarded(FORWARDED_PROTO).is_some_and(|proto| proto.eq_ignore_ascii_case("https")),
+            host: forwarded(FORWARDED_HOST)
+                .or_else(|| header(headers, HOST.as_str()).map(str::to_owned))
+                .map(|host| host.to_ascii_lowercase()),
+        }
+    }
+
+    /// Whether a request that changes something comes from a page of this server: its `Origin`, or else its
+    /// `Referer`, names the host the client used. Neither: refused.
+    pub fn same_origin(&self, headers: &HeaderMap) -> bool {
+        let named = match header(headers, ORIGIN.as_str()) {
+            Some(origin) => origin,
+            None => match header(headers, REFERER.as_str()) {
+                Some(referer) => referer,
+                None => return false,
+            },
+        };
+        let Some(host) = self.host.as_deref() else {
+            return false;
+        };
+        authority(named).is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+    }
+}
+
+impl FromRequestParts<AppState> for Ctx {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        let peer = peer(parts).await;
+        Ok(Self::of(peer, &parts.headers, &state.config.trusted_proxies))
+    }
+}
+
+/// The address of the peer; none that counts as a proxy when there is none to read.
+pub async fn peer(parts: &mut Parts) -> IpAddr {
+    match ConnectInfo::<SocketAddr>::from_request_parts(parts, &()).await {
+        Ok(ConnectInfo(peer)) => peer.ip(),
+        Err(_) => IpAddr::from([0, 0, 0, 0]),
+    }
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+/// The last hop of a forwarded header: the one the trusted proxy added.
+fn last_hop(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(name)
+        .iter()
+        .next_back()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .map(|hop| hop.trim().to_owned())
+        .filter(|hop| !hop.is_empty())
+}
+
+/// The host (and port) of an `Origin` or a `Referer`; `null` and anything but http(s) have none.
+fn authority(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    // A `user@` part is no host.
+    (!authority.is_empty() && !authority.contains('@')).then_some(authority)
+}
+
+/// The value of the session cookie, if sent.
+pub fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find_map(|(name, value)| (name == COOKIE_NAME).then(|| value.to_owned()))
+        .filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::HeaderValue;
+
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(*name, HeaderValue::from_str(value).unwrap());
+        }
+        headers
+    }
+
+    const LOCAL: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    const OUTSIDE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8));
+
+    #[test]
+    fn origin_or_referer_must_name_the_host() {
+        let ctx = Ctx::of(OUTSIDE, &headers(&[("host", "Manax.test:5246")]), &[]);
+        assert!(ctx.same_origin(&headers(&[("origin", "http://manax.test:5246")])));
+        assert!(ctx.same_origin(&headers(&[("referer", "http://manax.test:5246/web/login?x=1")])));
+        assert!(!ctx.same_origin(&headers(&[("origin", "http://evil.test")])));
+        assert!(!ctx.same_origin(&headers(&[("origin", "null")])));
+        assert!(!ctx.same_origin(&headers(&[("origin", "http://manax.test:5246@evil.test")])));
+        assert!(!ctx.same_origin(&headers(&[("origin", "http://manax.test:5247")])));
+        assert!(!ctx.same_origin(&HeaderMap::new()));
+        // A wrong Origin is not saved by a right Referer.
+        let both = headers(&[
+            ("origin", "http://evil.test"),
+            ("referer", "http://manax.test:5246/web"),
+        ]);
+        assert!(!ctx.same_origin(&both));
+    }
+
+    #[test]
+    fn forwarded_headers_count_from_trusted_proxies_only() {
+        let forwarded = [
+            ("host", "inner:5246"),
+            ("x-forwarded-host", "manax.test"),
+            ("x-forwarded-proto", "https"),
+        ];
+        let direct = Ctx::of(OUTSIDE, &headers(&forwarded), &[]);
+        assert_eq!((direct.secure, direct.host.as_deref()), (false, Some("inner:5246")));
+        let proxied = Ctx::of(LOCAL, &headers(&forwarded), &[]);
+        assert_eq!((proxied.secure, proxied.host.as_deref()), (true, Some("manax.test")));
+        let listed = Ctx::of(OUTSIDE, &headers(&forwarded), &["8.8.8.0/24".parse().unwrap()]);
+        assert!(listed.secure);
+        // Only the last hop is the proxy's.
+        let chain = Ctx::of(LOCAL, &headers(&[("x-forwarded-proto", "https, http")]), &[]);
+        assert!(!chain.secure);
+    }
+
+    #[test]
+    fn a_fragment_is_an_htmx_request_that_is_not_a_history_restore() {
+        let fragment = |pairs: &[(&'static str, &str)]| Ctx::of(OUTSIDE, &headers(pairs), &[]).fragment;
+        assert!(!fragment(&[]));
+        assert!(fragment(&[("hx-request", "true")]));
+        assert!(!fragment(&[
+            ("hx-request", "true"),
+            ("hx-history-restore-request", "true")
+        ]));
+    }
+
+    #[test]
+    fn the_session_cookie_is_found_among_others() {
+        assert_eq!(
+            session_cookie(&headers(&[("cookie", "a=b; manax_web_session=tok; c=d")])),
+            Some("tok".into())
+        );
+        assert_eq!(
+            session_cookie(&headers(&[("cookie", "other_manax_web_session=tok")])),
+            None
+        );
+        assert_eq!(session_cookie(&headers(&[("cookie", "manax_web_session=")])), None);
+        assert_eq!(session_cookie(&HeaderMap::new()), None);
+    }
+}

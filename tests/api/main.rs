@@ -32,3 +32,4 @@ mod tags;
 mod uploads;
 mod users;
 mod volumes;
+mod web;

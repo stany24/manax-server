@@ -7,9 +7,11 @@ WORKDIR /src
 COPY --from=library Cargo.toml /src/manax-library/
 COPY --from=library src /src/manax-library/src
 COPY --from=library sources /src/manax-library/sources
-COPY Cargo.toml Cargo.lock /src/manax-server/
+COPY Cargo.toml Cargo.lock build.rs /src/manax-server/
 COPY src /src/manax-server/src
 COPY migrations /src/manax-server/migrations
+COPY templates /src/manax-server/templates
+COPY locales /src/manax-server/locales
 # Benchmarks stay out of the image, but Cargo refuses a manifest whose targets are missing: empty stand-ins.
 RUN mkdir manax-library/benches manax-server/benches \
     && touch manax-library/benches/library.rs manax-server/benches/api.rs manax-server/benches/media.rs

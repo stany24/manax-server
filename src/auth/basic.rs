@@ -6,7 +6,7 @@
 //! the stored hash, with a secret of this process: changing the password ends it, and the cache holds no list of
 //! password hashes. Basic sign-ins are checked one at a time, as a reader sends its first requests at once: the next
 //! one waiting finds the first's result remembered, rather than each storing an attempt of its own. Their Argon2 also
-//! takes a permit of the server's [`password::Turns`].
+//! takes a permit of the server's [`super::password::Turns`].
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -24,8 +24,8 @@ use manax_library::dto::permission::Permission;
 use manax_library::logging::LogName;
 use sha2::{Digest, Sha256};
 
-use super::lockout::{self, AttemptKind};
-use super::password;
+use super::guess::{Guess, Target, Way};
+use super::is_username_too_long;
 use super::tokens::AccessToken;
 use crate::address::ClientAddress;
 use crate::error::{ApiError, ApiResult};
@@ -33,8 +33,6 @@ use crate::logging::sanitize;
 use crate::schema::{user_permissions, users};
 use crate::state::AppState;
 
-/// No user has a longer name (it is stored with every attempt), so a longer one is no password to look at.
-const MAX_USERNAME_LENGTH: usize = 50;
 const MAX_PASSWORD_LENGTH: usize = 1024;
 const VERIFIED_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
@@ -97,7 +95,7 @@ fn credentials(header: &str) -> Option<(String, String)> {
     }
     let decoded = String::from_utf8(STANDARD.decode(encoded.trim()).ok()?).ok()?;
     let (username, password) = decoded.split_once(':')?;
-    let valid = !username.is_empty() && username.len() <= MAX_USERNAME_LENGTH && password.len() <= MAX_PASSWORD_LENGTH;
+    let valid = !username.is_empty() && !is_username_too_long(username) && password.len() <= MAX_PASSWORD_LENGTH;
     valid.then(|| (username.to_owned(), password.to_owned()))
 }
 
@@ -171,18 +169,7 @@ pub async fn sign_in(state: &AppState, parts: &mut Parts) -> ApiResult<AccessTok
     })
 }
 
-/// Logs a sign-in refused by the lockout, and answers it.
-fn locked_out(username: &str, origin: &str, wait: std::time::Duration) -> ApiError {
-    tracing::warn!(
-        "Sign-in of {} from {} to the OPDS catalog refused: locked out for {}s",
-        LogName::typed_user(sanitize(username)),
-        LogName::address(origin),
-        wait.as_secs()
-    );
-    lockout::refusal(wait)
-}
-
-/// Checks the password, as a login does: the lockout first, the attempt stored, a failure refused with a challenge.
+/// Checks the password, as a login does, and remembers it when right.
 async fn verify(
     state: &AppState,
     user: Option<&Found>,
@@ -191,51 +178,36 @@ async fn verify(
     password: String,
     origin: String,
 ) -> ApiResult<()> {
-    let (name, address) = (username.clone(), origin.clone());
-    let attempt = state
+    let target = user.map(|user| Target {
+        id: user.id,
+        password_hash: user.password_hash.clone(),
+    });
+    let address = LogName::address(&origin);
+    let guess = state
         .db
-        .run(move |connection| lockout::begin(connection, AttemptKind::Login, &name, &address).map_err(ApiError::from))
-        .await?
-        .map_err(|wait| locked_out(&username, &origin, wait))?;
-
-    // Checked against a dummy hash for a user that does not exist, so the time taken does not tell.
-    let stored = user
-        .map_or(password::DUMMY_HASH, |user| user.password_hash.as_str())
-        .to_owned();
-    let valid = state.passwords.verify(password, stored).await?;
-    let user_id = user.map(|user| user.id);
-    let success = user_id.is_some() && valid;
-    if let (true, Some(id)) = (success, user_id) {
-        state
-            .db
-            .run(move |connection| -> ApiResult<()> {
-                lockout::succeed(connection, attempt)?;
-                diesel::update(users::table.find(id))
-                    .set(users::last_login.eq(Utc::now()))
-                    .execute(connection)?;
-                Ok(())
-            })
-            .await?;
-    }
-    let (Some(key), true) = (key, success) else {
-        let name = match user {
-            Some(user) => LogName::user(user.id, sanitize(&user.username)),
-            None => LogName::typed_user(sanitize(&username)),
-        };
-        tracing::warn!(
-            "Failed sign-in of {name} from {} to the OPDS catalog",
-            LogName::address(&origin)
-        );
-        return Err(challenge());
-    };
+        .run(move |connection| {
+            Guess::begin(connection, Way::Catalog, &username, &origin, target).map_err(ApiError::from)
+        })
+        .await?;
+    let right = guess.verify(&state.passwords, password).await?;
+    // Only the password of a user is right.
+    let (user, key) = user.zip(key).ok_or_else(challenge)?;
+    let id = user.id;
+    state
+        .db
+        .run(move |connection| -> ApiResult<()> {
+            right.settle(connection)?;
+            diesel::update(users::table.find(id))
+                .set(users::last_login.eq(Utc::now()))
+                .execute(connection)?;
+            Ok(())
+        })
+        .await?;
     state.basic.remember(key);
-    if let Some(user) = user {
-        tracing::info!(
-            "{} signed in from {} to the OPDS catalog",
-            LogName::user(user.id, sanitize(&user.username)),
-            LogName::address(&origin)
-        );
-    }
+    tracing::info!(
+        "{} signed in from {address} to the OPDS catalog",
+        LogName::user(user.id, sanitize(&user.username))
+    );
     Ok(())
 }
 

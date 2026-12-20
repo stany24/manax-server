@@ -17,14 +17,13 @@ use manax_library::password as rule;
 
 use super::auth::{User, role_of};
 use super::limits;
-use crate::auth::{Caller, permissions};
+use crate::auth::{Caller, is_username_too_long, permissions};
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::logging::sanitize;
 use crate::schema::{age_ratings, users};
 use crate::state::AppState;
 
-const MAX_USERNAME_LENGTH: usize = 50;
 const MAX_PASSWORD_LENGTH: usize = 128;
 
 pub fn routes() -> Router<AppState> {
@@ -69,7 +68,7 @@ fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<User> {
 }
 
 fn valid_username(username: &str) -> ApiResult<()> {
-    if username.trim().is_empty() || username.chars().count() > MAX_USERNAME_LENGTH {
+    if username.trim().is_empty() || is_username_too_long(username) {
         return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
     }
     Ok(())

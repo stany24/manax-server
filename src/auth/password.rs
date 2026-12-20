@@ -59,7 +59,7 @@ const SALT_SIZE: usize = 16;
 const HASH_SIZE: usize = 32;
 
 /// Verified against when the user does not exist, so both cases take as long.
-pub const DUMMY_HASH: &str = "+hqSD+OdqiikfDuVVoz6qQ==:0xoPvEeN+YkuYjHHC/HypEEvTZkaPYg9sHHBGCKm0n8=";
+pub(super) const DUMMY_HASH: &str = "+hqSD+OdqiikfDuVVoz6qQ==:0xoPvEeN+YkuYjHHC/HypEEvTZkaPYg9sHHBGCKm0n8=";
 
 fn hash_with_salt(password: &str, salt: &[u8]) -> Option<[u8; HASH_SIZE]> {
     let params = Params::new(MEMORY_KIB, ITERATIONS, PARALLELISM, Some(HASH_SIZE)).ok()?;

@@ -1,7 +1,7 @@
 //! The problems the server finds by itself. One row per chapter or
 //! serie and problem, raised and cleared by the checks. A check of one serie runs after an
 //! upload or an edit; a change of the settings checks every chapter or serie from what the database holds, without
-//! opening any file.
+//! opening any file. A check that changes an issue tells the readers of issues, through [`check`] alone.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -21,40 +21,78 @@ use crate::schema::{chapters, save_points, series};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_series};
 
-/// Raises the issue of a chapter, or clears it. Nothing changes for one already as wanted: whether something did.
-pub fn set_chapter_issue(
-    connection: &mut SqliteConnection,
-    chapter_id: i64,
-    problem: IssueChapterAutomaticType,
-    raised: bool,
-) -> QueryResult<bool> {
-    set_issue(
-        connection,
-        "automatic_chapter_issues",
-        "chapter_id",
-        chapter_id,
-        problem as i32,
-        raised,
-    )
+/// The problems whose issues a check raised or cleared, each once, in the order they were found.
+#[derive(Debug, Default, PartialEq)]
+struct Changes(Vec<Problem>);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Problem {
+    Chapter(IssueChapterAutomaticType),
+    Serie(IssueSerieAutomaticType),
 }
 
-/// Raises the issue of a serie, or clears it. Nothing changes for one already as wanted: whether something did.
-pub fn set_serie_issue(
-    connection: &mut SqliteConnection,
-    serie_id: i64,
-    problem: IssueSerieAutomaticType,
-    raised: bool,
-) -> QueryResult<bool> {
-    set_issue(
-        connection,
-        "automatic_serie_issues",
-        "serie_id",
-        serie_id,
-        problem as i32,
-        raised,
-    )
+impl Problem {
+    /// The table of its issues, the key of what they are about, and its number there.
+    fn stored(self) -> (&'static str, &'static str, i32) {
+        match self {
+            Self::Chapter(problem) => ("automatic_chapter_issues", "chapter_id", problem as i32),
+            Self::Serie(problem) => ("automatic_serie_issues", "serie_id", problem as i32),
+        }
+    }
+
+    fn notification(self) -> Notification {
+        match self {
+            Self::Chapter(problem) => Notification::AutomaticChapterIssuesChanged(problem),
+            Self::Serie(problem) => Notification::AutomaticSerieIssuesChanged(problem),
+        }
+    }
 }
 
+impl Changes {
+    /// Raises the issue of this chapter or serie, or clears it. Nothing changes for one already as wanted.
+    fn set(&mut self, connection: &mut SqliteConnection, problem: Problem, id: i64, raised: bool) -> QueryResult<()> {
+        let (table, key, number) = problem.stored();
+        if set_issue(connection, table, key, id, number, raised)? {
+            self.note(problem);
+        }
+        Ok(())
+    }
+
+    fn note(&mut self, problem: Problem) {
+        if !self.0.contains(&problem) {
+            self.0.push(problem);
+        }
+    }
+}
+
+/// Runs a check and tells the readers of issues which problems it changed. What it follows is already stored, so a
+/// failure is only logged, with `of` naming what was checked.
+async fn check(
+    state: &AppState,
+    of: String,
+    check: impl FnOnce(&mut SqliteConnection, &mut Changes) -> Result<(), DbError> + Send + 'static,
+) {
+    let checked = state
+        .db
+        .run(move |connection| -> Result<Changes, DbError> {
+            let mut changes = Changes::default();
+            check(connection, &mut changes)?;
+            Ok(changes)
+        })
+        .await;
+    match checked {
+        Ok(Changes(problems)) => {
+            for problem in problems {
+                state
+                    .hub
+                    .notify(Audience::Permission(Permission::ReadAllIssues), problem.notification());
+            }
+        }
+        Err(error) => tracing::error!(%error, "{of} could not be checked for issues"),
+    }
+}
+
+/// Whether a row was added or removed.
 fn set_issue(
     connection: &mut SqliteConnection,
     table: &str,
@@ -84,49 +122,57 @@ fn set_issue(
 /// goes in between. `condition` is a SQL test on `table` with one `?` for `limit`.
 fn set_all(
     connection: &mut SqliteConnection,
-    issues: &str,
-    key: &str,
+    changes: &mut Changes,
+    problem: Problem,
     table: &str,
     condition: &str,
-    problem: i32,
-    limit: i64,
+    limit: u32,
 ) -> QueryResult<()> {
+    let (issues, key, number) = problem.stored();
+    let limit = i64::from(limit);
     let now: DateTime<Utc> = Utc::now();
-    connection.immediate_transaction(|connection| {
-        diesel::sql_query(format!(
+    let rows = connection.immediate_transaction(|connection| -> QueryResult<usize> {
+        let cleared = diesel::sql_query(format!(
             "DELETE FROM {issues} WHERE problem = ? AND {key} NOT IN (SELECT id FROM {table} WHERE {condition})"
         ))
-        .bind::<Integer, _>(problem)
+        .bind::<Integer, _>(number)
         .bind::<BigInt, _>(limit)
         .execute(connection)?;
-        diesel::sql_query(format!(
+        let raised = diesel::sql_query(format!(
             "INSERT OR IGNORE INTO {issues} ({key}, problem, created_at) \
              SELECT id, ?, ? FROM {table} WHERE {condition}"
         ))
-        .bind::<Integer, _>(problem)
+        .bind::<Integer, _>(number)
         .bind::<TimestamptzSqlite, _>(now)
         .bind::<BigInt, _>(limit)
         .execute(connection)?;
-        Ok(())
-    })
+        Ok(cleared + raised)
+    })?;
+    if rows > 0 {
+        changes.note(problem);
+    }
+    Ok(())
 }
 
-/// Chapters with a page narrower than `min`.
-pub fn check_chapter_widths(connection: &mut SqliteConnection, min: u32) -> QueryResult<()> {
-    set_all(
-        connection,
-        "automatic_chapter_issues",
-        "chapter_id",
-        "chapters",
-        "min_page_width < ?",
-        IssueChapterAutomaticType::ImageTooSmall as i32,
-        i64::from(min),
-    )
+/// Checks the pages of a chapter just written, the narrowest `min_page_width` wide.
+pub async fn chapter_stored(state: &AppState, chapter_id: i64, min_page_width: u32) {
+    let min = state.settings.current().min_chapter_width;
+    check(state, format!("chapter {chapter_id}"), move |connection, changes| {
+        let problem = Problem::Chapter(IssueChapterAutomaticType::ImageTooSmall);
+        Ok(changes.set(connection, problem, chapter_id, min_page_width < min)?)
+    })
+    .await;
 }
 
 /// Stores the width of the poster of a serie, read from the header of its file, and raises or clears its issues.
 /// Blocking.
-fn check_poster(connection: &mut SqliteConnection, serie_id: i64, path: &Path, min: u32) -> QueryResult<()> {
+fn check_poster(
+    connection: &mut SqliteConnection,
+    changes: &mut Changes,
+    serie_id: i64,
+    path: &Path,
+    min: u32,
+) -> QueryResult<()> {
     let (missing, width) = match std::fs::read(path) {
         Ok(bytes) => (false, imagesize::blob_size(&bytes).ok().map(|size| size.width as i64)),
         Err(error) => (error.kind() == ErrorKind::NotFound, None),
@@ -138,54 +184,32 @@ fn check_poster(connection: &mut SqliteConnection, serie_id: i64, path: &Path, m
         if updated == 0 {
             return Ok(());
         }
-        set_serie_issue(connection, serie_id, IssueSerieAutomaticType::PosterMissing, missing)?;
-        set_serie_issue(
-            connection,
-            serie_id,
-            IssueSerieAutomaticType::PosterCouldNotOpen,
-            !missing && width.is_none(),
-        )?;
-        let too_small = width.is_some_and(|width| width < i64::from(min));
-        set_serie_issue(connection, serie_id, IssueSerieAutomaticType::PosterTooSmall, too_small)?;
+        for (problem, raised) in [
+            (IssueSerieAutomaticType::PosterMissing, missing),
+            (IssueSerieAutomaticType::PosterCouldNotOpen, !missing && width.is_none()),
+            (
+                IssueSerieAutomaticType::PosterTooSmall,
+                width.is_some_and(|width| width < i64::from(min)),
+            ),
+        ] {
+            changes.set(connection, Problem::Serie(problem), serie_id, raised)?;
+        }
         Ok(())
     })
 }
 
-/// Checks the poster just written for a serie. A failure is only logged: the poster is stored.
+/// Checks the poster just written for a serie.
 pub async fn poster_changed(state: &AppState, serie_id: i64, path: PathBuf) {
     let min = state.settings.current().min_poster_width;
-    let checked = state
-        .db
-        .run(move |connection| check_poster(connection, serie_id, &path, min).map_err(DbError::from))
-        .await;
-    if let Err(error) = checked {
-        tracing::error!(serie = serie_id, %error, "the poster issues could not be saved");
-    }
-}
-
-/// Series whose description has more than `max` characters, and fewer than `min`.
-pub fn check_descriptions(connection: &mut SqliteConnection, min: u32, max: u32) -> QueryResult<()> {
-    set_all(
-        connection,
-        "automatic_serie_issues",
-        "serie_id",
-        "series",
-        "length(description) > ?",
-        IssueSerieAutomaticType::DescriptionTooLong as i32,
-        i64::from(max),
-    )?;
-    set_all(
-        connection,
-        "automatic_serie_issues",
-        "serie_id",
-        "series",
-        "length(description) < ?",
-        IssueSerieAutomaticType::DescriptionTooShort as i32,
-        i64::from(min),
+    check(
+        state,
+        format!("the poster of serie {serie_id}"),
+        move |connection, changes| Ok(check_poster(connection, changes, serie_id, &path, min)?),
     )
+    .await;
 }
 
-/// Checks again what a change of the settings affects, and tells the readers of issues which problems changed.
+/// Checks again what a change of the settings affects.
 pub async fn settings_changed(state: &AppState, old: SettingsDataDto, new: SettingsDataDto) {
     let chapters = new.min_chapter_width != old.min_chapter_width;
     let posters = new.min_poster_width != old.min_poster_width
@@ -196,11 +220,14 @@ pub async fn settings_changed(state: &AppState, old: SettingsDataDto, new: Setti
     if !chapters && !posters && !descriptions {
         return;
     }
-    let checked = state
-        .db
-        .run(move |connection| -> Result<(), DbError> {
+    check(
+        state,
+        "what the settings changed".to_owned(),
+        move |connection, changes| {
             if chapters {
-                check_chapter_widths(connection, new.min_chapter_width)?;
+                let problem = Problem::Chapter(IssueChapterAutomaticType::ImageTooSmall);
+                let min = new.min_chapter_width;
+                set_all(connection, changes, problem, "chapters", "min_page_width < ?", min)?;
             }
             if posters {
                 // Every serie, the ones without a poster too: their issue is the missing poster.
@@ -209,98 +236,69 @@ pub async fn settings_changed(state: &AppState, old: SettingsDataDto, new: Setti
                     .select((series::id, save_points::path))
                     .load(connection)?;
                 for (id, save_point) in all {
-                    check_poster(connection, id, &files::poster(&save_point, id), new.min_poster_width)?;
+                    let poster = files::poster(&save_point, id);
+                    check_poster(connection, changes, id, &poster, new.min_poster_width)?;
                 }
             }
             if descriptions {
-                check_descriptions(connection, new.min_description_length, new.max_description_length)?;
+                for (problem, condition, limit) in [
+                    (
+                        IssueSerieAutomaticType::DescriptionTooLong,
+                        "length(description) > ?",
+                        new.max_description_length,
+                    ),
+                    (
+                        IssueSerieAutomaticType::DescriptionTooShort,
+                        "length(description) < ?",
+                        new.min_description_length,
+                    ),
+                ] {
+                    set_all(connection, changes, Problem::Serie(problem), "series", condition, limit)?;
+                }
+            }
+            Ok(())
+        },
+    )
+    .await;
+}
+
+/// Checks what a serie holds: its missing chapters and its description.
+pub async fn serie_changed(state: &AppState, serie_id: i64) {
+    let settings = state.settings.current();
+    check(state, format!("serie {serie_id}"), move |connection, changes| {
+        connection.immediate_transaction(|connection| {
+            let Some(description) = series::table
+                .find(serie_id)
+                .select(series::description)
+                .first::<String>(connection)
+                .optional()?
+            else {
+                return Ok(());
+            };
+            let numbers: Vec<i64> = chapters::table
+                .filter(chapters::serie_id.eq(serie_id))
+                .select(chapters::number)
+                .load(connection)?;
+            // Chapters are numbered from one, so a serie missing none has as many chapters as its highest number.
+            // One without chapters misses none.
+            let missing = numbers
+                .iter()
+                .max()
+                .is_some_and(|highest| *highest != numbers.len() as i64);
+            let length = description.chars().count() as u64;
+            let (min, max) = (
+                u64::from(settings.min_description_length),
+                u64::from(settings.max_description_length),
+            );
+            for (problem, raised) in [
+                (IssueSerieAutomaticType::MissingChapter, missing),
+                (IssueSerieAutomaticType::DescriptionTooLong, length > max),
+                (IssueSerieAutomaticType::DescriptionTooShort, length < min),
+            ] {
+                changes.set(connection, Problem::Serie(problem), serie_id, raised)?;
             }
             Ok(())
         })
-        .await;
-    if let Err(error) = checked {
-        tracing::error!(%error, "the issues could not be checked again after the settings changed");
-        return;
-    }
-    let tell = |notification| {
-        state
-            .hub
-            .notify(Audience::Permission(Permission::ReadAllIssues), notification)
-    };
-    if chapters {
-        tell(Notification::AutomaticChapterIssuesChanged(
-            IssueChapterAutomaticType::ImageTooSmall,
-        ));
-    }
-    if posters {
-        tell(Notification::AutomaticSerieIssuesChanged(
-            IssueSerieAutomaticType::PosterTooSmall,
-        ));
-    }
-    if descriptions {
-        tell(Notification::AutomaticSerieIssuesChanged(
-            IssueSerieAutomaticType::DescriptionTooLong,
-        ));
-        tell(Notification::AutomaticSerieIssuesChanged(
-            IssueSerieAutomaticType::DescriptionTooShort,
-        ));
-    }
-}
-
-/// Checks what a serie holds: its missing chapters and its description, and tells the readers of issues which problems
-/// changed. A failure is only logged.
-pub async fn serie_changed(state: &AppState, serie_id: i64) {
-    let settings = state.settings.current();
-    let checked = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> Result<Vec<IssueSerieAutomaticType>, DbError> {
-                let Some(description) = series::table
-                    .find(serie_id)
-                    .select(series::description)
-                    .first::<String>(connection)
-                    .optional()?
-                else {
-                    return Ok(Vec::new());
-                };
-                let numbers: Vec<i64> = chapters::table
-                    .filter(chapters::serie_id.eq(serie_id))
-                    .select(chapters::number)
-                    .load(connection)?;
-                // Chapters are numbered from one, so a serie missing none has as many chapters as its highest number.
-                // One without chapters misses none.
-                let missing = numbers
-                    .iter()
-                    .max()
-                    .is_some_and(|highest| *highest != numbers.len() as i64);
-                let length = description.chars().count() as u64;
-                let (min, max) = (
-                    u64::from(settings.min_description_length),
-                    u64::from(settings.max_description_length),
-                );
-                let mut changed = Vec::new();
-                for (problem, raised) in [
-                    (IssueSerieAutomaticType::MissingChapter, missing),
-                    (IssueSerieAutomaticType::DescriptionTooLong, length > max),
-                    (IssueSerieAutomaticType::DescriptionTooShort, length < min),
-                ] {
-                    if set_serie_issue(connection, serie_id, problem, raised)? {
-                        changed.push(problem);
-                    }
-                }
-                Ok(changed)
-            })
-        })
-        .await;
-    match checked {
-        Ok(changed) => {
-            for problem in changed {
-                state.hub.notify(
-                    Audience::Permission(Permission::ReadAllIssues),
-                    Notification::AutomaticSerieIssuesChanged(problem),
-                );
-            }
-        }
-        Err(error) => tracing::error!(serie = serie_id, %error, "the serie could not be checked for issues"),
-    }
+    })
+    .await;
 }

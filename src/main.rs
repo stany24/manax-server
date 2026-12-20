@@ -12,6 +12,7 @@ use manax_server::server::{self, Limits};
 use manax_server::settings::Settings;
 use manax_server::{AppState, logging, router};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 const SWEEP_PERIOD: Duration = Duration::from_secs(5 * 60);
 /// From the stop signal, for the requests to finish.
@@ -103,7 +104,8 @@ async fn serve(database: Database, config: Config) -> ExitCode {
     };
     tracing::info!(%listen, "listening");
     let trusted = state.config.trusted_proxies.clone();
-    let code = serve_until_stopped(listener, router(state), trusted).await;
+    let changes = state.serie_changes.clone();
+    let code = serve_until_stopped(listener, router(state), trusted, changes).await;
     stop_backup.cancel();
     if let Err(error) = backup.await {
         tracing::error!(%error, "backup task failed");
@@ -111,7 +113,13 @@ async fn serve(database: Database, config: Config) -> ExitCode {
     code
 }
 
-async fn serve_until_stopped(listener: tokio::net::TcpListener, app: Router, trusted: Vec<Network>) -> ExitCode {
+/// `changes` are those of the series folders, waited for too: one may outlive its request.
+async fn serve_until_stopped(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    trusted: Vec<Network>,
+    changes: TaskTracker,
+) -> ExitCode {
     let (signalled, deadline) = tokio::sync::oneshot::channel();
     let serving = server::serve(listener, app, Limits::default(), trusted, async move {
         shutdown().await;
@@ -123,14 +131,19 @@ async fn serve_until_stopped(listener: tokio::net::TcpListener, app: Router, tru
         Ok(deadline) => deadline,
         Err(_) => return served_code(served.await),
     };
-    match tokio::time::timeout_at(deadline, &mut served).await {
+    let code = match tokio::time::timeout_at(deadline, &mut served).await {
         Ok(result) => served_code(result),
         Err(_) => {
             tracing::warn!("requests still running at the shutdown timeout");
             served.abort();
             ExitCode::SUCCESS
         }
+    };
+    changes.close();
+    if tokio::time::timeout_at(deadline, changes.wait()).await.is_err() {
+        tracing::warn!("changes of series still running at the shutdown timeout");
     }
+    code
 }
 
 fn served_code(result: Result<std::io::Result<()>, tokio::task::JoinError>) -> ExitCode {

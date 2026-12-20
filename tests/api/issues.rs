@@ -531,3 +531,51 @@ async fn a_poster_raises_and_clears_its_issues() {
     assert_eq!(put(again).await.status, StatusCode::OK);
     assert_eq!(server.serie_problems(&token, serie, &[0]).await, [0]);
 }
+
+#[tokio::test]
+async fn a_poster_tells_the_readers_of_issues_what_changed() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    server.enable_issues(&token).await;
+    let serie = server.add_serie("Serie", None).await;
+    std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
+    let uri = format!("/api/series/{serie}/poster");
+    let settings = SettingsDataDto {
+        min_poster_width: 100,
+        ..SettingsDataDto::default()
+    };
+    // The serie has no poster.
+    let put = server
+        .call(
+            Method::PUT,
+            "/api/settings",
+            Some(&token),
+            Some(serde_json::to_value(settings).unwrap()),
+        )
+        .await;
+    assert_eq!(put.status, StatusCode::OK);
+    let owner_id = owner_of(&server, "owner").await;
+    let address = server.listen().await;
+    let mut socket = connect(address, &token).await;
+
+    // 40 pixels wide is under the minimum. The same picture again changes nothing, a wider one clears it.
+    for width in [40, 40, 120] {
+        let sent = upload(&server, &uri, &token, &picture(width, 60, ImageFormat::Webp), false).await;
+        assert!(sent.status.is_success());
+    }
+    server
+        .hub
+        .notify(Audience::User(owner_id), Notification::PersonDeleted(0));
+    let pushed: Vec<Value> = events(&mut socket)
+        .await
+        .into_iter()
+        .filter(|event| event["type"].as_str().unwrap().starts_with("Automatic"))
+        .collect();
+    let expected = [
+        IssueSerieAutomaticType::PosterMissing,
+        IssueSerieAutomaticType::PosterTooSmall,
+        IssueSerieAutomaticType::PosterTooSmall,
+    ]
+    .map(|problem| serde_json::to_value(Notification::AutomaticSerieIssuesChanged(problem)).unwrap());
+    assert_eq!(pushed, expected);
+}

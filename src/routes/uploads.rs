@@ -1,5 +1,5 @@
 //! Chapters, posters and banners sent as `multipart/form-data` with the content as `file`. Clients convert to the formats and widths of the settings: what does not match is refused
-//! ([`crate::images`]). Chapters are stored before the answer ([`crate::chapter_upload`]).
+//! ([`crate::images`]). Chapters are stored before the answer ([`crate::serie::content`]).
 
 use axum::extract::multipart::MultipartRejection;
 use axum::extract::multipart::{Multipart, MultipartError};
@@ -20,16 +20,16 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use crate::auth::caller::Caller;
-use crate::chapter_upload;
 use crate::data_folder::{self, DataFile};
 use crate::error::{ApiError, ApiResult};
-use crate::hub::{Audience, Rated};
+use crate::hub::Audience;
+use crate::images;
 use crate::logging::sanitize;
 use crate::schema::{chapters, persons, series};
+use crate::serie::content::{self, Image};
 use crate::state::AppState;
-use crate::storage::serie_files::{self, SerieLocation};
+use crate::storage::serie_files;
 use crate::visibility::{visible_serie_ids, visible_series};
-use crate::{images, issues};
 
 /// What an image's request may hold over the image itself. Past it, 413 rather than the image's own error.
 const FORM_MARGIN_BYTES: usize = 10 * 1024 * 1024;
@@ -71,35 +71,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/persons/{id}/poster", put(set_person_poster))
         .route("/api/chapters", post(upload_chapter))
         .route("/api/chapters/replacements", post(replace_chapter))
-}
-
-#[derive(Clone, Copy)]
-enum Image {
-    Poster,
-    Banner,
-}
-
-impl Image {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Poster => "poster",
-            Self::Banner => "banner",
-        }
-    }
-
-    fn invalid(self) -> ErrorCode {
-        match self {
-            Self::Poster => ErrorCode::InvalidPosterData,
-            Self::Banner => ErrorCode::InvalidBannerData,
-        }
-    }
-
-    fn already_exists(self) -> ErrorCode {
-        match self {
-            Self::Poster => ErrorCode::PosterAlreadyExists,
-            Self::Banner => ErrorCode::BannerAlreadyExists,
-        }
-    }
 }
 
 struct Upload {
@@ -183,7 +154,7 @@ async fn upload_chapter(
             }
         })
         .await?;
-    chapter_upload::add(&state, caller.user_id(), chapter, archive).await?;
+    content::add_chapter(&state, caller.user_id(), chapter, archive).await?;
     Ok(StatusCode::CREATED)
 }
 
@@ -221,7 +192,7 @@ async fn replace_chapter(
                 .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
         })
         .await?;
-    chapter_upload::replace(&state, chapter_id, chapter, archive).await?;
+    content::replace_chapter(&state, chapter_id, chapter, archive).await?;
     Ok(StatusCode::OK)
 }
 
@@ -253,17 +224,11 @@ fn check(upload: Upload, format: ImageFormat, max_width: Option<u32>, invalid: E
     }
 }
 
-fn unwritten(path: &std::path::Path, error: std::io::Error) -> ApiError {
-    tracing::error!(%error, "cannot write {}", LogName::path(path.to_string_lossy()));
-    ApiError::internal()
-}
-
-/// 412 when only a first image was wanted (`If-None-Match: *`) and there is one.
-fn check_absent(path: &std::path::Path, only_when_absent: bool, image: Image) -> ApiResult<()> {
-    if only_when_absent && path.exists() {
-        return Err(ApiError::new(StatusCode::PRECONDITION_FAILED, image.already_exists()));
+fn invalid(image: Image) -> ErrorCode {
+    match image {
+        Image::Poster => ErrorCode::InvalidPosterData,
+        Image::Banner => ErrorCode::InvalidBannerData,
     }
-    Ok(())
 }
 
 #[utoipa::path(
@@ -321,65 +286,24 @@ async fn set_serie_image(
     if let Image::Banner = image {
         state.features.require(FeatureType::Banners)?;
     }
-    let upload = read_file(form, image.invalid()).await?;
+    let upload = read_file(form, invalid(image)).await?;
     let only_when_absent = headers
         .get(header::IF_NONE_MATCH)
         .is_some_and(|value| value.as_bytes().trim_ascii() == b"*");
-    let file = match image {
-        Image::Poster => SerieLocation::poster,
-        Image::Banner => SerieLocation::banner,
-    };
     let visibility = caller.visibility;
-
     // Checked before the folder is held, then again once it is.
     let serie = state
         .db
         .run(move |connection| serie_files::locate(connection, visibility, id))
         .await?;
-    check_absent(&file(&serie), only_when_absent, image)?;
+    image.check_absent(&serie, only_when_absent)?;
     let settings = state.settings.current();
     let (format, max_width) = match image {
         Image::Poster => (settings.poster_format, Some(settings.max_poster_width)),
         Image::Banner => (settings.banner_format, Some(settings.max_banner_width)),
     };
-    let checked = check(upload, format, max_width, image.invalid())?;
-
-    let held = state.serie_folders.hold(id).await?;
-    let serie = state
-        .db
-        .run(move |connection| held.locate(connection, visibility))
-        .await?;
-    let path = file(&serie);
-    check_absent(&path, only_when_absent, image)?;
-    let created = !path.exists();
-    // The folder stays held until the file is written, even when the request is dropped.
-    let (serie, written) = tokio::task::spawn_blocking(move || {
-        let written = match image {
-            Image::Poster => serie.write_poster(&checked),
-            Image::Banner => serie.write_banner(&checked),
-        };
-        (serie, written)
-    })
-    .await?;
-    written.map_err(|error| unwritten(&path, error))?;
-    if matches!(image, Image::Poster) {
-        issues::poster_changed(&state, id, path).await;
-    }
-    drop(serie);
-    tracing::info!("{} set the {} of serie {id}", caller.log_name(), image.name());
-
-    let notification = match image {
-        Image::Poster => Notification::PosterUpdated(id),
-        Image::Banner => Notification::BannerUpdated(id),
-    };
-    state.hub.notify(
-        Audience::Rated {
-            permission: Permission::ReadSeries,
-            content: Rated::Serie(id),
-            hidden: None,
-        },
-        notification,
-    );
+    let checked = check(upload, format, max_width, invalid(image))?;
+    let created = content::set_image(&state, &caller, id, image, checked, only_when_absent).await?;
     Ok(if created {
         let location = format!("/api/series/{id}/{}", image.name());
         (StatusCode::CREATED, [(header::LOCATION, location)]).into_response()

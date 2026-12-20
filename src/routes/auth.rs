@@ -407,30 +407,33 @@ async fn sign_out(
     let tokens = state.tokens.clone();
     let token = caller.token.clone();
     state
-        .db
-        .run(move |connection| -> ApiResult<()> {
-            let kind = if everywhere {
-                tokens.sign_out_user(connection, token.user_id)?;
-                AttemptKind::LogoutEverywhere
-            } else {
-                tokens.sign_out(connection, token.session_id)?;
-                AttemptKind::Logout
-            };
-            lockout::record(connection, kind, &token.username, &origin, true)?;
-            Ok(())
-        })
-        .await?;
-    if everywhere {
-        state.hub.disconnect_user(caller.user_id());
-    } else {
-        state.hub.disconnect_session(caller.token.session_id);
-    }
-    tracing::info!(
-        "User {} logged out from {} (everywhere: {everywhere})",
-        caller.log_name(),
-        LogName::address(address.to_string())
-    );
-    Ok(StatusCode::NO_CONTENT)
+        .change(
+            move |connection| -> ApiResult<()> {
+                let kind = if everywhere {
+                    tokens.sign_out_user(connection, token.user_id)?;
+                    AttemptKind::LogoutEverywhere
+                } else {
+                    tokens.sign_out(connection, token.session_id)?;
+                    AttemptKind::Logout
+                };
+                lockout::record(connection, kind, &token.username, &origin, true)?;
+                Ok(())
+            },
+            async move |state, ()| {
+                if everywhere {
+                    state.hub.disconnect_user(caller.user_id());
+                } else {
+                    state.hub.disconnect_session(caller.token.session_id);
+                }
+                tracing::info!(
+                    "User {} logged out from {} (everywhere: {everywhere})",
+                    caller.log_name(),
+                    LogName::address(address.to_string())
+                );
+                StatusCode::NO_CONTENT
+            },
+        )
+        .await
 }
 
 /// Needs the current password, and counts as a sign-in attempt for the lockout, so a stolen access token cannot be
@@ -478,23 +481,26 @@ async fn change_password(
     let hash = state.passwords.hash(request.new_password).await?;
 
     let tokens = state.tokens.clone();
-    let (tokens, user) = state
-        .db
-        .run(move |connection| -> ApiResult<(TokenPair, User)> {
-            diesel::update(users::table.find(user.id))
-                .set(users::password_hash.eq(&hash))
-                .execute(connection)?;
-            tokens.sign_out_user(connection, user.id)?;
-            Ok((tokens.sign_in(connection, user.id)?, user))
-        })
-        .await?;
-    state.hub.disconnect_user(user.id);
-    tracing::info!(
-        "User {} changed their password from {}",
-        LogName::user(user.id, sanitize(&user.username)),
-        LogName::address(address.to_string())
-    );
-    Ok(Json(result(tokens, user.into_dto())))
+    state
+        .change(
+            move |connection| -> ApiResult<(TokenPair, User)> {
+                diesel::update(users::table.find(user.id))
+                    .set(users::password_hash.eq(&hash))
+                    .execute(connection)?;
+                tokens.sign_out_user(connection, user.id)?;
+                Ok((tokens.sign_in(connection, user.id)?, user))
+            },
+            async move |state, (tokens, user)| {
+                state.hub.disconnect_user(user.id);
+                tracing::info!(
+                    "User {} changed their password from {}",
+                    LogName::user(user.id, sanitize(&user.username)),
+                    LogName::address(address.to_string())
+                );
+                Json(result(tokens, user.into_dto()))
+            },
+        )
+        .await
 }
 
 fn result(tokens: TokenPair, user: UserDto) -> UserLoginResultDto {

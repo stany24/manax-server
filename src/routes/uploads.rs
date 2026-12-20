@@ -355,16 +355,22 @@ async fn set_person_poster(
         ErrorCode::InvalidPersonPosterData,
     )?;
 
-    let file = DataFile::PersonPoster(id);
-    let open = data_folder::open(&state, file).await?;
-    // Deleted meanwhile: its poster would be left behind.
-    find_person(&state, id).await?;
-    tokio::task::spawn_blocking(move || open.write(&checked).map_err(|error| data_folder::failed(file, error)))
-        .await??;
-    tracing::info!("{} set the poster of person {id}", caller.log_name());
-    state.hub.notify(
-        Audience::Permission(Permission::ReadPersons),
-        Notification::PersonPosterUpdated(id),
-    );
-    Ok(StatusCode::OK)
+    let work = state.clone();
+    state
+        .to_the_end(async move {
+            let state = work;
+            let file = DataFile::PersonPoster(id);
+            let open = data_folder::open(&state, file).await?;
+            // Deleted meanwhile: its poster would be left behind.
+            find_person(&state, id).await?;
+            tokio::task::spawn_blocking(move || open.write(&checked).map_err(|error| data_folder::failed(file, error)))
+                .await??;
+            tracing::info!("{} set the poster of person {id}", caller.log_name());
+            state.hub.notify(
+                Audience::Permission(Permission::ReadPersons),
+                Notification::PersonPosterUpdated(id),
+            );
+            Ok(StatusCode::OK)
+        })
+        .await
 }

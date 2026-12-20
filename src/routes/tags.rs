@@ -122,40 +122,43 @@ async fn create(
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidTagData));
     }
-    let tag = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<Tag> {
-                if name_taken(connection, &wanted.name, None)? {
-                    return Err(ApiError::conflict(ErrorCode::TagAlreadyExists));
-                }
-                diesel::insert_into(tags::table)
-                    .values((tags::name.eq(&wanted.name), tags::color_argb.eq(wanted.color_argb)))
-                    .returning(Tag::as_returning())
-                    .get_result(connection)
-                    .map_err(ApiError::taken(ErrorCode::TagAlreadyExists))
-            })
-        })
-        .await?;
-    let id = tag.id;
-    tracing::info!(
-        "{} created tag {id} ({})",
-        caller.log_name(),
-        LogName::tag(id, sanitize(&tag.name))
-    );
-    state.hub.notify(
-        Audience::Rated {
-            permission: Permission::ReadTags,
-            content: Rated::Tag(id),
-            hidden: None,
-        },
-        Notification::TagCreated(tag.into_dto(Vec::new())),
-    );
-    Ok((
-        StatusCode::CREATED,
-        [(header::LOCATION, format!("/api/tags/{id}"))],
-        Json(id),
-    ))
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<Tag> {
+                    if name_taken(connection, &wanted.name, None)? {
+                        return Err(ApiError::conflict(ErrorCode::TagAlreadyExists));
+                    }
+                    diesel::insert_into(tags::table)
+                        .values((tags::name.eq(&wanted.name), tags::color_argb.eq(wanted.color_argb)))
+                        .returning(Tag::as_returning())
+                        .get_result(connection)
+                        .map_err(ApiError::taken(ErrorCode::TagAlreadyExists))
+                })
+            },
+            async move |state, tag| {
+                let id = tag.id;
+                tracing::info!(
+                    "{} created tag {id} ({})",
+                    caller.log_name(),
+                    LogName::tag(id, sanitize(&tag.name))
+                );
+                state.hub.notify(
+                    Audience::Rated {
+                        permission: Permission::ReadTags,
+                        content: Rated::Tag(id),
+                        hidden: None,
+                    },
+                    Notification::TagCreated(tag.into_dto(Vec::new())),
+                );
+                (
+                    StatusCode::CREATED,
+                    [(header::LOCATION, format!("/api/tags/{id}"))],
+                    Json(id),
+                )
+            },
+        )
+        .await
 }
 
 /// An unknown age rating leaves it unrated; a new one rerates its series, hidden ones included. 400 for a blank name,
@@ -179,53 +182,56 @@ async fn update(
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteTags)?;
     let visibility = caller.visibility;
-    let (name, series_ids) = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<_> {
-                let previous = find_visible(connection, visibility, id)?;
-                if !wanted.is_valid() {
-                    return Err(ApiError::bad_request(ErrorCode::InvalidTagData));
-                }
-                if name_taken(connection, &wanted.name, Some(id))? {
-                    return Err(ApiError::conflict(ErrorCode::TagAlreadyExists));
-                }
-                let rating = match wanted.age_rating_id {
-                    Some(rating) => age_ratings::table
-                        .find(rating)
-                        .select(age_ratings::id)
-                        .first::<i64>(connection)
-                        .optional()?,
-                    None => None,
-                };
-                diesel::update(tags::table.find(id))
-                    .set((
-                        tags::name.eq(&wanted.name),
-                        tags::color_argb.eq(wanted.color_argb),
-                        tags::age_rating_id.eq(rating),
-                    ))
-                    .execute(connection)
-                    .map_err(ApiError::taken(ErrorCode::TagAlreadyExists))?;
-                // Only once the tag's rating is stored can the series be rated from it.
-                let rerated = refresh_series(connection, SeriesToRate::Tagged(id))?;
-                // A new rating shows or hides the tag in each of its series, rerated or not.
-                let series_ids = if rating == previous.age_rating_id {
-                    rerated
-                } else {
-                    tagged(connection, id)?
-                };
-                Ok((wanted.name, series_ids))
-            })
-        })
-        .await?;
-    tracing::info!(
-        "{} updated tag {id} ({})",
-        caller.log_name(),
-        LogName::tag(id, sanitize(&name))
-    );
-    state.hub.tag_updated(id);
-    state.hub.series_updated(series_ids);
-    Ok(StatusCode::OK)
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<_> {
+                    let previous = find_visible(connection, visibility, id)?;
+                    if !wanted.is_valid() {
+                        return Err(ApiError::bad_request(ErrorCode::InvalidTagData));
+                    }
+                    if name_taken(connection, &wanted.name, Some(id))? {
+                        return Err(ApiError::conflict(ErrorCode::TagAlreadyExists));
+                    }
+                    let rating = match wanted.age_rating_id {
+                        Some(rating) => age_ratings::table
+                            .find(rating)
+                            .select(age_ratings::id)
+                            .first::<i64>(connection)
+                            .optional()?,
+                        None => None,
+                    };
+                    diesel::update(tags::table.find(id))
+                        .set((
+                            tags::name.eq(&wanted.name),
+                            tags::color_argb.eq(wanted.color_argb),
+                            tags::age_rating_id.eq(rating),
+                        ))
+                        .execute(connection)
+                        .map_err(ApiError::taken(ErrorCode::TagAlreadyExists))?;
+                    // Only once the tag's rating is stored can the series be rated from it.
+                    let rerated = refresh_series(connection, SeriesToRate::Tagged(id))?;
+                    // A new rating shows or hides the tag in each of its series, rerated or not.
+                    let series_ids = if rating == previous.age_rating_id {
+                        rerated
+                    } else {
+                        tagged(connection, id)?
+                    };
+                    Ok((wanted.name, series_ids))
+                })
+            },
+            async move |state, (name, series_ids)| {
+                tracing::info!(
+                    "{} updated tag {id} ({})",
+                    caller.log_name(),
+                    LogName::tag(id, sanitize(&name))
+                );
+                state.hub.tag_updated(id);
+                state.hub.series_updated(series_ids);
+                StatusCode::OK
+            },
+        )
+        .await
 }
 
 /// Removes it from every serie, hidden ones included, which are rerated. 404 for a tag hidden from the caller.
@@ -242,30 +248,33 @@ async fn update(
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteTags)?;
     let visibility = caller.visibility;
-    let (tag, series_ids) = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<_> {
-                let tag = find_visible(connection, visibility, id)?;
-                let series_ids = tagged(connection, id)?;
-                // Its links to the series go along.
-                diesel::delete(tags::table.find(id)).execute(connection)?;
-                // The tag may have been what rated them.
-                refresh_series(connection, SeriesToRate::Ids(&series_ids))?;
-                Ok((tag, series_ids))
-            })
-        })
-        .await?;
-    tracing::info!(
-        "{} deleted tag {id} ({}) from {} series",
-        caller.log_name(),
-        LogName::tag(id, sanitize(&tag.name)),
-        series_ids.len()
-    );
     state
-        .hub
-        .notify(Audience::Permission(Permission::ReadTags), Notification::TagDeleted(id));
-    // Every tagged serie lost it, rerated or not.
-    state.hub.series_updated(series_ids);
-    Ok(StatusCode::NO_CONTENT)
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<_> {
+                    let tag = find_visible(connection, visibility, id)?;
+                    let series_ids = tagged(connection, id)?;
+                    // Its links to the series go along.
+                    diesel::delete(tags::table.find(id)).execute(connection)?;
+                    // The tag may have been what rated them.
+                    refresh_series(connection, SeriesToRate::Ids(&series_ids))?;
+                    Ok((tag, series_ids))
+                })
+            },
+            async move |state, (tag, series_ids)| {
+                tracing::info!(
+                    "{} deleted tag {id} ({}) from {} series",
+                    caller.log_name(),
+                    LogName::tag(id, sanitize(&tag.name)),
+                    series_ids.len()
+                );
+                state
+                    .hub
+                    .notify(Audience::Permission(Permission::ReadTags), Notification::TagDeleted(id));
+                // Every tagged serie lost it, rerated or not.
+                state.hub.series_updated(series_ids);
+                StatusCode::NO_CONTENT
+            },
+        )
+        .await
 }

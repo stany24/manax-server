@@ -115,38 +115,41 @@ async fn create(
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidPersonData));
     }
-    let person = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<Person> {
-                let names = (
-                    wanted.first_name.as_str(),
-                    wanted.last_name.as_str(),
-                    wanted.pseudonym.as_str(),
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<Person> {
+                    let names = (
+                        wanted.first_name.as_str(),
+                        wanted.last_name.as_str(),
+                        wanted.pseudonym.as_str(),
+                    );
+                    if names_taken(connection, names, None)? {
+                        return Err(ApiError::conflict(ErrorCode::PersonAlreadyExists));
+                    }
+                    diesel::insert_into(persons::table)
+                        .values((
+                            persons::first_name.eq(&wanted.first_name),
+                            persons::last_name.eq(&wanted.last_name),
+                            persons::pseudonym.eq(&wanted.pseudonym),
+                            persons::description.eq(&wanted.description),
+                        ))
+                        .returning(Person::as_returning())
+                        .get_result(connection)
+                        .map_err(ApiError::taken(ErrorCode::PersonAlreadyExists))
+                })
+            },
+            async move |state, person| {
+                let id = person.id;
+                tracing::info!("{} created person {id} ({})", caller.log_name(), person.log_name());
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadPersons),
+                    Notification::PersonCreated(person.into_dto(Vec::new())),
                 );
-                if names_taken(connection, names, None)? {
-                    return Err(ApiError::conflict(ErrorCode::PersonAlreadyExists));
-                }
-                diesel::insert_into(persons::table)
-                    .values((
-                        persons::first_name.eq(&wanted.first_name),
-                        persons::last_name.eq(&wanted.last_name),
-                        persons::pseudonym.eq(&wanted.pseudonym),
-                        persons::description.eq(&wanted.description),
-                    ))
-                    .returning(Person::as_returning())
-                    .get_result(connection)
-                    .map_err(ApiError::taken(ErrorCode::PersonAlreadyExists))
-            })
-        })
-        .await?;
-    let id = person.id;
-    tracing::info!("{} created person {id} ({})", caller.log_name(), person.log_name());
-    state.hub.notify(
-        Audience::Permission(Permission::ReadPersons),
-        Notification::PersonCreated(person.into_dto(Vec::new())),
-    );
-    Ok((StatusCode::CREATED, Json(id)).into_response())
+                (StatusCode::CREATED, Json(id)).into_response()
+            },
+        )
+        .await
 }
 
 /// 400 when the names and pseudonym are all blank, 409 when another person has the same three.
@@ -168,38 +171,41 @@ async fn update(
     Json(wanted): Json<PersonUpdateDto>,
 ) -> ApiResult<StatusCode> {
     caller.allow(&state.features, Permission::WritePersons)?;
-    let person = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<Person> {
-                find(connection, id)?;
-                if !wanted.is_valid() {
-                    return Err(ApiError::bad_request(ErrorCode::InvalidPersonData));
-                }
-                let names = (
-                    wanted.first_name.as_str(),
-                    wanted.last_name.as_str(),
-                    wanted.pseudonym.as_str(),
-                );
-                if names_taken(connection, names, Some(id))? {
-                    return Err(ApiError::conflict(ErrorCode::PersonAlreadyExists));
-                }
-                diesel::update(persons::table.find(id))
-                    .set((
-                        persons::first_name.eq(&wanted.first_name),
-                        persons::last_name.eq(&wanted.last_name),
-                        persons::pseudonym.eq(&wanted.pseudonym),
-                        persons::description.eq(&wanted.description),
-                    ))
-                    .returning(Person::as_returning())
-                    .get_result(connection)
-                    .map_err(ApiError::taken(ErrorCode::PersonAlreadyExists))
-            })
-        })
-        .await?;
-    tracing::info!("{} updated person {id} ({})", caller.log_name(), person.log_name());
-    state.hub.person_updated(id);
-    Ok(StatusCode::OK)
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<Person> {
+                    find(connection, id)?;
+                    if !wanted.is_valid() {
+                        return Err(ApiError::bad_request(ErrorCode::InvalidPersonData));
+                    }
+                    let names = (
+                        wanted.first_name.as_str(),
+                        wanted.last_name.as_str(),
+                        wanted.pseudonym.as_str(),
+                    );
+                    if names_taken(connection, names, Some(id))? {
+                        return Err(ApiError::conflict(ErrorCode::PersonAlreadyExists));
+                    }
+                    diesel::update(persons::table.find(id))
+                        .set((
+                            persons::first_name.eq(&wanted.first_name),
+                            persons::last_name.eq(&wanted.last_name),
+                            persons::pseudonym.eq(&wanted.pseudonym),
+                            persons::description.eq(&wanted.description),
+                        ))
+                        .returning(Person::as_returning())
+                        .get_result(connection)
+                        .map_err(ApiError::taken(ErrorCode::PersonAlreadyExists))
+                })
+            },
+            async move |state, person| {
+                tracing::info!("{} updated person {id} ({})", caller.log_name(), person.log_name());
+                state.hub.person_updated(id);
+                StatusCode::OK
+            },
+        )
+        .await
 }
 
 /// With their poster; their credits go from every serie.
@@ -215,33 +221,39 @@ async fn update(
 )]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.allow(&state.features, Permission::DeletePersons)?;
-    let (person, series_ids) = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<_> {
-                let person = find(connection, id)?;
-                let series_ids = credited_series(connection, id)?;
-                diesel::delete(persons::table.find(id)).execute(connection)?;
-                Ok((person, series_ids))
-            })
-        })
-        .await?;
-    // So that a conversion under way does not put it back.
-    let poster = data_folder::open(&state, DataFile::PersonPoster(id)).await?;
-    if let Err(error) =
-        tokio::task::spawn_blocking(move || poster.remove().map_err(|e| (poster.path().to_owned(), e))).await?
-    {
-        let (path, error) = error;
-        tracing::error!(person = id, %error, "deleting {} failed", LogName::path(path.to_string_lossy()));
-    }
-    tracing::info!("{} deleted person {id} ({})", caller.log_name(), person.log_name());
-    state.hub.notify(
-        Audience::Permission(Permission::ReadPersons),
-        Notification::PersonDeleted(id),
-    );
-    // Their credits went from these series.
-    state.hub.series_updated(series_ids);
-    Ok(StatusCode::NO_CONTENT)
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<_> {
+                    let person = find(connection, id)?;
+                    let series_ids = credited_series(connection, id)?;
+                    diesel::delete(persons::table.find(id)).execute(connection)?;
+                    Ok((person, series_ids))
+                })
+            },
+            async move |state, (person, series_ids)| {
+                // The person is gone whether its file follows or not: the failure is only logged.
+                if remove_poster(&state, id).await.is_err() {
+                    tracing::error!(person = id, "the poster of a deleted person is left behind");
+                }
+                tracing::info!("{} deleted person {id} ({})", caller.log_name(), person.log_name());
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadPersons),
+                    Notification::PersonDeleted(id),
+                );
+                // Their credits went from these series.
+                state.hub.series_updated(series_ids);
+                StatusCode::NO_CONTENT
+            },
+        )
+        .await
+}
+
+/// Holds the poster first, so that an upload under way does not put it back.
+async fn remove_poster(state: &AppState, id: i64) -> ApiResult<()> {
+    let file = DataFile::PersonPoster(id);
+    let poster = data_folder::open(state, file).await?;
+    tokio::task::spawn_blocking(move || poster.remove().map_err(|error| data_folder::failed(file, error))).await?
 }
 
 /// Revalidated by ETag. 404 `PersonHasNoPoster` when none was set.
@@ -351,32 +363,35 @@ async fn create_role(
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidPersonRoleData));
     }
-    let role = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<PersonRole> {
-                if role_name_taken(connection, &wanted.name, None)? {
-                    return Err(ApiError::conflict(ErrorCode::PersonRoleAlreadyExists));
-                }
-                diesel::insert_into(person_roles::table)
-                    .values(person_roles::name.eq(&wanted.name))
-                    .returning(PersonRole::as_returning())
-                    .get_result(connection)
-                    .map_err(ApiError::taken(ErrorCode::PersonRoleAlreadyExists))
-            })
-        })
-        .await?;
-    let id = role.id;
-    tracing::info!(
-        "{} created person role {id} ({})",
-        caller.log_name(),
-        LogName::person_role(id, sanitize(&role.name))
-    );
-    state.hub.notify(
-        Audience::Permission(Permission::ReadPersons),
-        Notification::PersonRoleCreated(role.into_dto()),
-    );
-    Ok((StatusCode::CREATED, Json(id)).into_response())
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<PersonRole> {
+                    if role_name_taken(connection, &wanted.name, None)? {
+                        return Err(ApiError::conflict(ErrorCode::PersonRoleAlreadyExists));
+                    }
+                    diesel::insert_into(person_roles::table)
+                        .values(person_roles::name.eq(&wanted.name))
+                        .returning(PersonRole::as_returning())
+                        .get_result(connection)
+                        .map_err(ApiError::taken(ErrorCode::PersonRoleAlreadyExists))
+                })
+            },
+            async move |state, role| {
+                let id = role.id;
+                tracing::info!(
+                    "{} created person role {id} ({})",
+                    caller.log_name(),
+                    LogName::person_role(id, sanitize(&role.name))
+                );
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadPersons),
+                    Notification::PersonRoleCreated(role.into_dto()),
+                );
+                (StatusCode::CREATED, Json(id)).into_response()
+            },
+        )
+        .await
 }
 
 /// Renames it. 400 for a blank name, 409 when another person role has it.
@@ -401,32 +416,35 @@ async fn update_role(
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidPersonRoleData));
     }
-    let role = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<PersonRole> {
-                find_role(connection, id)?;
-                if role_name_taken(connection, &wanted.name, Some(id))? {
-                    return Err(ApiError::conflict(ErrorCode::PersonRoleAlreadyExists));
-                }
-                diesel::update(person_roles::table.find(id))
-                    .set(person_roles::name.eq(&wanted.name))
-                    .returning(PersonRole::as_returning())
-                    .get_result(connection)
-                    .map_err(ApiError::taken(ErrorCode::PersonRoleAlreadyExists))
-            })
-        })
-        .await?;
-    tracing::info!(
-        "{} renamed person role {id} ({})",
-        caller.log_name(),
-        LogName::person_role(id, sanitize(&role.name))
-    );
-    state.hub.notify(
-        Audience::Permission(Permission::ReadPersons),
-        Notification::PersonRoleUpdated(role.into_dto()),
-    );
-    Ok(StatusCode::OK)
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<PersonRole> {
+                    find_role(connection, id)?;
+                    if role_name_taken(connection, &wanted.name, Some(id))? {
+                        return Err(ApiError::conflict(ErrorCode::PersonRoleAlreadyExists));
+                    }
+                    diesel::update(person_roles::table.find(id))
+                        .set(person_roles::name.eq(&wanted.name))
+                        .returning(PersonRole::as_returning())
+                        .get_result(connection)
+                        .map_err(ApiError::taken(ErrorCode::PersonRoleAlreadyExists))
+                })
+            },
+            async move |state, role| {
+                tracing::info!(
+                    "{} renamed person role {id} ({})",
+                    caller.log_name(),
+                    LogName::person_role(id, sanitize(&role.name))
+                );
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadPersons),
+                    Notification::PersonRoleUpdated(role.into_dto()),
+                );
+                StatusCode::OK
+            },
+        )
+        .await
 }
 
 /// The credits given in it go from every serie.
@@ -442,35 +460,38 @@ async fn update_role(
 )]
 async fn delete_role(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.allow(&state.features, Permission::DeletePersonRoles)?;
-    let (role, credits) = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<_> {
-                let role = find_role(connection, id)?;
-                let credits: Vec<(i64, i64)> = serie_persons::table
-                    .filter(serie_persons::person_role_id.eq(id))
-                    .select((serie_persons::serie_id, serie_persons::person_id))
-                    .load(connection)?;
-                diesel::delete(person_roles::table.find(id)).execute(connection)?;
-                Ok((role, credits))
-            })
-        })
-        .await?;
-    tracing::info!(
-        "{} deleted person role {id} ({})",
-        caller.log_name(),
-        LogName::person_role(id, sanitize(&role.name))
-    );
-    state.hub.notify(
-        Audience::Permission(Permission::ReadPersons),
-        Notification::PersonRoleDeleted(id),
-    );
-    // The series and persons that had credits in it lost them.
-    let series_ids: BTreeSet<i64> = credits.iter().map(|(serie, _)| *serie).collect();
-    let person_ids: BTreeSet<i64> = credits.iter().map(|(_, person)| *person).collect();
-    state.hub.series_updated(series_ids.into_iter().collect());
-    for person in person_ids {
-        state.hub.person_updated(person);
-    }
-    Ok(StatusCode::NO_CONTENT)
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<_> {
+                    let role = find_role(connection, id)?;
+                    let credits: Vec<(i64, i64)> = serie_persons::table
+                        .filter(serie_persons::person_role_id.eq(id))
+                        .select((serie_persons::serie_id, serie_persons::person_id))
+                        .load(connection)?;
+                    diesel::delete(person_roles::table.find(id)).execute(connection)?;
+                    Ok((role, credits))
+                })
+            },
+            async move |state, (role, credits)| {
+                tracing::info!(
+                    "{} deleted person role {id} ({})",
+                    caller.log_name(),
+                    LogName::person_role(id, sanitize(&role.name))
+                );
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadPersons),
+                    Notification::PersonRoleDeleted(id),
+                );
+                // The series and persons that had credits in it lost them.
+                let series_ids: BTreeSet<i64> = credits.iter().map(|(serie, _)| *serie).collect();
+                let person_ids: BTreeSet<i64> = credits.iter().map(|(_, person)| *person).collect();
+                state.hub.series_updated(series_ids.into_iter().collect());
+                for person in person_ids {
+                    state.hub.person_updated(person);
+                }
+                StatusCode::NO_CONTENT
+            },
+        )
+        .await
 }

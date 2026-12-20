@@ -60,7 +60,7 @@ async fn set_one(
             .find(|feature| format!("{feature:?}").eq_ignore_ascii_case(&key)),
     }
     .ok_or_else(|| ApiError::bad_request(ErrorCode::InvalidFeatureData))?;
-    set(&state, &caller, vec![Feature { key, value }]).await
+    set(state, caller, vec![Feature { key, value }]).await
 }
 
 /// None is changed when a key is no feature. Read by hand: a number that is no feature is `InvalidFeatureData`, not
@@ -91,33 +91,39 @@ async fn set_many(State(state): State<AppState>, caller: Caller, Json(wanted): J
             .ok_or_else(|| ApiError::bad_request(ErrorCode::InvalidFeatureData))?;
         features.push(Feature { key, value });
     }
-    set(&state, &caller, features).await
+    set(state, caller, features).await
 }
 
-async fn set(state: &AppState, caller: &Caller, wanted: Vec<Feature>) -> ApiResult<()> {
-    let _open = data_folder::open(state, DataFile::Features).await?;
-    let features = state.features.clone();
-    let requested = wanted.clone();
-    let changed = match tokio::task::spawn_blocking(move || features.set(&wanted)).await? {
-        Ok(changed) => changed,
-        Err(error) => {
-            tracing::error!(%error, "cannot write the features");
-            return Err(ApiError::internal());
-        }
-    };
-    for feature in requested {
-        tracing::info!(
-            "{} set feature {:?} enabled: {}",
-            caller.log_name(),
-            feature.key,
-            feature.value
-        );
-    }
-    for feature in changed {
-        state.hub.notify(
-            Audience::Permission(Permission::ReadFeatures),
-            Notification::FeatureModified(feature),
-        );
-    }
-    Ok(())
+async fn set(state: AppState, caller: Caller, wanted: Vec<Feature>) -> ApiResult<()> {
+    let work = state.clone();
+    state
+        .to_the_end(async move {
+            let state = work;
+            let _open = data_folder::open(&state, DataFile::Features).await?;
+            let features = state.features.clone();
+            let requested = wanted.clone();
+            let changed = match tokio::task::spawn_blocking(move || features.set(&wanted)).await? {
+                Ok(changed) => changed,
+                Err(error) => {
+                    tracing::error!(%error, "cannot write the features");
+                    return Err(ApiError::internal());
+                }
+            };
+            for feature in requested {
+                tracing::info!(
+                    "{} set feature {:?} enabled: {}",
+                    caller.log_name(),
+                    feature.key,
+                    feature.value
+                );
+            }
+            for feature in changed {
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadFeatures),
+                    Notification::FeatureModified(feature),
+                );
+            }
+            Ok(())
+        })
+        .await
 }

@@ -183,89 +183,92 @@ async fn edit_serie_volumes(
         caller.require(Permission::DeleteVolumes)?;
     }
     let visibility = caller.visibility;
-    let edited = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<Edited> {
-                if !is_visible(connection, visibility, serie_id)? {
-                    return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
-                }
-                let mut volumes: BTreeMap<i64, Volume> = of_serie(connection, serie_id)?
-                    .into_iter()
-                    .map(|volume| (volume.id, volume))
-                    .collect();
-                let mut edited = Edited::default();
-                let deleted: BTreeSet<i64> = edit.deleted.iter().copied().collect();
-                edited.deleted = deleted.iter().filter_map(|id| volumes.remove(id)).collect();
-
-                let mut changed = BTreeSet::new();
-                for change in edit.updated {
-                    let volume = volumes.get_mut(&change.id).ok_or_else(volume_not_found)?;
-                    let title = change.title.unwrap_or_else(|| volume.title.clone());
-                    let start_index = change.start_index.map_or(volume.start_index, i64::from);
-                    let end_index = change.end_index.map_or(volume.end_index, i64::from);
-                    if title != volume.title || start_index != volume.start_index || end_index != volume.end_index {
-                        volume.title = title;
-                        volume.start_index = start_index;
-                        volume.end_index = end_index;
-                        changed.insert(volume.id);
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<Edited> {
+                    if !is_visible(connection, visibility, serie_id)? {
+                        return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
                     }
-                }
+                    let mut volumes: BTreeMap<i64, Volume> = of_serie(connection, serie_id)?
+                        .into_iter()
+                        .map(|volume| (volume.id, volume))
+                        .collect();
+                    let mut edited = Edited::default();
+                    let deleted: BTreeSet<i64> = edit.deleted.iter().copied().collect();
+                    edited.deleted = deleted.iter().filter_map(|id| volumes.remove(id)).collect();
 
-                let created: Vec<Volume> = edit
-                    .created
-                    .into_iter()
-                    .map(|volume| Volume {
-                        id: 0,
-                        serie_id,
-                        start_index: i64::from(volume.start_index),
-                        end_index: i64::from(volume.end_index),
-                        title: volume.title,
-                    })
-                    .collect();
-                check(volumes.values().chain(&created))?;
+                    let mut changed = BTreeSet::new();
+                    for change in edit.updated {
+                        let volume = volumes.get_mut(&change.id).ok_or_else(volume_not_found)?;
+                        let title = change.title.unwrap_or_else(|| volume.title.clone());
+                        let start_index = change.start_index.map_or(volume.start_index, i64::from);
+                        let end_index = change.end_index.map_or(volume.end_index, i64::from);
+                        if title != volume.title || start_index != volume.start_index || end_index != volume.end_index {
+                            volume.title = title;
+                            volume.start_index = start_index;
+                            volume.end_index = end_index;
+                            changed.insert(volume.id);
+                        }
+                    }
 
-                let deleted_ids: Vec<i64> = edited.deleted.iter().map(|volume| volume.id).collect();
-                diesel::delete(volumes::table.filter(volumes::id.eq_any(deleted_ids))).execute(connection)?;
-                for id in changed {
-                    let volume = volumes.remove(&id).expect("changed volumes are of the serie");
-                    diesel::update(volumes::table.find(id))
-                        .set((
-                            volumes::title.eq(&volume.title),
-                            volumes::start_index.eq(volume.start_index),
-                            volumes::end_index.eq(volume.end_index),
-                        ))
-                        .execute(connection)?;
-                    edited.updated.push(volume);
-                }
-                for volume in created {
-                    edited.created.push(
-                        diesel::insert_into(volumes::table)
-                            .values((
-                                volumes::serie_id.eq(serie_id),
+                    let created: Vec<Volume> = edit
+                        .created
+                        .into_iter()
+                        .map(|volume| Volume {
+                            id: 0,
+                            serie_id,
+                            start_index: i64::from(volume.start_index),
+                            end_index: i64::from(volume.end_index),
+                            title: volume.title,
+                        })
+                        .collect();
+                    check(volumes.values().chain(&created))?;
+
+                    let deleted_ids: Vec<i64> = edited.deleted.iter().map(|volume| volume.id).collect();
+                    diesel::delete(volumes::table.filter(volumes::id.eq_any(deleted_ids))).execute(connection)?;
+                    for id in changed {
+                        let volume = volumes.remove(&id).expect("changed volumes are of the serie");
+                        diesel::update(volumes::table.find(id))
+                            .set((
+                                volumes::title.eq(&volume.title),
                                 volumes::start_index.eq(volume.start_index),
                                 volumes::end_index.eq(volume.end_index),
-                                volumes::title.eq(&volume.title),
                             ))
-                            .returning(Volume::as_returning())
-                            .get_result(connection)?,
-                    );
+                            .execute(connection)?;
+                        edited.updated.push(volume);
+                    }
+                    for volume in created {
+                        edited.created.push(
+                            diesel::insert_into(volumes::table)
+                                .values((
+                                    volumes::serie_id.eq(serie_id),
+                                    volumes::start_index.eq(volume.start_index),
+                                    volumes::end_index.eq(volume.end_index),
+                                    volumes::title.eq(&volume.title),
+                                ))
+                                .returning(Volume::as_returning())
+                                .get_result(connection)?,
+                        );
+                    }
+                    Ok(edited)
+                })
+            },
+            async move |state, edited| {
+                for volume in edited.deleted {
+                    log_deleted(&caller, &volume);
+                    notify_deleted(&state.hub, volume.id);
                 }
-                Ok(edited)
-            })
-        })
-        .await?;
-    for volume in edited.deleted {
-        log_deleted(&caller, &volume);
-        notify_deleted(&state.hub, volume.id);
-    }
-    for volume in edited.updated {
-        notify_changed(&state.hub, volume.into_dto(), false);
-    }
-    for volume in edited.created {
-        notify_changed(&state.hub, volume.into_dto(), true);
-    }
-    Ok(StatusCode::OK)
+                for volume in edited.updated {
+                    notify_changed(&state.hub, volume.into_dto(), false);
+                }
+                for volume in edited.created {
+                    notify_changed(&state.hub, volume.into_dto(), true);
+                }
+                StatusCode::OK
+            },
+        )
+        .await
 }
 
 #[utoipa::path(
@@ -306,43 +309,46 @@ async fn create(
 ) -> ApiResult<impl IntoResponse> {
     caller.allow(&state.features, Permission::WriteVolumes)?;
     let visibility = caller.visibility;
-    let volume = state
-        .db
-        .run(move |connection| {
-            // Two volumes saved at once would otherwise both pass the overlap check before either is stored.
-            connection.immediate_transaction(|connection| -> ApiResult<Volume> {
-                if !is_visible(connection, visibility, wanted.serie_id)? {
-                    return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
-                }
-                let mut volumes = of_serie(connection, wanted.serie_id)?;
-                volumes.push(Volume {
-                    id: 0,
-                    serie_id: wanted.serie_id,
-                    start_index: i64::from(wanted.start_index),
-                    end_index: i64::from(wanted.end_index),
-                    title: wanted.title,
-                });
-                check(&volumes)?;
-                let volume = volumes.pop().expect("pushed above");
-                Ok(diesel::insert_into(volumes::table)
-                    .values((
-                        volumes::serie_id.eq(volume.serie_id),
-                        volumes::start_index.eq(volume.start_index),
-                        volumes::end_index.eq(volume.end_index),
-                        volumes::title.eq(&volume.title),
-                    ))
-                    .returning(Volume::as_returning())
-                    .get_result(connection)?)
-            })
-        })
-        .await?;
-    let id = volume.id;
-    notify_changed(&state.hub, volume.into_dto(), true);
-    Ok((
-        StatusCode::CREATED,
-        [(header::LOCATION, format!("/api/volumes/{id}"))],
-        Json(id),
-    ))
+    state
+        .change(
+            move |connection| {
+                // Two volumes saved at once would otherwise both pass the overlap check before either is stored.
+                connection.immediate_transaction(|connection| -> ApiResult<Volume> {
+                    if !is_visible(connection, visibility, wanted.serie_id)? {
+                        return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
+                    }
+                    let mut volumes = of_serie(connection, wanted.serie_id)?;
+                    volumes.push(Volume {
+                        id: 0,
+                        serie_id: wanted.serie_id,
+                        start_index: i64::from(wanted.start_index),
+                        end_index: i64::from(wanted.end_index),
+                        title: wanted.title,
+                    });
+                    check(&volumes)?;
+                    let volume = volumes.pop().expect("pushed above");
+                    Ok(diesel::insert_into(volumes::table)
+                        .values((
+                            volumes::serie_id.eq(volume.serie_id),
+                            volumes::start_index.eq(volume.start_index),
+                            volumes::end_index.eq(volume.end_index),
+                            volumes::title.eq(&volume.title),
+                        ))
+                        .returning(Volume::as_returning())
+                        .get_result(connection)?)
+                })
+            },
+            async move |state, volume| {
+                let id = volume.id;
+                notify_changed(&state.hub, volume.into_dto(), true);
+                (
+                    StatusCode::CREATED,
+                    [(header::LOCATION, format!("/api/volumes/{id}"))],
+                    Json(id),
+                )
+            },
+        )
+        .await
 }
 
 /// 404 for a volume of a hidden serie, 400 for a range refused.
@@ -365,31 +371,34 @@ async fn update(
 ) -> ApiResult<StatusCode> {
     caller.allow(&state.features, Permission::WriteVolumes)?;
     let visibility = caller.visibility;
-    let volume = state
-        .db
-        .run(move |connection| {
-            // Like create, the overlap check has to see the volumes saved at the same time.
-            connection.immediate_transaction(|connection| -> ApiResult<Volume> {
-                let mut volume = find_visible(connection, visibility, id)?;
-                volume.start_index = i64::from(wanted.start_index);
-                volume.end_index = i64::from(wanted.end_index);
-                volume.title = wanted.title;
-                let mut volumes = of_serie(connection, volume.serie_id)?;
-                volumes.retain(|other| other.id != id);
-                check(volumes.iter().chain([&volume]))?;
-                diesel::update(volumes::table.find(id))
-                    .set((
-                        volumes::title.eq(&volume.title),
-                        volumes::start_index.eq(volume.start_index),
-                        volumes::end_index.eq(volume.end_index),
-                    ))
-                    .execute(connection)?;
-                Ok(volume)
-            })
-        })
-        .await?;
-    notify_changed(&state.hub, volume.into_dto(), false);
-    Ok(StatusCode::OK)
+    state
+        .change(
+            move |connection| {
+                // Like create, the overlap check has to see the volumes saved at the same time.
+                connection.immediate_transaction(|connection| -> ApiResult<Volume> {
+                    let mut volume = find_visible(connection, visibility, id)?;
+                    volume.start_index = i64::from(wanted.start_index);
+                    volume.end_index = i64::from(wanted.end_index);
+                    volume.title = wanted.title;
+                    let mut volumes = of_serie(connection, volume.serie_id)?;
+                    volumes.retain(|other| other.id != id);
+                    check(volumes.iter().chain([&volume]))?;
+                    diesel::update(volumes::table.find(id))
+                        .set((
+                            volumes::title.eq(&volume.title),
+                            volumes::start_index.eq(volume.start_index),
+                            volumes::end_index.eq(volume.end_index),
+                        ))
+                        .execute(connection)?;
+                    Ok(volume)
+                })
+            },
+            async move |state, volume| {
+                notify_changed(&state.hub, volume.into_dto(), false);
+                StatusCode::OK
+            },
+        )
+        .await
 }
 
 /// Its chapters are kept. 404 for a volume of a hidden serie.
@@ -406,17 +415,20 @@ async fn update(
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.allow(&state.features, Permission::DeleteVolumes)?;
     let visibility = caller.visibility;
-    let volume = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<Volume> {
-                let volume = find_visible(connection, visibility, id)?;
-                diesel::delete(volumes::table.find(id)).execute(connection)?;
-                Ok(volume)
-            })
-        })
-        .await?;
-    log_deleted(&caller, &volume);
-    notify_deleted(&state.hub, id);
-    Ok(StatusCode::NO_CONTENT)
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<Volume> {
+                    let volume = find_visible(connection, visibility, id)?;
+                    diesel::delete(volumes::table.find(id)).execute(connection)?;
+                    Ok(volume)
+                })
+            },
+            async move |state, volume| {
+                log_deleted(&caller, &volume);
+                notify_deleted(&state.hub, id);
+                StatusCode::NO_CONTENT
+            },
+        )
+        .await
 }

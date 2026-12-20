@@ -88,14 +88,14 @@ pub async fn create(
 }
 
 /// Metadata, tags, alternative titles, a manual age rating, and while the `RelatedSeries` feature is on its relations
-/// and similar series. Tags hidden from the editor stay; credits naming an unknown person or role are dropped. Unless
-/// rated by hand, it is rerated from its tags and library, hidden from the editor or not.
+/// and similar series. Tags and a library hidden from the editor stay; credits naming an unknown person or role are
+/// dropped. Unless rated by hand, it is rerated from its tags and library, hidden from the editor or not.
 #[utoipa::path(
     put,
     path = "/api/series/{id}",
     operation_id = "series_update",
     tag = "series",
-    description = "Metadata, tags, alternative titles, a manual age rating, and while the `RelatedSeries` feature is on its relations and similar series. Tags hidden from the editor stay; credits naming an unknown person or role are dropped. Unless rated by hand, it is rerated from its tags and library, hidden from the editor or not.",
+    description = "Metadata, tags, alternative titles, a manual age rating, and while the `RelatedSeries` feature is on its relations and similar series. Tags and a library hidden from the editor stay; credits naming an unknown person or role are dropped. Unless rated by hand, it is rerated from its tags and library, hidden from the editor or not.",
     params(("id" = i64, Path)),
     request_body = SerieUpdateDto,
     responses((status = 204)),
@@ -159,14 +159,19 @@ fn store_update(
     update_links: bool,
 ) -> ApiResult<Vec<i64>> {
     let now = Utc::now();
-    let library_id = match update.library_id {
-        Some(library) => visible_libraries(visibility)
-            .filter(libraries::id.eq(library))
-            .select(libraries::id)
-            .first::<i64>(connection)
-            .optional()?,
-        None => None,
-    };
+    let previous: Option<i64> = visible_series(visibility)
+        .filter(series::id.eq(id))
+        .select(series::library_id)
+        .first(connection)?;
+    let visible: Vec<i64> = visible_libraries(visibility)
+        .filter(libraries::id.eq_any(update.library_id.into_iter().chain(previous)))
+        .select(libraries::id)
+        .load(connection)?;
+    // The editor was shown no library in place of a hidden one, so giving none back does not remove it.
+    let library_id = update
+        .library_id
+        .filter(|library| visible.contains(library))
+        .or(previous.filter(|library| !visible.contains(library)));
     diesel::update(series::table.find(id))
         .set((
             series::title.eq(&update.title),

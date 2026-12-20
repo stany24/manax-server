@@ -362,3 +362,54 @@ async fn library_events_follow_its_age_rating() {
     let deleted = vec![format!("LibraryDeleted {library}"), "SerieUpdated null".to_owned()];
     assert_eq!(step(&mut kid, &mut adult).await, (deleted.clone(), deleted));
 }
+
+#[tokio::test]
+async fn saving_a_serie_keeps_a_library_hidden_from_the_editor() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await.access_token;
+    let hidden = server.add_library("Adult").await;
+    let shown: i64 = server
+        .call(
+            Method::POST,
+            "/api/libraries",
+            Some(&owner),
+            Some(json!({ "name": "Shown" })),
+        )
+        .await
+        .json();
+    let serie = server.add_serie("Serie", None).await;
+    server.put_in_library(serie, hidden).await;
+    let permissions = [
+        Permission::ReadSeries,
+        Permission::WriteSeries,
+        Permission::ReadLibraries,
+    ];
+    server.add_user("editor", PASSWORD, "Teen", &permissions).await;
+    let token = server.sign_in("editor", PASSWORD).await.access_token;
+    let uri = format!("/api/series/{serie}");
+    // Rated by hand: its library would hide it along otherwise.
+    let save = async |library: Value| {
+        let body = json!({
+            "title": "Renamed", "status": 0, "tagIds": [], "persons": [],
+            "isAgeRatingManual": true, "libraryId": library
+        });
+        let answer = server.call(Method::PUT, &uri, Some(&token), Some(body)).await;
+        assert_eq!(answer.status, StatusCode::OK);
+    };
+
+    save(Value::Null).await;
+    let seen: Value = server.call(Method::GET, &uri, Some(&token), None).await.json();
+    assert_eq!(seen["libraryId"], Value::Null);
+    assert_eq!(server.library_of(serie).await, Some(hidden));
+    // Named without being shown: as one that does not exist.
+    save(json!(hidden)).await;
+    assert_eq!(server.library_of(serie).await, Some(hidden));
+
+    save(json!(shown)).await;
+    assert_eq!(server.library_of(serie).await, Some(shown));
+    save(json!(hidden)).await;
+    assert_eq!(server.library_of(serie).await, None, "cannot be put in a hidden one");
+    save(json!(shown)).await;
+    save(Value::Null).await;
+    assert_eq!(server.library_of(serie).await, None);
+}

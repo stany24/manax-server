@@ -142,6 +142,24 @@ async fn login(
     Ok(Json(result(tokens, user.into_dto())))
 }
 
+/// Refuses a password replaced while it was being checked: what was given is no longer right, and the sessions it opened
+/// have ended. In the immediate transaction using the answer, so that it holds until then.
+fn still_current(connection: &mut SqliteConnection, user: &User) -> ApiResult<()> {
+    let current: Option<String> = users::table
+        .find(user.id)
+        .select(users::password_hash)
+        .first(connection)
+        .optional()?;
+    if current.as_ref() == Some(&user.password_hash) {
+        return Ok(());
+    }
+    tracing::warn!(
+        "Password of {} refused: replaced while it was being checked",
+        LogName::user(user.id, sanitize(&user.username))
+    );
+    Err(ApiError::unauthorized(ErrorCode::BadCredentials))
+}
+
 /// Opens the session of a user who gave the right password.
 fn signed_in(
     connection: &mut Connection,
@@ -150,18 +168,22 @@ fn signed_in(
     right: Right,
     origin: &str,
 ) -> ApiResult<(TokenPair, User)> {
-    right.settle(connection)?;
     let now = Utc::now();
-    diesel::update(users::table.find(user.id))
-        .set(users::last_login.eq(now))
-        .execute(connection)?;
+    let pair = connection.immediate_transaction(|connection| -> ApiResult<TokenPair> {
+        still_current(connection, &user)?;
+        right.settle(connection)?;
+        diesel::update(users::table.find(user.id))
+            .set(users::last_login.eq(now))
+            .execute(connection)?;
+        Ok(tokens.sign_in(connection, user.id)?)
+    })?;
     user.last_login = Some(now);
     tracing::info!(
         "User {} logged in successfully from {}",
         LogName::user(user.id, sanitize(&user.username)),
         LogName::address(origin)
     );
-    Ok((tokens.sign_in(connection, user.id)?, user))
+    Ok((pair, user))
 }
 
 /// Whether the server has no user yet, so can be claimed.
@@ -484,11 +506,15 @@ async fn change_password(
     state
         .change(
             move |connection| -> ApiResult<(TokenPair, User)> {
-                diesel::update(users::table.find(user.id))
-                    .set(users::password_hash.eq(&hash))
-                    .execute(connection)?;
-                tokens.sign_out_user(connection, user.id)?;
-                Ok((tokens.sign_in(connection, user.id)?, user))
+                let pair = connection.immediate_transaction(|connection| -> ApiResult<TokenPair> {
+                    still_current(connection, &user)?;
+                    diesel::update(users::table.find(user.id))
+                        .set(users::password_hash.eq(&hash))
+                        .execute(connection)?;
+                    tokens.sign_out_user(connection, user.id)?;
+                    Ok(tokens.sign_in(connection, user.id)?)
+                })?;
+                Ok((pair, user))
             },
             async move |state, (tokens, user)| {
                 state.hub.disconnect_user(user.id);

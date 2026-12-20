@@ -438,6 +438,13 @@ async fn connections_close_when_headers_are_late() {
         .unwrap();
     closed(stream).await;
 
+    // Not enough to tell HTTP/1 from HTTP/2: nothing, then the start of the HTTP/2 preface.
+    for start in [b"".as_slice(), b"P", b"PRI * HT"] {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream.write_all(start).await.unwrap();
+        assert!(closed(stream).await.is_empty());
+    }
+
     // Kept alive after an answer, then idle.
     let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
     stream
@@ -450,4 +457,28 @@ async fn connections_close_when_headers_are_late() {
         "{}",
         String::from_utf8_lossy(&answer)
     );
+}
+
+/// The listener reads the first bytes to tell the version: HTTP/2 goes on from them, however they are cut.
+#[tokio::test]
+async fn http_2_is_told_from_a_preface_in_pieces() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = Server::start().await;
+    let mut stream = tokio::net::TcpStream::connect(server.listen().await).await.unwrap();
+    stream.set_nodelay(true).unwrap();
+    // The last piece ends with the empty SETTINGS frame of the client.
+    for piece in [
+        b"PRI * HT".as_slice(),
+        b"TP/2.0\r\n\r\nSM",
+        b"\r\n\r\n\0\0\0\x04\0\0\0\0\0",
+    ] {
+        stream.write_all(piece).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut header = [0; 9];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut header))
+        .await
+        .expect("answered")
+        .unwrap();
+    assert_eq!(header[3], 4, "a SETTINGS frame: {header:?}");
 }

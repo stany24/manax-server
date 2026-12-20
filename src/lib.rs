@@ -23,6 +23,7 @@ pub mod settings;
 pub mod state;
 pub mod storage;
 pub mod visibility;
+pub mod web;
 
 pub use routes::router;
 pub use state::AppState;

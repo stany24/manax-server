@@ -1,5 +1,5 @@
 mod age_ratings;
-mod auth;
+pub(crate) mod auth;
 mod backup;
 pub(crate) mod chapters;
 mod features;
@@ -70,6 +70,7 @@ pub fn router(state: AppState) -> Router {
         .merge(issues::routes())
         .merge(stats::routes())
         .merge(opds::routes())
+        .merge(crate::web::routes(state.clone()))
         .merge(docs(development));
     let routes = pipeline::time_limit(routes, pipeline::REQUEST_TIMEOUT)
         .merge(pipeline::time_limit(uploads::routes(), UPLOAD_TIMEOUT))

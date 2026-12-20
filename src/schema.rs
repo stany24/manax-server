@@ -70,6 +70,7 @@ diesel::table! {
         previous_token_hash -> Nullable<Text>,
         created -> TimestamptzSqlite,
         expiry -> TimestamptzSqlite,
+        kind -> Integer,
     }
 }
 

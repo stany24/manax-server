@@ -1,0 +1,68 @@
+msgid ""
+msgstr ""
+"Language: fr\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Home"
+msgstr "Accueil"
+
+msgid "Sign in"
+msgstr "Se connecter"
+
+msgid "Sign out"
+msgstr "Se déconnecter"
+
+msgid "Username"
+msgstr "Nom d'utilisateur"
+
+msgid "Password"
+msgstr "Mot de passe"
+
+msgid "Wrong username or password."
+msgstr "Nom d'utilisateur ou mot de passe incorrect."
+
+msgid "Too many attempts. Try again later."
+msgstr "Trop de tentatives. Réessayez plus tard."
+
+msgid "Set the server up with the desktop client first."
+msgstr "Configurez d'abord le serveur avec le client de bureau."
+
+msgid "Signed in as"
+msgstr "Connecté en tant que"
+
+msgid "Nothing here yet."
+msgstr "Rien ici pour l'instant."
+
+msgid "Main navigation"
+msgstr "Navigation principale"
+
+msgid "Forbidden"
+msgstr "Accès interdit"
+
+msgid "You may not open this page."
+msgstr "Vous n'avez pas le droit d'ouvrir cette page."
+
+msgid "Page not found"
+msgstr "Page introuvable"
+
+msgid "This page does not exist, or you may not see it."
+msgstr "Cette page n'existe pas, ou vous n'avez pas le droit de la voir."
+
+msgid "Too many requests"
+msgstr "Trop de requêtes"
+
+msgid "Try again in a moment."
+msgstr "Réessayez dans un instant."
+
+msgid "Something went wrong"
+msgstr "Une erreur est survenue"
+
+msgid "The server could not answer. Try again later."
+msgstr "Le serveur n'a pas pu répondre. Réessayez plus tard."
+
+msgid "Request refused"
+msgstr "Requête refusée"
+
+msgid "The request could not be used."
+msgstr "La requête n'a pas pu être traitée."

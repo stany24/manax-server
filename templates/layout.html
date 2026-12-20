@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="{{ lang.code() }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"[45]..","swap":true,"error":true},{"code":"...","swap":false}]}'>
+<title>{{ title }} · Manax</title>
+<link rel="stylesheet" href="{{ css }}">
+<script src="{{ htmx }}" defer></script>
+</head>
+<body hx-boost="true" hx-target="#content" hx-swap="innerHTML show:window:top" hx-push-url="true">
+<header class="bar">
+  <a class="brand" href="/web">Manax</a>
+  {% if let Some(name) = username %}
+  <nav aria-label="{{ lang.t("Main navigation") }}">
+    <a href="/web">{{ lang.t("Home") }}</a>
+  </nav>
+  <form class="signout" method="post" action="/web/logout" hx-boost="false">
+    <span class="who">{{ name }}</span>
+    <button type="submit">{{ lang.t("Sign out") }}</button>
+  </form>
+  {% endif %}
+</header>
+<main id="content">{{ content|safe }}</main>
+</body>
+</html>

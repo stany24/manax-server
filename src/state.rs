@@ -38,8 +38,9 @@ pub struct AppState {
     pub page_indexes: Arc<PageIndexes>,
     /// Held by anything writing in the folder of a serie.
     pub serie_folders: SerieFolders,
-    /// The changes of series folders under way, some left by a request dropped: waited for before the server stops.
-    pub serie_changes: TaskTracker,
+    /// The changes under way, some left by a request dropped (see [`crate::changes`]): waited for before the server
+    /// stops.
+    pub changes: TaskTracker,
     /// The save point deletion running, if any.
     pub save_point_deletions: SavePointDeletions,
     /// Held while the poster of a person is written or deleted, by person: they have no serie folder.
@@ -75,7 +76,7 @@ impl AppState {
             limits,
             page_indexes: Arc::default(),
             serie_folders: SerieFolders::default(),
-            serie_changes: TaskTracker::new(),
+            changes: TaskTracker::new(),
             person_posters: IdLocks::default(),
             save_point_deletions: SavePointDeletions::default(),
         }

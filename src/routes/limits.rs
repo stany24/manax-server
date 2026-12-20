@@ -46,23 +46,29 @@ async fn read(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<S
 )]
 async fn write(State(state): State<AppState>, caller: Caller, Json(wanted): Json<ServerLimitsDto>) -> ApiResult<()> {
     caller.require_owner(&state).await?;
-    let _open = data_folder::open(&state, DataFile::Limits).await?;
-    let limits = state.limits.clone();
-    match tokio::task::spawn_blocking(move || limits.overwrite(wanted)).await? {
-        Ok(_) => {}
-        Err(SettingsError::Invalid(error)) => {
-            tracing::warn!(%error, "limits refused");
-            return Err(ApiError::bad_request(ErrorCode::InvalidSettings));
-        }
-        Err(SettingsError::Io(error)) => {
-            tracing::error!(%error, "cannot write the limits");
-            return Err(ApiError::internal());
-        }
-    }
-    state.pages.set_per_minute(wanted.pages_per_minute);
-    let json = serde_json::to_string(&wanted).unwrap_or_default();
-    tracing::info!("{} changed the server limits to {json}", caller.log_name());
-    Ok(())
+    let work = state.clone();
+    state
+        .to_the_end(async move {
+            let state = work;
+            let _open = data_folder::open(&state, DataFile::Limits).await?;
+            let limits = state.limits.clone();
+            match tokio::task::spawn_blocking(move || limits.overwrite(wanted)).await? {
+                Ok(_) => {}
+                Err(SettingsError::Invalid(error)) => {
+                    tracing::warn!(%error, "limits refused");
+                    return Err(ApiError::bad_request(ErrorCode::InvalidSettings));
+                }
+                Err(SettingsError::Io(error)) => {
+                    tracing::error!(%error, "cannot write the limits");
+                    return Err(ApiError::internal());
+                }
+            }
+            state.pages.set_per_minute(wanted.pages_per_minute);
+            let json = serde_json::to_string(&wanted).unwrap_or_default();
+            tracing::info!("{} changed the server limits to {json}", caller.log_name());
+            Ok(())
+        })
+        .await
 }
 
 /// What a new password must satisfy.

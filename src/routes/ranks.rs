@@ -104,28 +104,31 @@ async fn create(
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidRankData));
     }
-    let rank = state
-        .db
-        .run(move |connection| -> ApiResult<Rank> {
-            diesel::insert_into(ranks::table)
-                .values((ranks::value.eq(i64::from(wanted.value)), ranks::name.eq(&wanted.name)))
-                .returning(Rank::as_returning())
-                .get_result(connection)
-                .map_err(ApiError::taken(ErrorCode::RankAlreadyExists))
-        })
-        .await?;
-    let id = rank.id;
-    tracing::info!(
-        "{} created rank {id} ({}, {})",
-        caller.log_name(),
-        LogName::rank(id, sanitize(&rank.name)),
-        rank.value
-    );
-    state.hub.notify(
-        Audience::Permission(Permission::ReadRanks),
-        Notification::RankCreated(rank.into_dto()),
-    );
-    Ok((StatusCode::CREATED, Json(id)))
+    state
+        .change(
+            move |connection| -> ApiResult<Rank> {
+                diesel::insert_into(ranks::table)
+                    .values((ranks::value.eq(i64::from(wanted.value)), ranks::name.eq(&wanted.name)))
+                    .returning(Rank::as_returning())
+                    .get_result(connection)
+                    .map_err(ApiError::taken(ErrorCode::RankAlreadyExists))
+            },
+            async move |state, rank| {
+                let id = rank.id;
+                tracing::info!(
+                    "{} created rank {id} ({}, {})",
+                    caller.log_name(),
+                    LogName::rank(id, sanitize(&rank.name)),
+                    rank.value
+                );
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadRanks),
+                    Notification::RankCreated(rank.into_dto()),
+                );
+                (StatusCode::CREATED, Json(id))
+            },
+        )
+        .await
 }
 
 /// 404 for an unknown rank, 400 for a blank name, 409 when the name or value is taken.
@@ -147,33 +150,36 @@ async fn update(
     Json(wanted): Json<RankUpdateDto>,
 ) -> ApiResult<StatusCode> {
     caller.allow(&state.features, Permission::WriteRanks)?;
-    let rank = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<Rank> {
-                find(connection, id)?;
-                if !wanted.is_valid() {
-                    return Err(ApiError::bad_request(ErrorCode::InvalidRankData));
-                }
-                diesel::update(ranks::table.find(id))
-                    .set((ranks::value.eq(i64::from(wanted.value)), ranks::name.eq(&wanted.name)))
-                    .returning(Rank::as_returning())
-                    .get_result(connection)
-                    .map_err(ApiError::taken(ErrorCode::RankAlreadyExists))
-            })
-        })
-        .await?;
-    tracing::info!(
-        "{} updated rank {id} ({}, {})",
-        caller.log_name(),
-        LogName::rank(id, sanitize(&rank.name)),
-        rank.value
-    );
-    state.hub.notify(
-        Audience::Permission(Permission::ReadRanks),
-        Notification::RankUpdated(rank.into_dto()),
-    );
-    Ok(StatusCode::OK)
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<Rank> {
+                    find(connection, id)?;
+                    if !wanted.is_valid() {
+                        return Err(ApiError::bad_request(ErrorCode::InvalidRankData));
+                    }
+                    diesel::update(ranks::table.find(id))
+                        .set((ranks::value.eq(i64::from(wanted.value)), ranks::name.eq(&wanted.name)))
+                        .returning(Rank::as_returning())
+                        .get_result(connection)
+                        .map_err(ApiError::taken(ErrorCode::RankAlreadyExists))
+                })
+            },
+            async move |state, rank| {
+                tracing::info!(
+                    "{} updated rank {id} ({}, {})",
+                    caller.log_name(),
+                    LogName::rank(id, sanitize(&rank.name)),
+                    rank.value
+                );
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadRanks),
+                    Notification::RankUpdated(rank.into_dto()),
+                );
+                StatusCode::OK
+            },
+        )
+        .await
 }
 
 /// What becomes of the series users gave the rank: removed from their ranking, or moved to the rank just above or below
@@ -201,60 +207,63 @@ async fn delete(
         Some("MoveBelow") => RankDeletionAction::MoveBelow,
         Some(_) => return Err(ApiError::for_status(StatusCode::BAD_REQUEST)),
     };
-    let (rank, target, moved) = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<(Rank, Option<Rank>, usize)> {
-                let rank = find(connection, id)?;
-                let target = match action {
-                    RankDeletionAction::Remove => None,
-                    RankDeletionAction::MoveAbove => ranks::table
-                        .filter(ranks::value.gt(rank.value))
-                        .order(ranks::value.asc())
-                        .select(Rank::as_select())
-                        .first(connection)
-                        .optional()?,
-                    RankDeletionAction::MoveBelow => ranks::table
-                        .filter(ranks::value.lt(rank.value))
-                        .order(ranks::value.desc())
-                        .select(Rank::as_select())
-                        .first(connection)
-                        .optional()?,
-                };
-                if action != RankDeletionAction::Remove && target.is_none() {
-                    return Err(ApiError::bad_request(ErrorCode::NoRankToMoveTo));
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<(Rank, Option<Rank>, usize)> {
+                    let rank = find(connection, id)?;
+                    let target = match action {
+                        RankDeletionAction::Remove => None,
+                        RankDeletionAction::MoveAbove => ranks::table
+                            .filter(ranks::value.gt(rank.value))
+                            .order(ranks::value.asc())
+                            .select(Rank::as_select())
+                            .first(connection)
+                            .optional()?,
+                        RankDeletionAction::MoveBelow => ranks::table
+                            .filter(ranks::value.lt(rank.value))
+                            .order(ranks::value.desc())
+                            .select(Rank::as_select())
+                            .first(connection)
+                            .optional()?,
+                    };
+                    if action != RankDeletionAction::Remove && target.is_none() {
+                        return Err(ApiError::bad_request(ErrorCode::NoRankToMoveTo));
+                    }
+                    // Every user's series move, those hidden from the caller too. The rest go with the rank (cascade).
+                    let moved = match &target {
+                        Some(target) => diesel::update(user_ranks::table.filter(user_ranks::rank_id.eq(id)))
+                            .set(user_ranks::rank_id.eq(target.id))
+                            .execute(connection)?,
+                        None => 0,
+                    };
+                    diesel::delete(ranks::table.find(id)).execute(connection)?;
+                    Ok((rank, target, moved))
+                })
+            },
+            async move |state, (rank, target, moved)| {
+                match target {
+                    None => tracing::info!(
+                        "{} deleted rank {id} ({})",
+                        caller.log_name(),
+                        LogName::rank(id, sanitize(&rank.name))
+                    ),
+                    Some(target) => tracing::info!(
+                        "{} deleted rank {id} ({}), {moved} series moved to rank {} ({})",
+                        caller.log_name(),
+                        LogName::rank(id, sanitize(&rank.name)),
+                        target.id,
+                        LogName::rank(target.id, sanitize(&target.name))
+                    ),
                 }
-                // Every user's series move, those hidden from the caller too. The rest go with the rank (cascade).
-                let moved = match &target {
-                    Some(target) => diesel::update(user_ranks::table.filter(user_ranks::rank_id.eq(id)))
-                        .set(user_ranks::rank_id.eq(target.id))
-                        .execute(connection)?,
-                    None => 0,
-                };
-                diesel::delete(ranks::table.find(id)).execute(connection)?;
-                Ok((rank, target, moved))
-            })
-        })
-        .await?;
-    match target {
-        None => tracing::info!(
-            "{} deleted rank {id} ({})",
-            caller.log_name(),
-            LogName::rank(id, sanitize(&rank.name))
-        ),
-        Some(target) => tracing::info!(
-            "{} deleted rank {id} ({}), {moved} series moved to rank {} ({})",
-            caller.log_name(),
-            LogName::rank(id, sanitize(&rank.name)),
-            target.id,
-            LogName::rank(target.id, sanitize(&target.name))
-        ),
-    }
-    state.hub.notify(
-        Audience::Permission(Permission::ReadRanks),
-        Notification::RankDeleted(id),
-    );
-    Ok(StatusCode::NO_CONTENT)
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadRanks),
+                    Notification::RankDeleted(id),
+                );
+                StatusCode::NO_CONTENT
+            },
+        )
+        .await
 }
 
 /// The ranks the caller gave series they may see.

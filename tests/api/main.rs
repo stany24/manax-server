@@ -5,6 +5,7 @@ mod age_ratings;
 mod auth;
 mod backup;
 mod categories;
+mod changes;
 mod chapter_uploads;
 mod chapters;
 mod client;

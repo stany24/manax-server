@@ -104,7 +104,7 @@ async fn serve(database: Database, config: Config) -> ExitCode {
     };
     tracing::info!(%listen, "listening");
     let trusted = state.config.trusted_proxies.clone();
-    let changes = state.serie_changes.clone();
+    let changes = state.changes.clone();
     let code = serve_until_stopped(listener, router(state), trusted, changes).await;
     stop_backup.cancel();
     if let Err(error) = backup.await {
@@ -113,7 +113,7 @@ async fn serve(database: Database, config: Config) -> ExitCode {
     code
 }
 
-/// `changes` are those of the series folders, waited for too: one may outlive its request.
+/// `changes` are waited for too: one may outlive its request.
 async fn serve_until_stopped(
     listener: tokio::net::TcpListener,
     app: Router,
@@ -141,7 +141,7 @@ async fn serve_until_stopped(
     };
     changes.close();
     if tokio::time::timeout_at(deadline, changes.wait()).await.is_err() {
-        tracing::warn!("changes of series still running at the shutdown timeout");
+        tracing::warn!("changes still running at the shutdown timeout");
     }
     code
 }

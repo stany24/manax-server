@@ -1,7 +1,7 @@
 //! Changing what the folder of a serie holds: its chapters, its images, the folder itself. Each change goes from the held
 //! folder to the last event, in this order: the row and the file, the issues, the event of what changed, then
 //! [`serie_changed`]. Once started it runs to its end, even when the client gives up and its request is dropped
-//! ([`to_the_end`]). What is refused whatever the folder holds (an invalid archive) is refused before it is held.
+//! ([`AppState::to_the_end`]). What is refused whatever the folder holds (an invalid archive) is refused before it is held.
 
 use std::future::Future;
 use std::io::Cursor;
@@ -31,98 +31,90 @@ use crate::storage::serie_files::SerieLocation;
 use crate::storage::{SERIE_FOLDER_WAIT, SerieFolder};
 use crate::visibility::{Visibility, visible_serie_ids, visible_series};
 
-/// Runs the work in a task the request waits for: dropping the request does not stop it, and the server waits for it
-/// before it stops.
-async fn to_the_end<T: Send + 'static>(
-    state: &AppState,
-    work: impl Future<Output = ApiResult<T>> + Send + 'static,
-) -> ApiResult<T> {
-    state.serie_changes.spawn(work).await?
-}
-
-/// Holds the folder of the serie (503 `ServerBusy` while another does), then runs the change [`to_the_end`].
+/// Holds the folder of the serie (503 `ServerBusy` while another does), then runs the change [to its end](AppState::to_the_end).
 async fn change<T, F>(state: &AppState, serie_id: i64, change: impl FnOnce(AppState, SerieFolder) -> F) -> ApiResult<T>
 where
     T: Send + 'static,
     F: Future<Output = ApiResult<T>> + Send + 'static,
 {
     let held = state.serie_folders.hold(serie_id).await?;
-    to_the_end(state, change(state.clone(), held)).await
+    state.to_the_end(change(state.clone(), held)).await
 }
 
 /// Creates the serie and its folder. Returns its id.
 pub(crate) async fn create(state: &AppState, caller: &Caller, title: String, save_point: i64) -> ApiResult<i64> {
     let (work, caller) = (state.clone(), caller.clone());
-    to_the_end(state, async move {
-        let state = work;
-        let id = state
-            .db
-            .run({
-                let title = title.clone();
-                move |connection| -> ApiResult<i64> {
-                    let now = Utc::now();
-                    let inserted = diesel::insert_into(series::table)
-                        .values((
-                            series::save_point_id.eq(save_point),
-                            series::title.eq(&title),
-                            series::description.eq(""),
-                            series::status.eq(Status::Ongoing as i32),
-                            series::creation.eq(now),
-                            series::last_modification.eq(now),
-                        ))
-                        .returning(series::id)
-                        .get_result(connection);
-                    match inserted {
-                        Ok(id) => Ok(id),
-                        // Its save point was deleted since it was chosen.
-                        Err(diesel::result::Error::DatabaseError(
-                            diesel::result::DatabaseErrorKind::ForeignKeyViolation,
-                            _,
-                        )) => Err(ApiError::bad_request(ErrorCode::NoSavePointAvailable)),
-                        Err(error) => Err(error.into()),
-                    }
-                }
-            })
-            .await?;
-
-        // Made where the serie is once its folder is held: it may have been moved off a save point being deleted.
-        let Some(folder) = state.serie_folders.try_acquire(id, SERIE_FOLDER_WAIT).await else {
-            // Undone, so that trying again does not create it twice.
-            state
+    state
+        .to_the_end(async move {
+            let state = work;
+            let id = state
                 .db
-                .run(move |connection| -> ApiResult<usize> {
-                    Ok(diesel::delete(series::table.find(id)).execute(connection)?)
+                .run({
+                    let title = title.clone();
+                    move |connection| -> ApiResult<i64> {
+                        let now = Utc::now();
+                        let inserted = diesel::insert_into(series::table)
+                            .values((
+                                series::save_point_id.eq(save_point),
+                                series::title.eq(&title),
+                                series::description.eq(""),
+                                series::status.eq(Status::Ongoing as i32),
+                                series::creation.eq(now),
+                                series::last_modification.eq(now),
+                            ))
+                            .returning(series::id)
+                            .get_result(connection);
+                        match inserted {
+                            Ok(id) => Ok(id),
+                            // Its save point was deleted since it was chosen.
+                            Err(diesel::result::Error::DatabaseError(
+                                diesel::result::DatabaseErrorKind::ForeignKeyViolation,
+                                _,
+                            )) => Err(ApiError::bad_request(ErrorCode::NoSavePointAvailable)),
+                            Err(error) => Err(error.into()),
+                        }
+                    }
                 })
                 .await?;
-            return Err(ApiError::busy());
-        };
-        // Held to the end of the creation.
-        let created = state
-            .db
-            .run(move |connection| -> ApiResult<_> {
-                // Whatever its rating: the caller just made it.
-                match folder.locate(connection, Visibility::Everything) {
-                    Ok(serie) => Ok(Some(serie)),
-                    Err(error) if error.code == ErrorCode::SerieDoesNotExist => Ok(None),
-                    Err(error) => Err(error),
-                }
-            })
-            .await?;
-        if let Some(serie) = &created
-            && let Err(error) = serie.create_folder().await
-        {
-            tracing::error!(serie = id, %error, "creating the serie folder failed");
-        }
 
-        tracing::info!(
-            "{} created serie {id} ({}) on save point {save_point}",
-            caller.log_name(),
-            LogName::serie(id, sanitize(&title))
-        );
-        serie_changed(&state, SerieChange::Created(id)).await;
-        Ok(id)
-    })
-    .await
+            // Made where the serie is once its folder is held: it may have been moved off a save point being deleted.
+            let Some(folder) = state.serie_folders.try_acquire(id, SERIE_FOLDER_WAIT).await else {
+                // Undone, so that trying again does not create it twice.
+                state
+                    .db
+                    .run(move |connection| -> ApiResult<usize> {
+                        Ok(diesel::delete(series::table.find(id)).execute(connection)?)
+                    })
+                    .await?;
+                return Err(ApiError::busy());
+            };
+            // Held to the end of the creation.
+            let created = state
+                .db
+                .run(move |connection| -> ApiResult<_> {
+                    // Whatever its rating: the caller just made it.
+                    match folder.locate(connection, Visibility::Everything) {
+                        Ok(serie) => Ok(Some(serie)),
+                        Err(error) if error.code == ErrorCode::SerieDoesNotExist => Ok(None),
+                        Err(error) => Err(error),
+                    }
+                })
+                .await?;
+            if let Some(serie) = &created
+                && let Err(error) = serie.create_folder().await
+            {
+                tracing::error!(serie = id, %error, "creating the serie folder failed");
+            }
+
+            tracing::info!(
+                "{} created serie {id} ({}) on save point {save_point}",
+                caller.log_name(),
+                LogName::serie(id, sanitize(&title))
+            );
+            serie_changed(&state, SerieChange::Created(id)).await;
+            Ok(id)
+        })
+        .await
 }
 
 /// Deletes the serie and its folder, with everything in it.

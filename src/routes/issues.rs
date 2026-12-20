@@ -315,67 +315,70 @@ async fn report_chapter(
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
     let user_id = caller.user_id();
-    let issue = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<IssueChapterReportedDto> {
-                let found = diesel::select(diesel::dsl::exists(
-                    chapters::table
-                        .filter(chapters::id.eq(wanted.chapter_id))
-                        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility))),
-                ))
-                .get_result::<bool>(connection)?;
-                if !found {
-                    return Err(ApiError::not_found(ErrorCode::ChapterDoesNotExist));
-                }
-                let typed = diesel::select(diesel::dsl::exists(
-                    reported_chapter_issue_types::table.find(wanted.problem_id),
-                ))
-                .get_result::<bool>(connection)?;
-                if !typed {
-                    return Err(ApiError::not_found(ErrorCode::IssueDoesNotExist));
-                }
-                let created_at = Utc::now();
-                let id = diesel::insert_into(reported_chapter_issues::table)
-                    .values((
-                        reported_chapter_issues::created_at.eq(created_at),
-                        reported_chapter_issues::user_id.eq(user_id),
-                        reported_chapter_issues::chapter_id.eq(wanted.chapter_id),
-                        reported_chapter_issues::problem_id.eq(wanted.problem_id),
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<IssueChapterReportedDto> {
+                    let found = diesel::select(diesel::dsl::exists(
+                        chapters::table
+                            .filter(chapters::id.eq(wanted.chapter_id))
+                            .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility))),
                     ))
-                    .returning(reported_chapter_issues::id)
-                    .get_result::<i64>(connection)
-                    .map_err(ApiError::taken(ErrorCode::IssueAlreadyExists))?;
-                Ok(IssueChapterReportedDto {
-                    id,
-                    created_at,
-                    user_id: Some(user_id),
-                    chapter_id: wanted.chapter_id,
-                    problem_id: wanted.problem_id,
+                    .get_result::<bool>(connection)?;
+                    if !found {
+                        return Err(ApiError::not_found(ErrorCode::ChapterDoesNotExist));
+                    }
+                    let typed = diesel::select(diesel::dsl::exists(
+                        reported_chapter_issue_types::table.find(wanted.problem_id),
+                    ))
+                    .get_result::<bool>(connection)?;
+                    if !typed {
+                        return Err(ApiError::not_found(ErrorCode::IssueDoesNotExist));
+                    }
+                    let created_at = Utc::now();
+                    let id = diesel::insert_into(reported_chapter_issues::table)
+                        .values((
+                            reported_chapter_issues::created_at.eq(created_at),
+                            reported_chapter_issues::user_id.eq(user_id),
+                            reported_chapter_issues::chapter_id.eq(wanted.chapter_id),
+                            reported_chapter_issues::problem_id.eq(wanted.problem_id),
+                        ))
+                        .returning(reported_chapter_issues::id)
+                        .get_result::<i64>(connection)
+                        .map_err(ApiError::taken(ErrorCode::IssueAlreadyExists))?;
+                    Ok(IssueChapterReportedDto {
+                        id,
+                        created_at,
+                        user_id: Some(user_id),
+                        chapter_id: wanted.chapter_id,
+                        problem_id: wanted.problem_id,
+                    })
                 })
-            })
-        })
-        .await?;
-    let id = issue.id;
-    tracing::info!(
-        "{} reported problem {} on chapter {} (issue {id})",
-        caller.log_name(),
-        issue.problem_id,
-        issue.chapter_id
-    );
-    state.hub.notify(
-        Audience::Rated {
-            permission: Permission::ReadAllIssues,
-            content: Rated::Chapter(issue.chapter_id),
-            hidden: None,
-        },
-        Notification::ReportedChapterIssueCreated(issue),
-    );
-    Ok((
-        StatusCode::CREATED,
-        [(header::LOCATION, "/api/issues/chapters/reported".to_owned())],
-        Json(id),
-    ))
+            },
+            async move |state, issue| {
+                let id = issue.id;
+                tracing::info!(
+                    "{} reported problem {} on chapter {} (issue {id})",
+                    caller.log_name(),
+                    issue.problem_id,
+                    issue.chapter_id
+                );
+                state.hub.notify(
+                    Audience::Rated {
+                        permission: Permission::ReadAllIssues,
+                        content: Rated::Chapter(issue.chapter_id),
+                        hidden: None,
+                    },
+                    Notification::ReportedChapterIssueCreated(issue),
+                );
+                (
+                    StatusCode::CREATED,
+                    [(header::LOCATION, "/api/issues/chapters/reported".to_owned())],
+                    Json(id),
+                )
+            },
+        )
+        .await
 }
 
 /// Returns the id of the report. 404 for a serie hidden from the caller or a type that does not exist, 409 when the
@@ -400,65 +403,69 @@ async fn report_serie(
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
     let user_id = caller.user_id();
-    let issue = state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<IssueSerieReportedDto> {
-                let found = diesel::select(diesel::dsl::exists(
-                    crate::visibility::visible_series(visibility).filter(crate::schema::series::id.eq(wanted.serie_id)),
-                ))
-                .get_result::<bool>(connection)?;
-                if !found {
-                    return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
-                }
-                let typed = diesel::select(diesel::dsl::exists(
-                    reported_serie_issue_types::table.find(wanted.problem_id),
-                ))
-                .get_result::<bool>(connection)?;
-                if !typed {
-                    return Err(ApiError::not_found(ErrorCode::IssueDoesNotExist));
-                }
-                let created_at = Utc::now();
-                let id = diesel::insert_into(reported_serie_issues::table)
-                    .values((
-                        reported_serie_issues::created_at.eq(created_at),
-                        reported_serie_issues::user_id.eq(user_id),
-                        reported_serie_issues::serie_id.eq(wanted.serie_id),
-                        reported_serie_issues::problem_id.eq(wanted.problem_id),
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<IssueSerieReportedDto> {
+                    let found = diesel::select(diesel::dsl::exists(
+                        crate::visibility::visible_series(visibility)
+                            .filter(crate::schema::series::id.eq(wanted.serie_id)),
                     ))
-                    .returning(reported_serie_issues::id)
-                    .get_result::<i64>(connection)
-                    .map_err(ApiError::taken(ErrorCode::IssueAlreadyExists))?;
-                Ok(IssueSerieReportedDto {
-                    id,
-                    created_at,
-                    user_id: Some(user_id),
-                    serie_id: wanted.serie_id,
-                    problem_id: wanted.problem_id,
+                    .get_result::<bool>(connection)?;
+                    if !found {
+                        return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
+                    }
+                    let typed = diesel::select(diesel::dsl::exists(
+                        reported_serie_issue_types::table.find(wanted.problem_id),
+                    ))
+                    .get_result::<bool>(connection)?;
+                    if !typed {
+                        return Err(ApiError::not_found(ErrorCode::IssueDoesNotExist));
+                    }
+                    let created_at = Utc::now();
+                    let id = diesel::insert_into(reported_serie_issues::table)
+                        .values((
+                            reported_serie_issues::created_at.eq(created_at),
+                            reported_serie_issues::user_id.eq(user_id),
+                            reported_serie_issues::serie_id.eq(wanted.serie_id),
+                            reported_serie_issues::problem_id.eq(wanted.problem_id),
+                        ))
+                        .returning(reported_serie_issues::id)
+                        .get_result::<i64>(connection)
+                        .map_err(ApiError::taken(ErrorCode::IssueAlreadyExists))?;
+                    Ok(IssueSerieReportedDto {
+                        id,
+                        created_at,
+                        user_id: Some(user_id),
+                        serie_id: wanted.serie_id,
+                        problem_id: wanted.problem_id,
+                    })
                 })
-            })
-        })
-        .await?;
-    let id = issue.id;
-    tracing::info!(
-        "{} reported problem {} on serie {} (issue {id})",
-        caller.log_name(),
-        issue.problem_id,
-        issue.serie_id
-    );
-    state.hub.notify(
-        Audience::Rated {
-            permission: Permission::ReadAllIssues,
-            content: Rated::Serie(issue.serie_id),
-            hidden: None,
-        },
-        Notification::ReportedSerieIssueCreated(issue),
-    );
-    Ok((
-        StatusCode::CREATED,
-        [(header::LOCATION, "/api/issues/series/reported".to_owned())],
-        Json(id),
-    ))
+            },
+            async move |state, issue| {
+                let id = issue.id;
+                tracing::info!(
+                    "{} reported problem {} on serie {} (issue {id})",
+                    caller.log_name(),
+                    issue.problem_id,
+                    issue.serie_id
+                );
+                state.hub.notify(
+                    Audience::Rated {
+                        permission: Permission::ReadAllIssues,
+                        content: Rated::Serie(issue.serie_id),
+                        hidden: None,
+                    },
+                    Notification::ReportedSerieIssueCreated(issue),
+                );
+                (
+                    StatusCode::CREATED,
+                    [(header::LOCATION, "/api/issues/series/reported".to_owned())],
+                    Json(id),
+                )
+            },
+        )
+        .await
 }
 
 /// 404 for a report on a chapter hidden from the caller.
@@ -477,26 +484,29 @@ async fn close_chapter(State(state): State<AppState>, caller: Caller, Path(id): 
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
     state
-        .db
-        .run(move |connection| -> ApiResult<()> {
-            let deleted = diesel::delete(
-                reported_chapter_issues::table
-                    .find(id)
-                    .filter(reported_chapter_issues::chapter_id.eq_any(visible_chapter_ids(visibility))),
-            )
-            .execute(connection)?;
-            if deleted == 0 {
-                return Err(ApiError::not_found(ErrorCode::IssueDoesNotExist));
-            }
-            Ok(())
-        })
-        .await?;
-    tracing::info!("{} closed the reported issue {id} of a chapter", caller.log_name());
-    state.hub.notify(
-        Audience::Permission(Permission::ReadAllIssues),
-        Notification::ReportedChapterIssueDeleted(id),
-    );
-    Ok(StatusCode::NO_CONTENT)
+        .change(
+            move |connection| -> ApiResult<()> {
+                let deleted = diesel::delete(
+                    reported_chapter_issues::table
+                        .find(id)
+                        .filter(reported_chapter_issues::chapter_id.eq_any(visible_chapter_ids(visibility))),
+                )
+                .execute(connection)?;
+                if deleted == 0 {
+                    return Err(ApiError::not_found(ErrorCode::IssueDoesNotExist));
+                }
+                Ok(())
+            },
+            async move |state, ()| {
+                tracing::info!("{} closed the reported issue {id} of a chapter", caller.log_name());
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadAllIssues),
+                    Notification::ReportedChapterIssueDeleted(id),
+                );
+                StatusCode::NO_CONTENT
+            },
+        )
+        .await
 }
 
 /// 404 for a report on a serie hidden from the caller.
@@ -515,24 +525,27 @@ async fn close_serie(State(state): State<AppState>, caller: Caller, Path(id): Pa
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
     state
-        .db
-        .run(move |connection| -> ApiResult<()> {
-            let deleted = diesel::delete(
-                reported_serie_issues::table
-                    .find(id)
-                    .filter(reported_serie_issues::serie_id.eq_any(visible_serie_ids(visibility))),
-            )
-            .execute(connection)?;
-            if deleted == 0 {
-                return Err(ApiError::not_found(ErrorCode::IssueDoesNotExist));
-            }
-            Ok(())
-        })
-        .await?;
-    tracing::info!("{} closed the reported issue {id} of a serie", caller.log_name());
-    state.hub.notify(
-        Audience::Permission(Permission::ReadAllIssues),
-        Notification::ReportedSerieIssueDeleted(id),
-    );
-    Ok(StatusCode::NO_CONTENT)
+        .change(
+            move |connection| -> ApiResult<()> {
+                let deleted = diesel::delete(
+                    reported_serie_issues::table
+                        .find(id)
+                        .filter(reported_serie_issues::serie_id.eq_any(visible_serie_ids(visibility))),
+                )
+                .execute(connection)?;
+                if deleted == 0 {
+                    return Err(ApiError::not_found(ErrorCode::IssueDoesNotExist));
+                }
+                Ok(())
+            },
+            async move |state, ()| {
+                tracing::info!("{} closed the reported issue {id} of a serie", caller.log_name());
+                state.hub.notify(
+                    Audience::Permission(Permission::ReadAllIssues),
+                    Notification::ReportedSerieIssueDeleted(id),
+                );
+                StatusCode::NO_CONTENT
+            },
+        )
+        .await
 }

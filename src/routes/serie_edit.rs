@@ -112,39 +112,42 @@ pub async fn update(
     let visibility = context.visibility;
     let update_links = state.features.is_enabled(FeatureType::RelatedSeries);
     let title = update.title.clone();
-    let (linked, changed_persons) = state
-        .db
-        .run(move |connection| -> ApiResult<(Vec<i64>, Vec<i64>)> {
-            connection.immediate_transaction(|connection| {
-                if !is_visible(connection, visibility, id)? {
-                    return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
-                }
-                if update.title.trim().is_empty() || has_conflicting_relations(&update.relations) {
-                    return Err(ApiError::bad_request(ErrorCode::InvalidSerieData));
-                }
-                let changed_persons = if context.credits {
-                    store_serie_persons(connection, id, &update.persons)?
-                } else {
-                    Vec::new()
+    state
+        .change(
+            move |connection| -> ApiResult<(Vec<i64>, Vec<i64>)> {
+                connection.immediate_transaction(|connection| {
+                    if !is_visible(connection, visibility, id)? {
+                        return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
+                    }
+                    if update.title.trim().is_empty() || has_conflicting_relations(&update.relations) {
+                        return Err(ApiError::bad_request(ErrorCode::InvalidSerieData));
+                    }
+                    let changed_persons = if context.credits {
+                        store_serie_persons(connection, id, &update.persons)?
+                    } else {
+                        Vec::new()
+                    };
+                    let linked = store_update(connection, visibility, id, update, update_links)?;
+                    refresh_series(connection, SeriesToRate::Ids(&[id]))?;
+                    Ok((linked, changed_persons))
+                })
+            },
+            async move |state, (linked, changed_persons)| {
+                tracing::info!(
+                    "{} updated serie {id} ({})",
+                    caller.log_name(),
+                    LogName::serie(id, sanitize(&title))
+                );
+                let change = SerieChange::Updated {
+                    id,
+                    linked,
+                    persons: changed_persons,
                 };
-                let linked = store_update(connection, visibility, id, update, update_links)?;
-                refresh_series(connection, SeriesToRate::Ids(&[id]))?;
-                Ok((linked, changed_persons))
-            })
-        })
-        .await?;
-    tracing::info!(
-        "{} updated serie {id} ({})",
-        caller.log_name(),
-        LogName::serie(id, sanitize(&title))
-    );
-    let change = SerieChange::Updated {
-        id,
-        linked,
-        persons: changed_persons,
-    };
-    serie_changed(&state, change).await;
-    Ok(StatusCode::OK)
+                serie_changed(&state, change).await;
+                StatusCode::OK
+            },
+        )
+        .await
 }
 
 /// Returns the other series whose links to this one changed.
@@ -415,35 +418,38 @@ pub async fn set_relations(
     }
     let visibility = caller.visibility;
     let count = relations.len();
-    let linked = state
-        .db
-        .run(move |connection| -> ApiResult<Vec<i64>> {
-            connection.immediate_transaction(|connection| {
-                if !is_visible(connection, visibility, id)? {
-                    return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
-                }
-                let linkable = linkable_series(
-                    connection,
-                    visibility,
+    state
+        .change(
+            move |connection| -> ApiResult<Vec<i64>> {
+                connection.immediate_transaction(|connection| {
+                    if !is_visible(connection, visibility, id)? {
+                        return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
+                    }
+                    let linkable = linkable_series(
+                        connection,
+                        visibility,
+                        id,
+                        relations.iter().map(|relation| relation.related_serie_id),
+                    )?;
+                    let linked = store_relations(connection, visibility, id, &relations, &linkable)?;
+                    diesel::update(series::table.find(id))
+                        .set(series::last_modification.eq(Utc::now()))
+                        .execute(connection)?;
+                    Ok(linked)
+                })
+            },
+            async move |state, linked| {
+                tracing::info!("{} set {count} relations on serie {id}", caller.log_name());
+                let change = SerieChange::Updated {
                     id,
-                    relations.iter().map(|relation| relation.related_serie_id),
-                )?;
-                let linked = store_relations(connection, visibility, id, &relations, &linkable)?;
-                diesel::update(series::table.find(id))
-                    .set(series::last_modification.eq(Utc::now()))
-                    .execute(connection)?;
-                Ok(linked)
-            })
-        })
-        .await?;
-    tracing::info!("{} set {count} relations on serie {id}", caller.log_name());
-    let change = SerieChange::Updated {
-        id,
-        linked,
-        persons: Vec::new(),
-    };
-    serie_changed(&state, change).await;
-    Ok(StatusCode::OK)
+                    linked,
+                    persons: Vec::new(),
+                };
+                serie_changed(&state, change).await;
+                StatusCode::OK
+            },
+        )
+        .await
 }
 
 /// With its folder: chapters, poster and banner. 503 `ServerBusy` while the folder is held.

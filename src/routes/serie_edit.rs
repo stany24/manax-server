@@ -12,7 +12,7 @@ use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::serie::{SerieCreateDto, SerieRelationDto, SerieUpdateDto, Status};
+use manax_library::dto::serie::{SerieCreateDto, SerieRelationDto, SerieRelationType, SerieUpdateDto};
 use manax_library::logging::LogName;
 
 use crate::auth::Caller;
@@ -20,11 +20,11 @@ use crate::error::{ApiError, ApiResult};
 use crate::logging::sanitize;
 use crate::schema::{age_ratings, alternative_titles, libraries, save_points, serie_relations, series, similar_series};
 use crate::serie::{
-    SerieChange, SeriesToRate, is_visible, refresh_series, serie_changed, similar_pairs, store_serie_persons,
-    store_serie_tags,
+    SerieChange, SeriesToRate, content, is_visible, refresh_series, relation_type_of, serie_changed, similar_pairs,
+    store_serie_persons, store_serie_tags,
 };
 use crate::state::AppState;
-use crate::storage::{self, SERIE_FOLDER_WAIT};
+use crate::storage;
 use crate::visibility::{Visibility, visible_libraries, visible_serie_ids, visible_series};
 
 /// A serie named twice with two different types: a pair of series stands in one relation only.
@@ -78,72 +78,7 @@ pub async fn create(
     if serie.title.trim().is_empty() {
         return Err(ApiError::bad_request(ErrorCode::InvalidSerieData));
     }
-    let title = serie.title;
-    let id = state
-        .db
-        .run({
-            let title = title.clone();
-            move |connection| -> ApiResult<i64> {
-                let now = Utc::now();
-                let inserted = diesel::insert_into(series::table)
-                    .values((
-                        series::save_point_id.eq(save_point),
-                        series::title.eq(&title),
-                        series::description.eq(""),
-                        series::status.eq(Status::Ongoing as i32),
-                        series::creation.eq(now),
-                        series::last_modification.eq(now),
-                    ))
-                    .returning(series::id)
-                    .get_result(connection);
-                match inserted {
-                    Ok(id) => Ok(id),
-                    // Its save point was deleted since it was chosen.
-                    Err(diesel::result::Error::DatabaseError(
-                        diesel::result::DatabaseErrorKind::ForeignKeyViolation,
-                        _,
-                    )) => Err(ApiError::bad_request(ErrorCode::NoSavePointAvailable)),
-                    Err(error) => Err(error.into()),
-                }
-            }
-        })
-        .await?;
-
-    // Made where the serie is once its folder is held: it may have been moved off a save point being deleted.
-    let Some(folder) = state.serie_folders.try_acquire(id, SERIE_FOLDER_WAIT).await else {
-        // Undone, so that trying again does not create it twice.
-        state
-            .db
-            .run(move |connection| -> ApiResult<usize> {
-                Ok(diesel::delete(series::table.find(id)).execute(connection)?)
-            })
-            .await?;
-        return Err(ApiError::busy());
-    };
-    // Held to the end of the request.
-    let created = state
-        .db
-        .run(move |connection| -> ApiResult<_> {
-            // Whatever its rating: the caller just made it.
-            match folder.locate(connection, Visibility::Everything) {
-                Ok(serie) => Ok(Some(serie)),
-                Err(error) if error.code == ErrorCode::SerieDoesNotExist => Ok(None),
-                Err(error) => Err(error),
-            }
-        })
-        .await?;
-    if let Some(serie) = &created
-        && let Err(error) = serie.create_folder().await
-    {
-        tracing::error!(serie = id, %error, "creating the serie folder failed");
-    }
-
-    tracing::info!(
-        "{} created serie {id} ({}) on save point {save_point}",
-        caller.log_name(),
-        LogName::serie(id, sanitize(&title))
-    );
-    serie_changed(&state, SerieChange::Created(id)).await;
+    let id = content::create(&state, &caller, serie.title, save_point).await?;
     Ok((
         StatusCode::CREATED,
         [(axum::http::header::LOCATION, format!("/api/series/{id}"))],
@@ -177,7 +112,7 @@ pub async fn update(
     let visibility = context.visibility;
     let update_links = state.features.is_enabled(FeatureType::RelatedSeries);
     let title = update.title.clone();
-    let (changed_similar, changed_persons) = state
+    let (linked, changed_persons) = state
         .db
         .run(move |connection| -> ApiResult<(Vec<i64>, Vec<i64>)> {
             connection.immediate_transaction(|connection| {
@@ -192,9 +127,9 @@ pub async fn update(
                 } else {
                     Vec::new()
                 };
-                let changed_similar = store_update(connection, visibility, id, update, update_links)?;
+                let linked = store_update(connection, visibility, id, update, update_links)?;
                 refresh_series(connection, SeriesToRate::Ids(&[id]))?;
-                Ok((changed_similar, changed_persons))
+                Ok((linked, changed_persons))
             })
         })
         .await?;
@@ -205,14 +140,14 @@ pub async fn update(
     );
     let change = SerieChange::Updated {
         id,
-        similar: changed_similar,
+        linked,
         persons: changed_persons,
     };
     serie_changed(&state, change).await;
     Ok(StatusCode::OK)
 }
 
-/// Returns the series whose similarity to this one was added or removed.
+/// Returns the other series whose links to this one changed.
 fn store_update(
     connection: &mut SqliteConnection,
     visibility: Visibility,
@@ -290,8 +225,17 @@ fn store_update(
             .map(|relation| relation.related_serie_id)
             .chain(update.similar_serie_ids.iter().copied()),
     )?;
-    store_relations(connection, visibility, id, &update.relations, &linkable)?;
-    store_similar(connection, visibility, id, &update.similar_serie_ids, &linkable)
+    let mut linked = store_relations(connection, visibility, id, &update.relations, &linkable)?;
+    linked.extend(store_similar(
+        connection,
+        visibility,
+        id,
+        &update.similar_serie_ids,
+        &linkable,
+    )?);
+    linked.sort_unstable();
+    linked.dedup();
+    Ok(linked)
 }
 
 /// Those of these ids naming another serie the editor may see.
@@ -313,35 +257,87 @@ fn linkable_series(
         .collect())
 }
 
-/// Replaces the relations of the serie to the series the editor may see; those to hidden series stay.
+/// Replaces the relations of the serie to the series the editor may see; those to hidden series stay. What changed is
+/// given back to the other series: returns those whose own relation to this one changed.
 fn store_relations(
     connection: &mut SqliteConnection,
     visibility: Visibility,
     id: i64,
     relations: &[SerieRelationDto],
     linkable: &HashSet<i64>,
-) -> QueryResult<()> {
-    diesel::delete(
-        serie_relations::table
-            .filter(serie_relations::serie_id.eq(id))
-            .filter(serie_relations::related_serie_id.eq_any(visible_serie_ids(visibility))),
-    )
-    .execute(connection)?;
-    let mut seen = HashSet::new();
-    let rows: Vec<_> = relations
-        .iter()
-        .filter(|relation| linkable.contains(&relation.related_serie_id) && seen.insert(relation.related_serie_id))
-        .map(|relation| {
-            (
-                serie_relations::serie_id.eq(id),
-                serie_relations::related_serie_id.eq(relation.related_serie_id),
-                serie_relations::relation_type.eq(relation.relation_type as i32),
-            )
-        })
+) -> QueryResult<Vec<i64>> {
+    let visible = serie_relations::table
+        .filter(serie_relations::serie_id.eq(id))
+        .filter(serie_relations::related_serie_id.eq_any(visible_serie_ids(visibility)));
+    let before: HashMap<i64, SerieRelationType> = visible
+        .select((serie_relations::related_serie_id, serie_relations::relation_type))
+        .load::<(i64, i32)>(connection)?
+        .into_iter()
+        .map(|(related, stored)| (related, relation_type_of(stored)))
         .collect();
-    diesel::insert_into(serie_relations::table)
-        .values(&rows)
-        .execute(connection)?;
+    let after: HashMap<i64, SerieRelationType> = relations
+        .iter()
+        .filter(|relation| linkable.contains(&relation.related_serie_id))
+        .map(|relation| (relation.related_serie_id, relation.relation_type))
+        .collect();
+    let mut changed: Vec<i64> = before.keys().chain(after.keys()).copied().collect();
+    changed.sort_unstable();
+    changed.dedup();
+    changed.retain(|related| before.get(related) != after.get(related));
+    let mut given_back = Vec::new();
+    for related in changed {
+        let (old, new) = (before.get(&related).copied(), after.get(&related).copied());
+        set_relation(connection, id, related, new)?;
+        let theirs = serie_relations::table
+            .find((related, id))
+            .select(serie_relations::relation_type)
+            .first::<i32>(connection)
+            .optional()?
+            .map(relation_type_of);
+        let wanted = inverse_wanted(old, new, theirs);
+        if wanted != theirs {
+            set_relation(connection, related, id, wanted)?;
+            given_back.push(related);
+        }
+    }
+    Ok(given_back)
+}
+
+/// What the related serie is to say of the edited one, whose relation to it went from `old` to `new`, when it says
+/// `theirs`. An answer that fits stays; when two would, none is chosen for the editor.
+fn inverse_wanted(
+    old: Option<SerieRelationType>,
+    new: Option<SerieRelationType>,
+    theirs: Option<SerieRelationType>,
+) -> Option<SerieRelationType> {
+    let fits = |relation: Option<SerieRelationType>| {
+        theirs.filter(|theirs| relation.is_some_and(|relation| relation.inverses().contains(theirs)))
+    };
+    match new.map(SerieRelationType::inverses) {
+        Some([inverse]) => Some(*inverse),
+        Some(_) => fits(new),
+        // Only the inverse of what was removed goes: another relation was put there on its own.
+        None if fits(old).is_some() => None,
+        None => theirs,
+    }
+}
+
+fn set_relation(
+    connection: &mut SqliteConnection,
+    id: i64,
+    related: i64,
+    relation: Option<SerieRelationType>,
+) -> QueryResult<()> {
+    match relation {
+        Some(relation) => diesel::replace_into(serie_relations::table)
+            .values((
+                serie_relations::serie_id.eq(id),
+                serie_relations::related_serie_id.eq(related),
+                serie_relations::relation_type.eq(relation as i32),
+            ))
+            .execute(connection)?,
+        None => diesel::delete(serie_relations::table.find((id, related))).execute(connection)?,
+    };
     Ok(())
 }
 
@@ -393,14 +389,14 @@ fn store_similar(
     Ok(changed)
 }
 
-/// Replaces the relations of a serie and nothing else, so mirroring a relation onto the other side cannot overwrite a
-/// concurrent edit of its metadata.
+/// Replaces the relations of a serie, with their inverses on the related series, and nothing else: answering which
+/// inverse a main story has cannot overwrite a concurrent edit of the metadata.
 #[utoipa::path(
     put,
     path = "/api/series/{id}/relations",
     operation_id = "series_set_relations",
     tag = "series",
-    description = "Replaces the relations of a serie and nothing else, so mirroring a relation onto the other side cannot overwrite a concurrent edit of its metadata.",
+    description = "Replaces the relations of a serie, with their inverses on the related series, and nothing else: answering which inverse a main story has cannot overwrite a concurrent edit of the metadata.",
     params(("id" = i64, Path)),
     request_body = Vec<SerieRelationDto>,
     responses((status = 204)),
@@ -419,9 +415,9 @@ pub async fn set_relations(
     }
     let visibility = caller.visibility;
     let count = relations.len();
-    state
+    let linked = state
         .db
-        .run(move |connection| -> ApiResult<()> {
+        .run(move |connection| -> ApiResult<Vec<i64>> {
             connection.immediate_transaction(|connection| {
                 if !is_visible(connection, visibility, id)? {
                     return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
@@ -432,18 +428,18 @@ pub async fn set_relations(
                     id,
                     relations.iter().map(|relation| relation.related_serie_id),
                 )?;
-                store_relations(connection, visibility, id, &relations, &linkable)?;
+                let linked = store_relations(connection, visibility, id, &relations, &linkable)?;
                 diesel::update(series::table.find(id))
                     .set(series::last_modification.eq(Utc::now()))
                     .execute(connection)?;
-                Ok(())
+                Ok(linked)
             })
         })
         .await?;
     tracing::info!("{} set {count} relations on serie {id}", caller.log_name());
     let change = SerieChange::Updated {
         id,
-        similar: Vec::new(),
+        linked,
         persons: Vec::new(),
     };
     serie_changed(&state, change).await;
@@ -463,45 +459,12 @@ pub async fn set_relations(
 )]
 pub async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteSeries)?;
-    let held = state.serie_folders.hold(id).await?;
-    let visibility = caller.visibility;
-    let (title, serie) = state
-        .db
-        .run(move |connection| -> ApiResult<_> {
-            connection.immediate_transaction(|connection| -> ApiResult<_> {
-                let serie = held.locate(connection, visibility)?;
-                let title: String = visible_series(visibility)
-                    .filter(series::id.eq(id))
-                    .select(series::title)
-                    .first(connection)?;
-                diesel::delete(series::table.find(id)).execute(connection)?;
-                Ok((title, serie))
-            })
-        })
-        .await?;
-    let folder = serie.folder();
-    if let Err(error) = serie.remove_folder().await {
-        tracing::error!(
-            serie = id,
-            %error,
-            "deleting {} failed",
-            LogName::path(folder.to_string_lossy())
-        );
-    }
-    tracing::info!(
-        "{} deleted serie {id} ({}) and {}",
-        caller.log_name(),
-        LogName::serie(id, sanitize(&title)),
-        LogName::path(folder.to_string_lossy())
-    );
-    serie_changed(&state, SerieChange::Deleted(id)).await;
+    content::delete(&state, &caller, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
 mod tests {
-    use manax_library::dto::serie::SerieRelationType;
-
     use super::*;
 
     fn relation(related_serie_id: i64, relation_type: SerieRelationType) -> SerieRelationDto {
@@ -509,6 +472,20 @@ mod tests {
             related_serie_id,
             relation_type,
         }
+    }
+
+    #[test]
+    fn the_other_serie_gets_the_inverse_and_keeps_an_answer_that_fits() {
+        use SerieRelationType::{MainStory, Prequel, Sequel, SideStory, SpinOff};
+        assert_eq!(inverse_wanted(None, Some(Sequel), None), Some(Prequel));
+        assert_eq!(inverse_wanted(Some(Sequel), Some(Prequel), Some(Prequel)), Some(Sequel));
+        // A main story has two inverses: the one there stays, none is chosen, one that contradicts it goes.
+        assert_eq!(inverse_wanted(None, Some(MainStory), Some(SpinOff)), Some(SpinOff));
+        assert_eq!(inverse_wanted(None, Some(MainStory), None), None);
+        assert_eq!(inverse_wanted(Some(Sequel), Some(MainStory), Some(Prequel)), None);
+        // Removed with what it answers, and only then.
+        assert_eq!(inverse_wanted(Some(SideStory), None, Some(MainStory)), None);
+        assert_eq!(inverse_wanted(Some(SideStory), None, Some(Sequel)), Some(Sequel));
     }
 
     #[test]

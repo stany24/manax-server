@@ -14,6 +14,7 @@ use crate::visibility::{ReadContext, Visibility, visible_serie_ids, visible_seri
 
 mod changed;
 mod chapter;
+pub(crate) mod content;
 mod persons;
 mod rating;
 mod tags;

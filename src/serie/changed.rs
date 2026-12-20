@@ -12,8 +12,8 @@ pub enum SerieChange {
     Created(i64),
     Updated {
         id: i64,
-        /// The series whose similarity to it was added or removed: similarity is symmetric, so they changed too.
-        similar: Vec<i64>,
+        /// The series whose similarity or relation to it changed with it: they list it, so they changed too.
+        linked: Vec<i64>,
         /// The persons whose credits on it changed: their credits list the serie.
         persons: Vec<i64>,
     },
@@ -31,9 +31,9 @@ pub async fn serie_changed(state: &AppState, change: SerieChange) {
             issues::serie_changed(state, id).await;
             state.hub.serie_created(id);
         }
-        SerieChange::Updated { id, similar, persons } => {
+        SerieChange::Updated { id, linked, persons } => {
             issues::serie_changed(state, id).await;
-            state.hub.series_updated([id].into_iter().chain(similar).collect());
+            state.hub.series_updated([id].into_iter().chain(linked).collect());
             for person in persons {
                 state.hub.person_updated(person);
             }

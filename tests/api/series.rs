@@ -1,4 +1,8 @@
+use std::time::Duration;
+
+use axum::body::Body;
 use axum::http::Method;
+use axum::http::Request;
 use axum::http::StatusCode;
 use axum::http::header;
 use diesel::prelude::*;
@@ -11,11 +15,13 @@ use manax_library::notification::Notification;
 use manax_server::db::DbError;
 use manax_server::hub::Audience;
 use manax_server::schema::alternative_titles;
+use manax_server::schema::chapters;
 use manax_server::schema::reads;
 use manax_server::schema::save_points;
 use manax_server::schema::series;
 use serde_json::Value;
 use serde_json::json;
+use tower::ServiceExt;
 
 use crate::common::{PASSWORD, Server, png};
 use crate::push::{connect, events, next};
@@ -239,7 +245,8 @@ async fn hidden_series_are_neither_shown_nor_changed_through_links() {
     assert_eq!(seen.similar_serie_ids, [three, adult]);
     // Symmetric, stored once.
     assert_eq!(server.serie(token, three).await.similar_serie_ids, [one]);
-    assert!(server.serie(token, two).await.relations.is_empty());
+    // Two gets the inverse of its relation.
+    assert_eq!(relations_of(&server, token, two).await, [(one, 0)]);
 
     // An editor who cannot see the adult serie neither sees nor removes its links.
     server
@@ -284,6 +291,8 @@ async fn hidden_series_are_neither_shown_nor_changed_through_links() {
         [adult]
     );
     assert_eq!(after.similar_serie_ids, [adult]);
+    assert!(relations_of(&server, token, two).await.is_empty());
+    assert_eq!(relations_of(&server, token, adult).await, [(one, 3)]);
     assert!(server.serie(token, three).await.similar_serie_ids.is_empty());
     for (method, path) in [
         (Method::GET, format!("/api/series/{adult}/chapter-numbers")),
@@ -356,8 +365,8 @@ async fn hidden_series_are_neither_shown_nor_changed_through_links() {
     server
         .call(Method::DELETE, &format!("/api/series/{adult}"), Some(token), None)
         .await;
-    let after = server.serie(token, one).await;
-    assert!(after.relations.is_empty() && after.similar_serie_ids.is_empty());
+    assert_eq!(relations_of(&server, token, one).await, [(two, 1)]);
+    assert!(server.serie(token, one).await.similar_serie_ids.is_empty());
 }
 
 #[tokio::test]
@@ -606,4 +615,117 @@ async fn serie_events_name_the_series_changed() {
         .notify(Audience::User(reader_id), Notification::PersonDeleted(0));
     let rest = events(&mut socket).await;
     assert_eq!(rest, [json!({ "type": "SerieDeleted", "payload": id })]);
+}
+
+/// Sends the request and drops it as soon as the row it deletes is gone, as when the client gives up.
+async fn give_up_once_deleted(
+    server: &Server,
+    token: &str,
+    uri: &str,
+    count: impl Fn(&mut SqliteConnection) -> i64 + Copy + Send + 'static,
+) {
+    let request = Request::delete(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let mut answer = Box::pin(server.app.clone().oneshot(request));
+    loop {
+        let _ = futures_util::poll!(&mut answer);
+        let left = server
+            .db
+            .run(move |connection| Ok::<_, DbError>(count(connection)))
+            .await
+            .unwrap();
+        if left == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_whose_client_gave_up_still_removes_the_files_and_tells() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    let chapter = server.add_chapter(serie, 1, &[("1.png", png(10, 10))]).await;
+    let folder = server.save_point.join(serie.to_string());
+    let files = || std::fs::read_dir(&folder).unwrap().count();
+    assert_eq!(files(), 1);
+    let address = server.listen().await;
+    let mut socket = connect(address, &token).await;
+
+    let uri = format!("/api/chapters/{chapter}");
+    give_up_once_deleted(&server, &token, &uri, |connection| {
+        chapters::table.count().get_result(connection).unwrap()
+    })
+    .await;
+    while !matches!(next(&mut socket).await, Some(Notification::ChapterRemoved(id)) if id == chapter) {}
+    assert_eq!(files(), 0);
+
+    let uri = format!("/api/series/{serie}");
+    give_up_once_deleted(&server, &token, &uri, |connection| {
+        series::table.count().get_result(connection).unwrap()
+    })
+    .await;
+    while !matches!(next(&mut socket).await, Some(Notification::SerieDeleted(id)) if id == serie) {}
+    assert!(!folder.exists());
+}
+
+/// The relations of the serie: the related one and the type.
+async fn relations_of(server: &Server, token: &str, serie: i64) -> Vec<(i64, i32)> {
+    let relations = server.serie(token, serie).await.relations;
+    relations
+        .iter()
+        .map(|relation| (relation.related_serie_id, relation.relation_type as i32))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_relation_changes_on_both_series_at_once() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = owner.access_token.as_str();
+    server.set_feature(token, FeatureType::RelatedSeries, true).await;
+    let one = server.add_serie("One", None).await;
+    let two = server.add_serie("Two", None).await;
+    let three = server.add_serie("Three", None).await;
+    let set = async |serie: i64, relations: Value| {
+        let uri = format!("/api/series/{serie}/relations");
+        let answer = server.call(Method::PUT, &uri, Some(token), Some(relations)).await;
+        assert_eq!(answer.status, StatusCode::OK);
+    };
+    set(two, json!([{ "relatedSerieId": three, "relationType": 1 }])).await;
+    let address = server.listen().await;
+    let mut socket = connect(address, token).await;
+
+    // A side story: the other serie is told it has a main story, and keeps its own relations.
+    set(one, json!([{ "relatedSerieId": two, "relationType": 2 }])).await;
+    assert_eq!(relations_of(&server, token, two).await, [(one, 3), (three, 1)]);
+    server
+        .hub
+        .notify(Audience::User(owner.user.id), Notification::PersonDeleted(0));
+    let mut updated: Vec<i64> = events(&mut socket)
+        .await
+        .iter()
+        .filter(|event| event["type"] == "SerieUpdated")
+        .filter_map(|event| event["payload"]["id"].as_i64())
+        .collect();
+    updated.sort_unstable();
+    assert_eq!(updated, [one, two]);
+
+    // Its main story instead: which inverse is not known, so the contradicting one goes and none is chosen.
+    set(one, json!([{ "relatedSerieId": two, "relationType": 3 }])).await;
+    assert_eq!(relations_of(&server, token, two).await, [(three, 1)]);
+    // Answered by the editor, and kept on both sides.
+    set(
+        two,
+        json!([{ "relatedSerieId": three, "relationType": 1 }, { "relatedSerieId": one, "relationType": 4 }]),
+    )
+    .await;
+    assert_eq!(relations_of(&server, token, one).await, [(two, 3)]);
+    assert_eq!(relations_of(&server, token, two).await, [(one, 4), (three, 1)]);
+
+    set(one, json!([])).await;
+    assert_eq!(relations_of(&server, token, two).await, [(three, 1)]);
 }

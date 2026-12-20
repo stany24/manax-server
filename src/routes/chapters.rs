@@ -9,19 +9,16 @@ use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::chapter::{ChapterDto, PageSizeDto};
 use manax_library::dto::permission::Permission;
-use manax_library::logging::LogName;
-use manax_library::notification::Notification;
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files::{self, PageError};
-use crate::hub::Audience;
 use crate::rate_limit::PagesPermit;
 use crate::schema::{chapters, save_points, series};
-use crate::serie::{Chapter, MAX_LOOKUP, SerieChange, serie_changed};
+use crate::serie::{Chapter, MAX_LOOKUP, content};
 use crate::state::AppState;
 use crate::storage::serie_files::SerieLocation;
-use crate::visibility::{Visibility, visible_serie_ids};
+use crate::visibility::visible_serie_ids;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -190,55 +187,7 @@ pub(super) async fn archive(
 )]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::DeleteChapters)?;
-    let visibility = caller.visibility;
-    let serie_id: i64 = state
-        .db
-        .run(move |connection| -> ApiResult<i64> {
-            chapters::table
-                .find(id)
-                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select(chapters::serie_id)
-                .first(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
-        })
-        .await?;
-    let held = state.serie_folders.hold(serie_id).await?;
-    let (serie, number) = state
-        .db
-        .run(move |connection| -> ApiResult<_> {
-            // Looked up again once the folder is held: the chapter may be gone.
-            let number: i64 = chapters::table
-                .find(id)
-                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select(chapters::number)
-                .first(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
-            // Located before the row goes: a failure leaves the chapter whole.
-            let serie = held.locate(connection, Visibility::Everything)?;
-            diesel::delete(chapters::table.find(id)).execute(connection)?;
-            Ok((serie, number))
-        })
-        .await?;
-    let format = state.settings.current().archive_format;
-    if let Err(error) = serie.remove_chapter(number, format).await {
-        tracing::error!(
-            chapter = id,
-            %error,
-            "deleting {} failed",
-            LogName::path(serie.chapter(number, format).to_string_lossy())
-        );
-    }
-    tracing::info!(
-        "{} deleted chapter {number} of serie {serie_id} ({id})",
-        caller.log_name()
-    );
-    state.hub.notify(
-        Audience::Permission(Permission::ReadChapters),
-        Notification::ChapterRemoved(id),
-    );
-    serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+    content::delete_chapter(&state, &caller, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

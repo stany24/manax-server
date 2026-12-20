@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::http::Method;
 use axum::http::StatusCode;
 use axum::http::header;
@@ -12,6 +14,7 @@ use manax_library::notification::Notification;
 use manax_library::password;
 use manax_server::db::DbError;
 use manax_server::hub::Audience;
+use manax_server::schema::login_attempts;
 use manax_server::schema::users;
 use serde_json::Value;
 use serde_json::json;
@@ -269,6 +272,75 @@ async fn a_password_reset_answers_a_new_password_and_ends_the_sessions() {
         .await
         .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
     server.sign_in("reader", &generated).await;
+}
+
+/// A password being checked while it is replaced is no longer the user's once checked.
+#[tokio::test]
+async fn a_password_replaced_while_it_is_checked_opens_no_session() {
+    let server = Arc::new(Server::start().await);
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let reader = server
+        .add_user("reader", PASSWORD, "Adult", &[Permission::ReadSeries])
+        .await;
+    let session = server.sign_in("reader", PASSWORD).await;
+    let attempts = async |server: &Server| -> i64 {
+        server
+            .db
+            .run(|c| login_attempts::table.count().get_result(c).map_err(DbError::from))
+            .await
+            .unwrap()
+    };
+
+    // A change of it: the reset answers its password, which must stay the one that works.
+    let before = attempts(&server).await;
+    let change = tokio::spawn({
+        let server = server.clone();
+        async move {
+            server
+                .change_password(&session.access_token, PASSWORD, "Another-horse-2")
+                .await
+        }
+    });
+    while attempts(&server).await == before {}
+    let reset = server
+        .call(
+            Method::POST,
+            &format!("/api/users/{reader}/password-reset"),
+            Some(&owner.access_token),
+            None,
+        )
+        .await;
+    assert_eq!(reset.status, StatusCode::OK);
+    change.await.unwrap();
+    server
+        .login("reader", "Another-horse-2")
+        .await
+        .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
+    let generated = String::from_utf8(reset.body.to_vec()).unwrap();
+    server.sign_in("reader", &generated).await;
+
+    // A sign-in: what a reset stores, stored before the check is over.
+    let before = attempts(&server).await;
+    let login = tokio::spawn({
+        let server = server.clone();
+        async move { server.login("reader", &generated).await }
+    });
+    while attempts(&server).await == before {}
+    let tokens = server.state.tokens.clone();
+    server
+        .db
+        .run(move |c| {
+            diesel::update(users::table.find(reader))
+                .set(users::password_hash.eq("replaced"))
+                .execute(c)?;
+            tokens.sign_out_user(c, reader).map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+    login
+        .await
+        .unwrap()
+        .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::BadCredentials);
 }
 
 #[tokio::test]

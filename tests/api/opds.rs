@@ -368,6 +368,19 @@ async fn basic_sign_in_is_recorded_and_locked_out_like_a_login() {
     assert!(locked.headers.contains_key(header::RETRY_AFTER));
 }
 
+/// The limit on names is in characters, as where users are created.
+#[tokio::test]
+async fn a_name_of_fifty_characters_signs_in_whatever_its_bytes() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let name = "é".repeat(50);
+    server
+        .add_user(&name, PASSWORD, "Adult", &[Permission::ReadSeries])
+        .await;
+    server.sign_in(&name, PASSWORD).await;
+    server.feed("/opds/v1.2/catalog", &name, ATOM_NAVIGATION).await;
+}
+
 #[tokio::test]
 async fn a_changed_password_ends_the_remembered_sign_in() {
     let server = Server::start().await;

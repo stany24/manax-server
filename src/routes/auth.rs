@@ -12,10 +12,11 @@ use manax_library::logging::LogName;
 use manax_library::password as rule;
 
 use crate::address::ClientAddress;
+use crate::auth::guess::{Guess, Right, Target, Way};
 use crate::auth::lockout::AttemptKind;
 use crate::auth::permissions;
 use crate::auth::tokens::{Refreshed, TokenPair, TokenStore};
-use crate::auth::{Caller, lockout, password};
+use crate::auth::{Caller, MAX_USERNAME_LENGTH, is_username_too_long, lockout};
 use crate::db::Connection;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Hub;
@@ -24,9 +25,6 @@ use crate::schema::{age_ratings, users};
 use crate::state::AppState;
 
 use super::limits;
-
-/// No user has a longer name, and every sign-in stores the one it was given: a longer one is refused unstored.
-const MAX_USERNAME_LENGTH: usize = 50;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -54,6 +52,13 @@ pub(super) struct User {
 impl User {
     pub fn role(&self) -> UserRole {
         role_of(self.role)
+    }
+
+    fn target(&self) -> Target {
+        Target {
+            id: self.id,
+            password_hash: self.password_hash.clone(),
+        }
     }
 
     pub fn into_dto(self) -> UserDto {
@@ -94,12 +99,12 @@ async fn login(
 ) -> ApiResult<Json<UserLoginResultDto>> {
     let origin = address.to_string();
     let username = request.username.clone();
-    let too_long = username.chars().count() > MAX_USERNAME_LENGTH;
+    let too_long = is_username_too_long(&username);
     let begun = state
         .db
         .run({
             let origin = origin.clone();
-            move |connection| -> ApiResult<Option<(lockout::Begun, Option<User>)>> {
+            move |connection| -> ApiResult<Option<(Guess, Option<User>)>> {
                 let users: i64 = users::table.count().get_result(connection)?;
                 if users == 0 {
                     return Ok(None);
@@ -111,77 +116,41 @@ async fn login(
                     );
                     return Err(ApiError::unauthorized(ErrorCode::BadCredentials));
                 }
-                let attempt = lockout::begin(connection, AttemptKind::Login, &username, &origin)?;
                 let user = users::table
                     .filter(users::username.eq(&username))
                     .select(User::as_select())
                     .first(connection)
                     .optional()?;
-                Ok(Some((attempt, user)))
+                let target = user.as_ref().map(User::target);
+                let guess = Guess::begin(connection, Way::Login, &username, &origin, target)?;
+                Ok(Some((guess, user)))
             }
         })
         .await?;
-    let (attempt, user) = match begun {
-        None => return claim(&state, request, origin).await,
-        Some((Err(wait), _)) => {
-            return Err(locked_out(
-                LogName::typed_user(sanitize(&request.username)),
-                &origin,
-                wait,
-            ));
-        }
-        Some((Ok(attempt), user)) => (attempt, user),
+    let Some((guess, user)) = begun else {
+        return claim(&state, request, origin).await;
     };
-
-    let stored = user
-        .as_ref()
-        .map_or(password::DUMMY_HASH, |user| &user.password_hash)
-        .to_owned();
-    let valid = state.passwords.verify(request.password, stored).await?;
+    let right = guess.verify(&state.passwords, request.password).await?;
+    // Only the password of a user is right.
+    let user = user.ok_or_else(|| ApiError::unauthorized(ErrorCode::BadCredentials))?;
 
     let tokens = state.tokens.clone();
-    let username = request.username;
     let (tokens, user) = state
         .db
-        .run(move |connection| signed_in(connection, &tokens, user, valid, attempt, &username, &origin))
+        .run(move |connection| signed_in(connection, &tokens, user, right, &origin))
         .await?;
     Ok(Json(result(tokens, user.into_dto())))
 }
 
-/// Logs an attempt refused by the lockout, and answers it.
-fn locked_out(name: LogName, origin: &str, wait: std::time::Duration) -> ApiError {
-    tracing::warn!(
-        "{} from {} refused: locked out for {}s",
-        name,
-        LogName::address(origin),
-        wait.as_secs()
-    );
-    lockout::refusal(wait)
-}
-
-/// Settles the attempt of a sign-in whose password was checked, and opens the session when it was right.
+/// Opens the session of a user who gave the right password.
 fn signed_in(
     connection: &mut Connection,
     tokens: &TokenStore,
-    user: Option<User>,
-    valid: bool,
-    attempt: i64,
-    username: &str,
+    mut user: User,
+    right: Right,
     origin: &str,
 ) -> ApiResult<(TokenPair, User)> {
-    let mut user = match user {
-        Some(user) if valid => user,
-        user => {
-            // Stored as a failure already.
-            let name = match user {
-                Some(user) => LogName::user(user.id, sanitize(&user.username)),
-                None => LogName::typed_user(sanitize(username)),
-            };
-            tracing::warn!("Failed login attempt for {} from {}", name, LogName::address(origin));
-            return Err(ApiError::unauthorized(ErrorCode::BadCredentials));
-        }
-    };
-    lockout::succeed(connection, attempt)?;
+    right.settle(connection)?;
     let now = Utc::now();
     diesel::update(users::table.find(user.id))
         .set(users::last_login.eq(now))
@@ -235,7 +204,7 @@ async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiRe
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
     }
     let username = request.username.trim().to_owned();
-    if username.is_empty() || username.chars().count() > MAX_USERNAME_LENGTH {
+    if username.is_empty() || is_username_too_long(&username) {
         return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
     }
     // A claimed server answers without the cost of a hash; the transaction below checks again.
@@ -484,44 +453,24 @@ async fn change_password(
 ) -> ApiResult<Json<UserLoginResultDto>> {
     let origin = address.to_string();
     let user_id = caller.user_id();
-    let begun = state
+    let (user, guess) = state
         .db
-        .run({
-            let origin = origin.clone();
-            move |connection| -> ApiResult<(User, lockout::Begun)> {
-                let user = users::table
-                    .find(user_id)
-                    .select(User::as_select())
-                    .first(connection)
-                    .optional()?
-                    .ok_or_else(|| ApiError::unauthorized(ErrorCode::TokenRequired))?;
-                let attempt = lockout::begin(connection, AttemptKind::PasswordChange, &user.username, &origin)?;
-                Ok((user, attempt))
-            }
+        .run(move |connection| -> ApiResult<(User, Guess)> {
+            let user = users::table
+                .find(user_id)
+                .select(User::as_select())
+                .first(connection)
+                .optional()?
+                .ok_or_else(|| ApiError::unauthorized(ErrorCode::TokenRequired))?;
+            let target = Some(user.target());
+            let guess = Guess::begin(connection, Way::PasswordChange, &user.username, &origin, target)?;
+            Ok((user, guess))
         })
         .await?;
-    let name = |user: &User| LogName::user(user.id, sanitize(&user.username));
-    let (user, attempt) = match begun {
-        (user, Err(wait)) => return Err(locked_out(name(&user), &origin, wait)),
-        (user, Ok(attempt)) => (user, attempt),
-    };
-
-    let valid = state
-        .passwords
-        .verify(request.current_password, user.password_hash.clone())
-        .await?;
-    if !valid {
-        // Stored as a failure already.
-        tracing::warn!(
-            "Wrong current password given by {} from {}",
-            name(&user),
-            LogName::address(&origin)
-        );
-        return Err(ApiError::unauthorized(ErrorCode::BadCredentials));
-    }
+    let right = guess.verify(&state.passwords, request.current_password).await?;
     state
         .db
-        .run(move |connection| lockout::succeed(connection, attempt).map_err(ApiError::from))
+        .run(move |connection| right.settle(connection).map_err(ApiError::from))
         .await?;
     if !rule::is_valid(&request.new_password, &limits::current_rules(&state)) {
         return Err(ApiError::bad_request(ErrorCode::InvalidPassword));

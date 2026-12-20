@@ -59,13 +59,18 @@ fn check(connection: &mut SqliteConnection, username: &str, origin: &str) -> Que
 }
 
 /// A guess started: the id of its attempt, or the wait while locked out.
-pub type Begun = Result<i64, std::time::Duration>;
+pub(super) type Begun = Result<i64, std::time::Duration>;
 
 /// Starts an attempt that guesses a password (`Login` or `PasswordChange`): the wait while locked out, else the id of
 /// the attempt, stored as a failure in the same transaction and turned into a success by [`succeed`] once the
 /// password proved right. Guesses checked at once thus see each other's failures before their passwords are checked;
 /// one dropped before its outcome stays a failure.
-pub fn begin(connection: &mut SqliteConnection, kind: AttemptKind, username: &str, origin: &str) -> QueryResult<Begun> {
+pub(super) fn begin(
+    connection: &mut SqliteConnection,
+    kind: AttemptKind,
+    username: &str,
+    origin: &str,
+) -> QueryResult<Begun> {
     debug_assert!(GUESSES.contains(&kind.as_str()), "{kind:?} guesses no password");
     connection.immediate_transaction(|connection| {
         if let Some(wait) = check(connection, username, origin)? {
@@ -86,7 +91,7 @@ pub fn begin(connection: &mut SqliteConnection, kind: AttemptKind, username: &st
 }
 
 /// The attempt [`begin`] stored proved right.
-pub fn succeed(connection: &mut SqliteConnection, attempt: i64) -> QueryResult<()> {
+pub(super) fn succeed(connection: &mut SqliteConnection, attempt: i64) -> QueryResult<()> {
     diesel::update(login_attempts::table.find(attempt))
         .set(login_attempts::success.eq(true))
         .execute(connection)?;
@@ -94,7 +99,7 @@ pub fn succeed(connection: &mut SqliteConnection, attempt: i64) -> QueryResult<(
 }
 
 /// The answer to an attempt made while locked out.
-pub fn refusal(wait: std::time::Duration) -> ApiError {
+pub(super) fn refusal(wait: std::time::Duration) -> ApiError {
     ApiError::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyLoginAttempts).retry_after(wait)
 }
 

@@ -1,6 +1,6 @@
 //! The series and what hangs off them, as read and written by the routes, the push channel and the uploads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use diesel::dsl::count_star;
@@ -121,7 +121,6 @@ fn load_links(
     }
     let relations: Vec<(i64, i64, i32)> = serie_relations::table
         .filter(serie_relations::serie_id.eq_any(ids))
-        .filter(serie_relations::related_serie_id.eq_any(visible_serie_ids(visibility)))
         .order((serie_relations::serie_id, serie_relations::related_serie_id))
         .select((
             serie_relations::serie_id,
@@ -129,7 +128,11 @@ fn load_links(
             serie_relations::relation_type,
         ))
         .load(connection)?;
+    let visible = visible_among(connection, visibility, relations.iter().map(|(_, related, _)| *related))?;
     for (serie_id, related_serie_id, relation_type) in relations {
+        if !visible.contains(&related_serie_id) {
+            continue;
+        }
         links.entry(serie_id).or_default().relations.push(SerieRelationDto {
             related_serie_id,
             relation_type: relation_type_of(relation_type),
@@ -161,17 +164,34 @@ pub(crate) fn similar_pairs(
 ) -> QueryResult<Vec<(i64, i64)>> {
     let mut pairs: Vec<(i64, i64)> = similar_series::table
         .filter(similar_series::serie_id.eq_any(ids))
-        .filter(similar_series::similar_serie_id.eq_any(visible_serie_ids(visibility)))
         .select((similar_series::serie_id, similar_series::similar_serie_id))
         .load(connection)?;
     pairs.extend(
         similar_series::table
             .filter(similar_series::similar_serie_id.eq_any(ids))
-            .filter(similar_series::serie_id.eq_any(visible_serie_ids(visibility)))
             .select((similar_series::similar_serie_id, similar_series::serie_id))
             .load::<(i64, i64)>(connection)?,
     );
+    let visible = visible_among(connection, visibility, pairs.iter().map(|(_, similar)| *similar))?;
+    pairs.retain(|(_, similar)| visible.contains(similar));
     Ok(pairs)
+}
+
+/// The linked series the caller may see. Asked apart from the links: filtered on both ends at once, SQLite looks up
+/// each serie asked with each visible one, which takes seconds on a large library.
+fn visible_among(
+    connection: &mut SqliteConnection,
+    visibility: Visibility,
+    linked: impl Iterator<Item = i64>,
+) -> QueryResult<HashSet<i64>> {
+    let linked: HashSet<i64> = linked.collect();
+    if linked.is_empty() {
+        return Ok(linked);
+    }
+    let visible = visible_serie_ids(visibility)
+        .filter(series::id.eq_any(linked))
+        .load(connection)?;
+    Ok(visible.into_iter().collect())
 }
 
 /// The visible series of these ids, with their chapter counts. Unknown and hidden ids are left out, and so are the

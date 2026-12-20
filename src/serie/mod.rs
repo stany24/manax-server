@@ -9,8 +9,8 @@ use manax_library::dto::serie::{
     AlternativeTitleDto, SerieDto, SeriePersonDto, SerieRelationDto, SerieRelationType, Status,
 };
 
-use crate::schema::{alternative_titles, chapters, serie_relations, series, similar_series};
-use crate::visibility::{ReadContext, Visibility, visible_serie_ids, visible_series};
+use crate::schema::{alternative_titles, chapters, libraries, serie_relations, series, similar_series};
+use crate::visibility::{ReadContext, Visibility, visible_libraries, visible_serie_ids, visible_series};
 
 mod changed;
 mod chapter;
@@ -195,7 +195,8 @@ fn visible_among(
 }
 
 /// The visible series of these ids, with their chapter counts. Unknown and hidden ids are left out, and so are the
-/// links to hidden series.
+/// links to hidden series and tags, and a hidden library. Both the routes and the push channel send series as loaded
+/// here: whatever else a serie names that is rated itself is to be cut here too.
 pub(crate) fn load_series(
     connection: &mut SqliteConnection,
     context: &ReadContext,
@@ -214,9 +215,17 @@ pub(crate) fn load_series(
         .collect();
     let found_ids: Vec<i64> = found.iter().map(|serie| serie.id).collect();
     let mut links = load_links(connection, context, &found_ids)?;
+    let library_ids: HashSet<i64> = found.iter().filter_map(|serie| serie.library_id).collect();
+    let libraries: HashSet<i64> = visible_libraries(context.visibility)
+        .filter(libraries::id.eq_any(library_ids))
+        .select(libraries::id)
+        .load(connection)?
+        .into_iter()
+        .collect();
     Ok(found
         .into_iter()
-        .map(|serie| {
+        .map(|mut serie| {
+            serie.library_id = serie.library_id.filter(|library| libraries.contains(library));
             let count = counts.get(&serie.id).copied().unwrap_or(0);
             let links = links.remove(&serie.id).unwrap_or_default();
             serie.into_dto(count, links)

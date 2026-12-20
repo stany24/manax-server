@@ -12,7 +12,11 @@ use manax_server::hub::Audience;
 use manax_server::hub::MAX_CONNECTIONS_PER_USER;
 use manax_server::hub::Rated;
 use manax_server::schema::libraries;
+use manax_server::schema::serie_relations;
+use manax_server::schema::serie_tags;
 use manax_server::schema::series;
+use manax_server::schema::similar_series;
+use manax_server::schema::tags;
 use manax_server::server::Limits;
 use serde_json::Value;
 use serde_json::json;
@@ -182,6 +186,146 @@ async fn events_reach_exactly_the_readers_allowed_to_see_them() {
     assert_eq!(adult_events[3]["payload"]["libraryId"], json!(adult_library));
     assert_eq!(adult_events[4]["payload"]["id"], json!(teen));
     assert!(events(&mut other).await.is_empty());
+}
+
+/// A reader is pushed what the routes give them, nothing more: with links to hidden series, a hidden tag and a hidden
+/// library to leave out.
+#[tokio::test]
+async fn series_and_tags_are_pushed_as_the_routes_give_them() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let adult_library = server.add_library("Adult").await;
+    let serie = server.add_serie("Serie", None).await;
+    let teen = server.add_serie("Teen", Some("Teen")).await;
+    let adult = server.add_serie("Adult", Some("Adult")).await;
+    let (teen_rating, adult_rating) = (server.rating("Teen").await, server.rating("Adult").await);
+    let tag = server
+        .db
+        .run(move |c| {
+            diesel::update(series::table.find(serie))
+                .set(series::library_id.eq(adult_library))
+                .execute(c)?;
+            let tag: i64 = diesel::insert_into(tags::table)
+                .values((
+                    tags::name.eq("Tag"),
+                    tags::color_argb.eq(-1),
+                    tags::age_rating_id.eq(teen_rating),
+                ))
+                .returning(tags::id)
+                .get_result(c)?;
+            let hidden: i64 = diesel::insert_into(tags::table)
+                .values((
+                    tags::name.eq("Adult tag"),
+                    tags::color_argb.eq(-1),
+                    tags::age_rating_id.eq(adult_rating),
+                ))
+                .returning(tags::id)
+                .get_result(c)?;
+            for (serie, tag) in [(serie, tag), (serie, hidden), (teen, tag), (adult, tag)] {
+                diesel::insert_into(serie_tags::table)
+                    .values((serie_tags::serie_id.eq(serie), serie_tags::tag_id.eq(tag)))
+                    .execute(c)?;
+            }
+            for other in [teen, adult] {
+                diesel::insert_into(serie_relations::table)
+                    .values((
+                        serie_relations::serie_id.eq(serie),
+                        serie_relations::related_serie_id.eq(other),
+                        serie_relations::relation_type.eq(1),
+                    ))
+                    .execute(c)?;
+                diesel::insert_into(similar_series::table)
+                    .values((
+                        similar_series::serie_id.eq(other),
+                        similar_series::similar_serie_id.eq(serie),
+                    ))
+                    .execute(c)?;
+            }
+            Ok::<_, DbError>(tag)
+        })
+        .await
+        .unwrap();
+    let address = server.listen().await;
+
+    // Per reader: the links, tags and library left of the serie, and the series of the tag.
+    for (name, others, tag_count, library, tagged) in [
+        ("Everyone", vec![], 0, None, None),
+        ("Teen", vec![teen], 1, None, Some(vec![serie, teen])),
+        (
+            "Adult",
+            vec![teen, adult],
+            2,
+            Some(adult_library),
+            Some(vec![serie, teen, adult]),
+        ),
+    ] {
+        let readers = [Permission::ReadSeries, Permission::ReadTags];
+        let user = server.add_user(name, PASSWORD, name, &readers).await;
+        let token = server.sign_in(name, PASSWORD).await.access_token;
+        let mut socket = connect(address, &token).await;
+        server.hub.series_updated(vec![serie]);
+        server.hub.tag_updated(tag);
+        server.hub.notify(Audience::User(user), Notification::PersonDeleted(0));
+        let events = events(&mut socket).await;
+
+        let read = server.serie(&token, serie).await;
+        assert_eq!(
+            read.relations.iter().map(|r| r.related_serie_id).collect::<Vec<_>>(),
+            others,
+            "{name}"
+        );
+        assert_eq!(read.similar_serie_ids, others, "{name}");
+        assert_eq!(read.tag_ids.len(), tag_count, "{name}");
+        assert_eq!(read.library_id, library, "{name}");
+        let tag_event = match tagged {
+            Some(tagged) => {
+                let read = server.tag(&token, tag).await;
+                assert_eq!(read.serie_ids, tagged, "{name}");
+                Notification::TagUpdated(read)
+            }
+            None => Notification::TagDeleted(tag),
+        };
+        let expected =
+            [Notification::SerieUpdated(Box::new(read)), tag_event].map(|event| serde_json::to_value(event).unwrap());
+        assert_eq!(events, expected, "{name}");
+    }
+}
+
+/// Deleted before the event goes out: told gone, never brought back.
+#[tokio::test]
+async fn an_update_of_deleted_content_is_pushed_as_its_deletion() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let readers = [
+        Permission::ReadSeries,
+        Permission::ReadTags,
+        Permission::ReadPersons,
+        Permission::ReadLibraries,
+    ];
+    let user = server.add_user("reader", PASSWORD, "Adult", &readers).await;
+    let address = server.listen().await;
+    let mut socket = connect(address, &server.sign_in("reader", PASSWORD).await.access_token).await;
+    server.hub.series_updated(vec![9999]);
+    server.hub.tag_updated(9999);
+    server.hub.notify(
+        Audience::Rated {
+            permission: Permission::ReadLibraries,
+            content: Rated::Library(9999),
+            hidden: Some(Notification::LibraryDeleted(9999)),
+        },
+        Notification::LibraryDeleted(1),
+    );
+    // Nothing for these.
+    server.hub.serie_created(9999);
+    server.hub.person_updated(9999);
+    server.hub.notify(Audience::User(user), Notification::PersonDeleted(0));
+    let expected = [
+        Notification::SerieDeleted(9999),
+        Notification::TagDeleted(9999),
+        Notification::LibraryDeleted(9999),
+    ]
+    .map(|event| serde_json::to_value(event).unwrap());
+    assert_eq!(events(&mut socket).await, expected);
 }
 
 #[tokio::test]

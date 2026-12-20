@@ -21,7 +21,8 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::service::TowerToHyperService;
 use manax_library::logging::LogName;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, join};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tower::ServiceExt;
 
@@ -29,8 +30,8 @@ use crate::address::{Network, is_proxy};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// For the headers of a request, from the opening of the connection or the end of its previous request: a
-    /// keep-alive connection left idle closes after it too.
+    /// For the headers of a request, from the first bytes of the connection or the end of its previous request: a
+    /// keep-alive connection left idle closes after it too. Those first bytes have as long to come.
     pub header_read_timeout: Duration,
     /// Open at once; past it, the next connection waits to be accepted.
     pub max_connections: usize,
@@ -110,13 +111,41 @@ pub async fn serve(
     Ok(())
 }
 
+/// Sent first by an HTTP/2 client.
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+/// Reads until HTTP/1 can be told from HTTP/2, or the client closes. hyper-util tells them apart as well, but with no
+/// time limit: its header-read timeout only starts after.
+async fn first_bytes(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+    let mut read = [0; H2_PREFACE.len()];
+    let mut filled = 0;
+    while filled < read.len() && H2_PREFACE.starts_with(&read[..filled]) {
+        match stream.read(&mut read[filled..]).await? {
+            0 => break,
+            count => filled += count,
+        }
+    }
+    Ok(read[..filled].to_vec())
+}
+
 async fn connection(
-    stream: tokio::net::TcpStream,
+    mut stream: TcpStream,
     peer: SocketAddr,
     app: Router,
     limits: Limits,
     mut closing: watch::Receiver<()>,
 ) {
+    let first = tokio::select! {
+        first = tokio::time::timeout(limits.header_read_timeout, first_bytes(&mut stream)) => first,
+        // No request was begun.
+        _ = closing.changed() => return,
+    };
+    let Ok(Ok(first)) = first else {
+        tracing::trace!("connection ended before its first request");
+        return;
+    };
+    let (reader, writer) = stream.into_split();
+    let stream = join(io::Cursor::new(first).chain(reader), writer);
     let service = app.map_request(move |request: Request<Incoming>| {
         let mut request = request.map(Body::new);
         request.extensions_mut().insert(ConnectInfo(peer));

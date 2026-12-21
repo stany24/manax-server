@@ -474,6 +474,8 @@ async fn the_stylesheet_and_htmx_are_served_under_a_versioned_path_for_good() {
         ("space-grotesk.woff2", "font/woff2"),
         ("icon.svg", "image/svg+xml"),
         ("ui.js", "text/javascript"),
+        ("pager.js", "text/javascript"),
+        ("clock.js", "text/javascript"),
     ] {
         let answer = browser.get(&format!("{base}{name}")).await;
         assert_eq!(answer.status, StatusCode::OK, "{name}");

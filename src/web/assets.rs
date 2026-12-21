@@ -22,7 +22,7 @@ const LIVE: &str = "live.js";
 const UI: &str = "ui.js";
 const ICON: &str = "icon.svg";
 
-const ASSETS: [Asset; 8] = [
+const ASSETS: [Asset; 10] = [
     Asset {
         name: CSS,
         content_type: "text/css; charset=utf-8",
@@ -37,6 +37,17 @@ const ASSETS: [Asset; 8] = [
         name: READER,
         content_type: "text/javascript; charset=utf-8",
         bytes: include_bytes!("static/reader.js"),
+    },
+    // What the reader's script imports, by the names beside its own.
+    Asset {
+        name: "pager.js",
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("static/pager.js"),
+    },
+    Asset {
+        name: "clock.js",
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("static/clock.js"),
     },
     Asset {
         name: LIVE,

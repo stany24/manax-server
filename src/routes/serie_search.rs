@@ -67,7 +67,7 @@ fn matching(
 
 /// The visible series passing every filter that SQL alone decides: all but the chapter counts and read statuses, which
 /// [`by_chapters`] applies.
-pub(super) fn filtered(visibility: Visibility, search: &Search, user_id: i64) -> series::BoxedQuery<'static, Sqlite> {
+pub(crate) fn filtered(visibility: Visibility, search: &Search, user_id: i64) -> series::BoxedQuery<'static, Sqlite> {
     let mut query = visible_series(visibility);
     if !search.included_libraries.is_empty() {
         query = query.filter(series::library_id.eq_any(search.included_libraries.clone()));

@@ -17,6 +17,7 @@ pub const COOKIE_NAME: &str = "manax_web_session";
 const FORWARDED_HOST: &str = "x-forwarded-host";
 const FORWARDED_PROTO: &str = "x-forwarded-proto";
 const HX_REQUEST: &str = "hx-request";
+const HX_TARGET: &str = "hx-target";
 const HX_HISTORY_RESTORE: &str = "hx-history-restore-request";
 
 /// How a request came in.
@@ -26,6 +27,9 @@ pub struct Ctx {
     /// An htmx request that wants the content alone. A history restore wants the whole page: the cache is off, so
     /// going back never shows a bare fragment.
     pub fragment: bool,
+    /// The `id` of the element an htmx request swaps into, when it has one: a page asks for less than the whole
+    /// content when it is swapping into one of its own parts.
+    pub target: Option<String>,
     /// Whether the client reached the server over HTTPS, as told by a trusted proxy.
     pub secure: bool,
     /// The host the client used, as told by a trusted proxy or the `Host` header.
@@ -39,6 +43,7 @@ impl Ctx {
         Self {
             lang: Lang::negotiate(header(headers, ACCEPT_LANGUAGE.as_str())),
             fragment: header(headers, HX_REQUEST) == Some("true") && header(headers, HX_HISTORY_RESTORE).is_none(),
+            target: header(headers, HX_TARGET).map(str::to_owned),
             secure: forwarded(FORWARDED_PROTO).is_some_and(|proto| proto.eq_ignore_ascii_case("https")),
             host: forwarded(FORWARDED_HOST)
                 .or_else(|| header(headers, HOST.as_str()).map(str::to_owned))
@@ -70,6 +75,40 @@ impl FromRequestParts<AppState> for Ctx {
         let peer = peer(parts).await;
         Ok(Self::of(peer, &parts.headers, &state.config.trusted_proxies))
     }
+}
+
+/// The pairs of a query string, in order, a key as often as it is given: `+` is a space, `%XX` a byte.
+pub fn query_pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode(key), decode(value))
+        })
+        .collect()
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => decoded.push(b' '),
+            b'%' if index + 2 < bytes.len()
+                && bytes[index + 1].is_ascii_hexdigit()
+                && bytes[index + 2].is_ascii_hexdigit() =>
+            {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("00");
+                decoded.push(u8::from_str_radix(hex, 16).unwrap_or(b'?'));
+                index += 2;
+            }
+            byte => decoded.push(byte),
+        }
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 /// The address of the peer; none that counts as a proxy when there is none to read.
@@ -178,6 +217,24 @@ mod tests {
             ("hx-request", "true"),
             ("hx-history-restore-request", "true")
         ]));
+    }
+
+    #[test]
+    fn a_query_gives_its_pairs_decoded_and_repeated() {
+        assert_eq!(
+            query_pairs("q=a+b%20c&tag=1&tag=2&empty=&flag&bad=%zz%4"),
+            [
+                ("q", "a b c"),
+                ("tag", "1"),
+                ("tag", "2"),
+                ("empty", ""),
+                ("flag", ""),
+                ("bad", "%zz%4")
+            ]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        );
+        assert_eq!(query_pairs("t=%C3%A9"), [("t".to_owned(), "é".to_owned())]);
+        assert!(query_pairs("").is_empty());
     }
 
     #[test]

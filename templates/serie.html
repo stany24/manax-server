@@ -1,0 +1,65 @@
+{% if banner %}<img class="banner" src="/web/series/{{ id }}/banner" alt="" loading="lazy">{% endif %}
+<article class="serie">
+  <img class="serie-poster" src="/web/series/{{ id }}/poster" alt="" width="200" height="300">
+  <div class="serie-body">
+    <h1>{{ title }}</h1>
+    {% if !alternative_titles.is_empty() %}
+    <ul class="alternatives">
+      {% for title in alternative_titles %}<li>{{ title.0 }}{% if !title.1.is_empty() %} <span class="muted">({{ title.1 }})</span>{% endif %}</li>{% endfor %}
+    </ul>
+    {% endif %}
+    <p class="muted">{{ status }} · {{ chapter_count }} {{ lang.plural("chapter", "chapters", *chapter_count) }} · {{ lang.t("Updated") }} {{ updated }}{% if let Some(library) = library %} · <a href="/web/series?library={{ library.0 }}">{{ library.1 }}</a>{% endif %}</p>
+    {% if !tags.is_empty() %}
+    <p class="chips">{% for tag in tags %}<a class="chip" href="/web/series?tag={{ tag.0 }}">{{ tag.1 }}</a>{% endfor %}</p>
+    {% endif %}
+    {% if !description.is_empty() %}<p class="description">{{ description }}</p>{% endif %}
+  </div>
+</article>
+{% if !credits.is_empty() %}
+<section>
+  <h2>{{ lang.t("Credits") }}</h2>
+  <ul>
+    {% for credit in credits %}<li><a href="/web/series?person={{ credit.person_id }}">{{ credit.name }}</a>{% if !credit.role.is_empty() %} <span class="muted">· {{ credit.role }}</span>{% endif %}</li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if !volumes.is_empty() %}
+<section>
+  <h2>{{ lang.t("Volumes") }}</h2>
+  <ul>
+    {% for volume in volumes %}<li>{{ volume.title }} <span class="muted">· {{ lang.t("Chapter") }} {{ volume.from }}–{{ volume.to }}</span></li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if !related.is_empty() %}
+<section>
+  <h2>{{ lang.t("Related series") }}</h2>
+  <ul>
+    {% for serie in related %}<li><a href="/web/series/{{ serie.id }}">{{ serie.title }}</a>{% if let Some(relation) = serie.relation %} <span class="muted">· {{ relation }}</span>{% else %} <span class="muted">· {{ lang.t("Similar") }}</span>{% endif %}</li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if let Some(chapters) = chapters %}
+<section>
+  <h2>{{ lang.t("Chapters") }}</h2>
+  {% if chapters.is_empty() %}
+  <p class="muted">{{ lang.t("No chapters.") }}</p>
+  {% else %}
+  <ul class="chapters">
+    {% for chapter in chapters %}
+    <li>
+      <span class="chapter-name">{{ lang.t("Chapter") }} {{ chapter.number }}{% if let Some(name) = chapter.title %} · {{ name }}{% endif %}</span>
+      <span class="muted">{{ chapter.pages }} {{ lang.plural("page", "pages", *chapter.pages) }}</span>
+      {% if let Some(state) = chapter.state %}
+      {% match state %}
+      {% when ReadState::Unread %}<span class="state unread">{{ lang.t("Unread") }}</span>
+      {% when ReadState::Started(page) %}<span class="state started">{{ lang.t("Page") }} {{ page }} / {{ chapter.pages }}</span>
+      {% when ReadState::Finished %}<span class="state finished">{{ lang.t("Read") }}</span>
+      {% endmatch %}
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}

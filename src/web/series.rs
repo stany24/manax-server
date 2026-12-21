@@ -1,9 +1,5 @@
 //! The series pages of the web UI: the lists with their search and filters, the serie page, and the posters and banners
-//! it shows. Every page reads through what the API reads through (`load_series`, `serie_search::page`, the
-//! visibility of the caller), and a part needs its permission and its feature as the API route of it does: without
-//! one the part is left out, not refused.
-
-use std::collections::HashMap;
+//! it shows. Every page reads through [`Access`]: a part the user may not see is left out, not refused.
 
 use askama::Template;
 use axum::extract::{Path, RawQuery, State};
@@ -11,28 +7,24 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
-use manax_library::dto::action::Action;
-use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::read::{ChapterProgress, SerieProgressDto, is_finished, reading_position};
+use manax_library::dto::read::{ChapterProgress, is_finished, reading_position};
 use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieRelationType, Status};
 
+use super::access::{Access, Card, Credit, Linked, TagLabel};
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::request::Ctx;
 use super::session::WebUser;
 use super::{Tab, WebError, Who, html, part};
-use crate::auth::Caller;
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiError;
 use crate::query;
-use crate::routes::reads::{progress_of, unsigned};
-use crate::routes::serie_search::{self, Order, OrderKey, Wanted};
+use crate::routes::reads::unsigned;
+use crate::routes::serie_search::{Order, OrderKey, Wanted};
 use crate::routes::series::{Image, image};
-use crate::schema::{chapters, libraries, person_roles, persons, ranks, reads, tags, user_ranks, volumes};
-use crate::serie::{load_series, person_name};
+use crate::schema::{chapters, reads, volumes};
 use crate::state::AppState;
-use crate::visibility::{ReadContext, Visibility, visible_libraries, visible_tags};
 
 /// Series on a page of a list.
 pub const PAGE_SIZE: usize = 24;
@@ -146,76 +138,15 @@ impl Listing {
         if self.descending { "desc" } else { "asc" }
     }
 
-    fn search(&self, persons: bool) -> Search {
+    fn search(&self) -> Search {
         Search {
             included_libraries: self.library.into_iter().collect(),
             included_tags: self.tags.clone(),
-            included_persons: if persons { self.persons.clone() } else { Vec::new() },
+            included_persons: self.persons.clone(),
             query: self.query.clone(),
             ..Search::default()
         }
     }
-}
-
-/// Whether the user holds the permission and its features are on.
-pub(super) fn may(caller: &Caller, state: &AppState, permission: Permission) -> bool {
-    caller.allow(&state.features, permission).is_ok()
-}
-
-/// A serie in a grid, with how far the user is in it as the client marks its covers: nothing for a serie not started.
-pub struct Card {
-    pub id: i64,
-    pub title: String,
-    pub chapters: u64,
-    /// The chapters left to finish; 0 when none is started or all are finished.
-    pub unread: u32,
-    /// The chapters finished.
-    pub read: u32,
-    /// Every chapter is.
-    pub finished: bool,
-}
-
-/// The user whose progress the cards show: none without what `api/me/progress` asks.
-pub(super) fn progress_reader(caller: &Caller, state: &AppState) -> Option<i64> {
-    caller
-        .allow_action(&state.features, Action::ReadProgress)
-        .is_ok()
-        .then(|| caller.user_id())
-}
-
-/// The cards of these series, in the order of the ids; the ones the caller may not see are left out. Marked with the
-/// progress of `reader`.
-pub(super) fn cards(
-    connection: &mut SqliteConnection,
-    context: &ReadContext,
-    ids: &[i64],
-    reader: Option<i64>,
-) -> ApiResult<Vec<Card>> {
-    let progress: HashMap<i64, SerieProgressDto> = match reader {
-        Some(user_id) => progress_of(connection, context.visibility, user_id, Some(ids))?
-            .into_iter()
-            .map(|progress| (progress.serie_id, progress))
-            .collect(),
-        None => HashMap::new(),
-    };
-    let mut found: HashMap<i64, Card> = load_series(connection, context, ids)?
-        .into_iter()
-        .map(|serie| {
-            let (read, all) = progress
-                .get(&serie.id)
-                .map_or((0, 0), |progress| (progress.finished, progress.chapters));
-            let card = Card {
-                id: serie.id,
-                title: serie.title,
-                chapters: serie.chapter_count.max(0) as u64,
-                unread: all.saturating_sub(read),
-                read,
-                finished: all > 0 && read >= all,
-            };
-            (serie.id, card)
-        })
-        .collect();
-    Ok(ids.iter().filter_map(|id| found.remove(id)).collect())
 }
 
 /// The tabs over the home page and the lists, as the client's: home, every serie, then each library the caller may
@@ -244,64 +175,6 @@ pub(super) fn library_tabs(lang: Lang, libraries: Vec<(i64, String)>, shown: &Sh
         selected: matches!(shown, Shown::List(Some(library)) if *library == id),
     }));
     tabs
-}
-
-/// The libraries the caller may see; none without `ReadLibraries`.
-pub(super) fn library_names(
-    connection: &mut SqliteConnection,
-    caller: &Caller,
-    allowed: bool,
-) -> QueryResult<Vec<(i64, String)>> {
-    if !allowed {
-        return Ok(Vec::new());
-    }
-    visible_libraries(caller.visibility)
-        .select((libraries::id, libraries::name))
-        .load(connection)
-}
-
-/// A tag as the client shows it: its name behind a dot of its colour.
-pub(super) struct TagLabel {
-    pub id: i64,
-    pub name: String,
-    /// `#rrggbb`.
-    pub color: String,
-}
-
-/// The tags of these ids the caller may see, by name.
-pub(super) fn tag_labels(
-    connection: &mut SqliteConnection,
-    visibility: Visibility,
-    ids: &[i64],
-) -> QueryResult<Vec<TagLabel>> {
-    let mut found: Vec<(i64, String, i32)> = visible_tags(visibility)
-        .filter(tags::id.eq_any(ids))
-        .select((tags::id, tags::name, tags::color_argb))
-        .load(connection)?;
-    found.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
-    Ok(found
-        .into_iter()
-        .map(|(id, name, argb)| TagLabel {
-            id,
-            name,
-            color: format!("#{:06x}", argb.cast_unsigned() & 0x00ff_ffff),
-        })
-        .collect())
-}
-
-/// The first series of a list of them all, the greatest first: what the home page shows.
-pub(super) fn first_by(
-    connection: &mut SqliteConnection,
-    caller: &Caller,
-    key: OrderKey,
-    count: i64,
-) -> QueryResult<Vec<i64>> {
-    let wanted = Wanted {
-        order: Order { key, descending: true },
-        count,
-        ..Wanted::default()
-    };
-    Ok(serie_search::page(connection, caller.visibility, caller.user_id(), &wanted)?.ids)
 }
 
 #[derive(Template)]
@@ -366,14 +239,11 @@ pub async fn list(
 ) -> Result<Response, WebError> {
     let lang = ctx.lang;
     let who = Who::of(&user, &state);
-    let caller = user.caller;
+    let access = user.access(&state);
+    access.require(Permission::ReadSeries)?;
     let listing = Listing::parse(raw.as_deref());
-    if !may(&caller, &state, Permission::ReadSeries) {
-        return Err(WebError(axum::http::StatusCode::FORBIDDEN));
-    }
-    let persons_on = may(&caller, &state, Permission::ReadPersons);
     let wanted = Wanted {
-        search: listing.search(persons_on),
+        search: listing.search(),
         order: Order {
             key: listing.sort,
             descending: listing.descending,
@@ -382,41 +252,22 @@ pub async fn list(
         count: PAGE_SIZE as i64,
         ..Wanted::default()
     };
-    let context = caller.read_context(&state.features);
-    let reader = progress_reader(&caller, &state);
     let more_target = ctx.target.as_deref().is_some_and(|id| id.starts_with("more-"));
-    let (libraries_on, tags_on) = (
-        may(&caller, &state, Permission::ReadLibraries),
-        may(&caller, &state, Permission::ReadTags),
-    );
     let (shown, total, libraries, tag_picks, person_picks) = {
-        let caller = caller.clone();
         let listing = listing.clone();
         state
             .db
             .run(move |connection| -> Result<_, ApiError> {
-                let found = serie_search::page(connection, caller.visibility, caller.user_id(), &wanted)?;
+                let found = access.page(connection, wanted)?;
                 let total = usize::try_from(found.total).unwrap_or(0);
-                let shown = cards(connection, &context, &found.ids, reader)?;
+                let shown = access.cards(connection, &found.ids)?;
                 if more_target {
                     return Ok((shown, total, Vec::new(), Vec::new(), Vec::new()));
                 }
-                let libraries = library_names(connection, &caller, libraries_on)?;
-                let tag_picks = if tags_on {
-                    named(
-                        visible_tags(caller.visibility)
-                            .select((tags::id, tags::name))
-                            .load(connection)?,
-                        &listing.tags,
-                    )
-                } else {
-                    Vec::new()
-                };
-                let person_picks = if persons_on && !listing.persons.is_empty() {
-                    named(person_names(connection, &listing.persons)?, &listing.persons)
-                } else {
-                    Vec::new()
-                };
+                let libraries = access.libraries(connection)?;
+                let tag_picks = named(access.tags(connection)?, &listing.tags);
+                let persons = access.person_names(connection, &listing.persons)?;
+                let person_picks = named(persons.into_iter().collect(), &listing.persons);
                 Ok((shown, total, libraries, tag_picks, person_picks))
             })
             .await?
@@ -508,23 +359,6 @@ fn named(found: Vec<(i64, String)>, chosen: &[i64]) -> Vec<Pick> {
         .collect()
 }
 
-pub(super) fn person_names(connection: &mut SqliteConnection, ids: &[i64]) -> QueryResult<Vec<(i64, String)>> {
-    let found: Vec<(i64, String, String, String)> = persons::table
-        .filter(persons::id.eq_any(ids))
-        .select((persons::id, persons::first_name, persons::last_name, persons::pseudonym))
-        .load(connection)?;
-    Ok(found
-        .into_iter()
-        .map(|(id, first, last, pseudonym)| (id, person_name(&first, &last, &pseudonym)))
-        .collect())
-}
-
-struct Credit {
-    person_id: i64,
-    name: String,
-    role: String,
-}
-
 struct Volume {
     title: String,
     from: i64,
@@ -536,6 +370,16 @@ struct Related {
     title: String,
     /// `None` for a similar serie.
     relation: Option<&'static str>,
+}
+
+impl Related {
+    fn of(linked: Linked, lang: Lang) -> Self {
+        Self {
+            id: linked.cover.id,
+            title: linked.cover.title,
+            relation: linked.relation.map(|relation| relation_label(lang, relation)),
+        }
+    }
 }
 
 pub(super) struct ChapterRow {
@@ -580,24 +424,6 @@ pub(super) struct ChapterList {
     marks: bool,
 }
 
-/// What of the chapters the caller may see and do.
-#[derive(Clone, Copy)]
-pub(super) struct ChapterParts {
-    pub volumes: bool,
-    pub reads: bool,
-    pub marks: bool,
-}
-
-impl ChapterParts {
-    pub fn of(caller: &Caller, state: &AppState) -> Self {
-        Self {
-            volumes: may(caller, state, Permission::ReadVolumes),
-            reads: may(caller, state, Permission::ReadChapterRead),
-            marks: caller.require(Permission::WriteChapterRead).is_ok(),
-        }
-    }
-}
-
 /// The chapters of the serie page, alone: what a mark swaps in place.
 #[derive(Template)]
 #[template(path = "chapters.html")]
@@ -606,14 +432,14 @@ pub(super) struct ChaptersPart {
     pub list: ChapterList,
 }
 
-/// The chapters of a serie in order, under their volumes, each with how far the user is in it when that is shown.
+/// The chapters of a serie in order, under their volumes, each with how far the user is in it: what of it they may see,
+/// none without `ReadChapters`.
 pub(super) fn chapter_list(
     connection: &mut SqliteConnection,
+    access: &Access,
     lang: Lang,
     serie_id: i64,
-    user_id: i64,
-    parts: ChapterParts,
-) -> QueryResult<ChapterList> {
+) -> QueryResult<Option<ChapterList>> {
     /// A chapter, its pages, when it was added, and the page the user reached and when.
     type Row = (
         i64,
@@ -623,8 +449,16 @@ pub(super) fn chapter_list(
         DateTime<Utc>,
         Option<(i64, DateTime<Utc>)>,
     );
+    if !access.holds(Permission::ReadChapters) {
+        return Ok(None);
+    }
+    let shows_reads = access.holds(Permission::ReadChapterRead);
     let found: Vec<Row> = chapters::table
-        .left_join(reads::table.on(reads::chapter_id.eq(chapters::id).and(reads::user_id.eq(user_id))))
+        .left_join(
+            reads::table.on(reads::chapter_id
+                .eq(chapters::id)
+                .and(reads::user_id.eq(access.user_id()))),
+        )
         .filter(chapters::serie_id.eq(serie_id))
         .order(chapters::number)
         .select((
@@ -636,7 +470,7 @@ pub(super) fn chapter_list(
             (reads::page, reads::date).nullable(),
         ))
         .load(connection)?;
-    let volumes: Vec<(String, i64, i64)> = if parts.volumes {
+    let volumes: Vec<(String, i64, i64)> = if access.holds(Permission::ReadVolumes) {
         volumes::table
             .filter(volumes::serie_id.eq(serie_id))
             .order(volumes::start_index)
@@ -645,7 +479,7 @@ pub(super) fn chapter_list(
     } else {
         Vec::new()
     };
-    let next = if parts.reads { next_chapter(&found) } else { None };
+    let next = if shows_reads { next_chapter(&found) } else { None };
 
     let mut groups: Vec<ChapterGroup> = Vec::new();
     // The volume of the last group, by its place.
@@ -674,7 +508,7 @@ pub(super) fn chapter_list(
             pages: pages.max(0) as u64,
             added: lang.date(added),
             follows: index > 0,
-            state: parts.reads.then(|| match read {
+            state: shows_reads.then(|| match read {
                 None => ReadState::Unread,
                 Some((page, _)) if is_finished(unsigned(page), unsigned(pages)) => ReadState::Finished,
                 Some((page, _)) => ReadState::Started(page + 1),
@@ -700,13 +534,13 @@ pub(super) fn chapter_list(
             }
         });
     }
-    return Ok(ChapterList {
+    return Ok(Some(ChapterList {
         groups,
         headed: !volumes.is_empty(),
         volumes: volumes.len() as u64,
         next,
-        marks: parts.marks,
-    });
+        marks: access.holds(Permission::WriteChapterRead),
+    }));
 
     /// The library's rule, as the client's button follows it; none when every chapter is read.
     fn next_chapter(found: &[Row]) -> Option<Next> {
@@ -855,128 +689,44 @@ pub async fn serie(
 ) -> Result<Response, WebError> {
     let lang = ctx.lang;
     let who = Who::of(&user, &state);
-    let caller = user.caller;
-    if !may(&caller, &state, Permission::ReadSeries) {
-        return Err(WebError(axum::http::StatusCode::FORBIDDEN));
-    }
-    let context = caller.read_context(&state.features);
-    let wants = Wants {
-        library: may(&caller, &state, Permission::ReadLibraries),
-        tags: may(&caller, &state, Permission::ReadTags),
-        credits: may(&caller, &state, Permission::ReadPersons),
-        related: state.features.is_enabled(FeatureType::RelatedSeries),
-        chapters: may(&caller, &state, Permission::ReadChapters),
-        parts: ChapterParts::of(&caller, &state),
-        rank: may(&caller, &state, Permission::ReadRanks),
-    };
-    let banner = state.features.is_enabled(FeatureType::Banners);
-    let user_id = caller.user_id();
+    let access = user.access(&state);
+    access.require(Permission::ReadSeries)?;
     let page = state
         .db
         .run(move |connection| -> Result<Option<SeriePage>, ApiError> {
-            let Some(serie) = load_series(connection, &context, &[id])?.pop() else {
+            let Some(serie) = access.series(connection, &[id])?.pop() else {
                 return Ok(None);
             };
-            let visibility = caller.visibility;
-            let library = match serie.library_id.filter(|_| wants.library) {
-                Some(library) => visible_libraries(visibility)
-                    .filter(libraries::id.eq(library))
-                    .select((libraries::id, libraries::name))
-                    .first(connection)
-                    .optional()?,
-                None => None,
-            };
-            let tag_names = if wants.tags && !serie.tag_ids.is_empty() {
-                tag_labels(connection, visibility, &serie.tag_ids)?
-            } else {
-                Vec::new()
-            };
-            let credits = if wants.credits && !serie.persons.is_empty() {
-                let ids: Vec<i64> = serie.persons.iter().map(|credit| credit.person_id).collect();
-                let names: HashMap<i64, String> = person_names(connection, &ids)?.into_iter().collect();
-                let roles: HashMap<i64, String> = person_roles::table
-                    .select((person_roles::id, person_roles::name))
-                    .load::<(i64, String)>(connection)?
-                    .into_iter()
-                    .collect();
-                serie
-                    .persons
-                    .iter()
-                    .filter_map(|credit| {
-                        Some(Credit {
-                            person_id: credit.person_id,
-                            name: names.get(&credit.person_id)?.clone(),
-                            role: roles.get(&credit.person_role_id).cloned().unwrap_or_default(),
-                        })
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let linked: Vec<Related> = if wants.related {
-                let mut links: Vec<(i64, Option<SerieRelationType>)> = serie
-                    .relations
-                    .iter()
-                    .map(|relation| (relation.related_serie_id, Some(relation.relation_type)))
-                    .collect();
-                links.extend(serie.similar_serie_ids.iter().map(|similar| (*similar, None)));
-                let ids: Vec<i64> = links.iter().map(|link| link.0).collect();
-                let titles: HashMap<i64, String> = load_series(connection, &context, &ids)?
-                    .into_iter()
-                    .map(|related| (related.id, related.title))
-                    .collect();
-                links
-                    .into_iter()
-                    .filter_map(|(id, relation)| {
-                        Some(Related {
-                            id,
-                            title: titles.get(&id)?.clone(),
-                            relation: relation.map(|relation| relation_label(lang, relation)),
-                        })
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let rank = if wants.rank {
-                user_ranks::table
-                    .inner_join(ranks::table)
-                    .filter(user_ranks::user_id.eq(user_id))
-                    .filter(user_ranks::serie_id.eq(id))
-                    .select(ranks::name)
-                    .first::<String>(connection)
-                    .optional()?
-            } else {
-                None
-            };
-            let chapter_rows = if wants.chapters {
-                Some(chapter_list(connection, lang, id, user_id, wants.parts)?)
-            } else {
-                None
-            };
-            let (related, similar) = linked.into_iter().partition(|link| link.relation.is_some());
+            let (related, similar) = access
+                .linked(connection, &serie)?
+                .into_iter()
+                .map(|linked| Related::of(linked, lang))
+                .partition(|link| link.relation.is_some());
             Ok(Some(SeriePage {
                 lang,
                 live: Live::of(&[Part::Serie, Part::ChapterList]).about(id),
                 id,
-                title: serie.title,
-                description: serie.description,
                 status: status_label(lang, serie.status),
                 updated: lang.date(serie.last_modification),
                 chapter_count: serie.chapter_count.max(0) as u64,
-                banner,
+                banner: access.banners(),
+                library: access.library_of(connection, &serie)?,
+                tags: access
+                    .tags_of(connection, std::slice::from_ref(&serie))?
+                    .remove(&id)
+                    .unwrap_or_default(),
+                credits: access.credits(connection, &serie)?,
+                related,
+                similar,
+                rank: access.rank_of(connection, &serie)?,
+                chapters: chapter_list(connection, &access, lang, id)?,
+                title: serie.title,
+                description: serie.description,
                 alternative_titles: serie
                     .alternative_titles
                     .into_iter()
                     .map(|title| (title.name, title.language))
                     .collect(),
-                library,
-                tags: tag_names,
-                credits,
-                related,
-                similar,
-                rank,
-                chapters: chapter_rows,
                 tabs: Vec::new(),
                 panel: None,
             }))
@@ -989,16 +739,6 @@ pub async fn serie(
     page.open(asked.as_deref());
     let title = page.title.clone();
     Ok(html(&ctx, Some(&who), &title, &page))
-}
-
-struct Wants {
-    library: bool,
-    tags: bool,
-    credits: bool,
-    related: bool,
-    chapters: bool,
-    parts: ChapterParts,
-    rank: bool,
 }
 
 /// `GET /web/series/{id}/poster`: the API's, with the cookie.

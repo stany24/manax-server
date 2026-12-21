@@ -2,7 +2,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::user::{
@@ -12,11 +12,13 @@ use manax_library::logging::LogName;
 use manax_library::password as rule;
 
 use crate::address::ClientAddress;
-use crate::auth::guess::{Guess, Right, Target, Way};
+use crate::auth::guess::{Guess, Way};
 use crate::auth::lockout::AttemptKind;
 use crate::auth::permissions;
+use crate::auth::sign_in::{is_unclaimed, sign_in};
 use crate::auth::tokens::{Refreshed, TokenPair, TokenStore};
-use crate::auth::{Caller, MAX_USERNAME_LENGTH, is_username_too_long, lockout};
+use crate::auth::user::User;
+use crate::auth::{Caller, is_username_too_long, lockout};
 use crate::db::Connection;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Hub;
@@ -37,51 +39,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/me/password", put(change_password))
 }
 
-#[derive(Queryable, Selectable)]
-#[diesel(table_name = users, check_for_backend(diesel::sqlite::Sqlite))]
-pub(crate) struct User {
-    pub id: i64,
-    pub username: String,
-    pub password_hash: String,
-    pub role: i32,
-    pub age_rating_id: i64,
-    pub creation: DateTime<Utc>,
-    pub last_login: Option<DateTime<Utc>>,
-}
-
-impl User {
-    pub fn role(&self) -> UserRole {
-        role_of(self.role)
-    }
-
-    fn target(&self) -> Target {
-        Target {
-            id: self.id,
-            password_hash: self.password_hash.clone(),
-        }
-    }
-
-    pub fn into_dto(self) -> UserDto {
-        UserDto {
-            id: self.id,
-            username: self.username,
-            role: role_of(self.role),
-            age_rating_id: self.age_rating_id,
-            creation: self.creation,
-            last_login: self.last_login,
-        }
-    }
-}
-
-/// A stored role; an unknown number reads as the lowest.
-pub(crate) fn role_of(code: i32) -> UserRole {
-    match code {
-        3 => UserRole::Owner,
-        2 => UserRole::Admin,
-        _ => UserRole::User,
-    }
-}
-
 /// Signs in. On a server with no user yet, the first sign-in claims it: that user becomes its owner.
 #[utoipa::path(
     post,
@@ -98,92 +55,10 @@ async fn login(
     Json(request): Json<UserLoginDto>,
 ) -> ApiResult<Json<UserLoginResultDto>> {
     let origin = address.to_string();
-    let username = request.username.clone();
-    let too_long = is_username_too_long(&username);
-    let begun = state
-        .db
-        .run({
-            let origin = origin.clone();
-            move |connection| -> ApiResult<Option<(Guess, Option<User>)>> {
-                let users: i64 = users::table.count().get_result(connection)?;
-                if users == 0 {
-                    return Ok(None);
-                }
-                if too_long {
-                    tracing::warn!(
-                        "Failed login attempt for a username over {MAX_USERNAME_LENGTH} characters from {}",
-                        LogName::address(&origin)
-                    );
-                    return Err(ApiError::unauthorized(ErrorCode::BadCredentials));
-                }
-                let user = users::table
-                    .filter(users::username.eq(&username))
-                    .select(User::as_select())
-                    .first(connection)
-                    .optional()?;
-                let target = user.as_ref().map(User::target);
-                let guess = Guess::begin(connection, Way::Login, &username, &origin, target)?;
-                Ok(Some((guess, user)))
-            }
-        })
-        .await?;
-    let Some((guess, user)) = begun else {
-        return claim(&state, request, origin).await;
-    };
-    let right = guess.verify(&state.passwords, request.password).await?;
-    // Only the password of a user is right.
-    let user = user.ok_or_else(|| ApiError::unauthorized(ErrorCode::BadCredentials))?;
-
-    let tokens = state.tokens.clone();
-    let (tokens, user) = state
-        .db
-        .run(move |connection| signed_in(connection, &tokens, user, right, &origin))
-        .await?;
-    Ok(Json(result(tokens, user.into_dto())))
-}
-
-/// Refuses a password replaced while it was being checked: what was given is no longer right, and the sessions it opened
-/// have ended. In the immediate transaction using the answer, so that it holds until then.
-pub(crate) fn still_current(connection: &mut SqliteConnection, user: &User) -> ApiResult<()> {
-    let current: Option<String> = users::table
-        .find(user.id)
-        .select(users::password_hash)
-        .first(connection)
-        .optional()?;
-    if current.as_ref() == Some(&user.password_hash) {
-        return Ok(());
+    match sign_in::<TokenPair>(&state, &request.username, &request.password, &origin).await? {
+        Some((tokens, user)) => Ok(Json(result(tokens, user.into_dto()))),
+        None => claim(&state, request, origin).await,
     }
-    tracing::warn!(
-        "Password of {} refused: replaced while it was being checked",
-        LogName::user(user.id, sanitize(&user.username))
-    );
-    Err(ApiError::unauthorized(ErrorCode::BadCredentials))
-}
-
-/// Opens the session of a user who gave the right password.
-fn signed_in(
-    connection: &mut Connection,
-    tokens: &TokenStore,
-    mut user: User,
-    right: Right,
-    origin: &str,
-) -> ApiResult<(TokenPair, User)> {
-    let now = Utc::now();
-    let pair = connection.immediate_transaction(|connection| -> ApiResult<TokenPair> {
-        still_current(connection, &user)?;
-        right.settle(connection)?;
-        diesel::update(users::table.find(user.id))
-            .set(users::last_login.eq(now))
-            .execute(connection)?;
-        Ok(tokens.sign_in(connection, user.id)?)
-    })?;
-    user.last_login = Some(now);
-    tracing::info!(
-        "User {} logged in successfully from {}",
-        LogName::user(user.id, sanitize(&user.username)),
-        LogName::address(origin)
-    );
-    Ok((pair, user))
 }
 
 /// Whether the server has no user yet, so can be claimed.
@@ -196,11 +71,11 @@ fn signed_in(
     responses((status = 200, body = bool)),
 )]
 async fn claimable(State(state): State<AppState>) -> ApiResult<Json<bool>> {
-    let users = state
+    let unclaimed = state
         .db
-        .run(|connection| -> ApiResult<i64> { Ok(users::table.count().get_result(connection)?) })
+        .run(|connection| is_unclaimed(connection).map_err(ApiError::from))
         .await?;
-    Ok(Json(users == 0))
+    Ok(Json(unclaimed))
 }
 
 /// Makes the first user, the owner, of a server with no user yet.
@@ -230,14 +105,14 @@ async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiRe
         return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
     }
     // A claimed server answers without the cost of a hash; the transaction below checks again.
-    let claimed = state
+    let unclaimed = state
         .db
-        .run(|connection| -> ApiResult<bool> { Ok(users::table.count().get_result::<i64>(connection)? != 0) })
+        .run(|connection| is_unclaimed(connection).map_err(ApiError::from))
         .await?;
-    let hash = if claimed {
-        None
-    } else {
+    let hash = if unclaimed {
         Some(state.passwords.hash(request.password).await?)
+    } else {
+        None
     };
 
     let tokens = state.tokens.clone();
@@ -246,8 +121,8 @@ async fn claim(state: &AppState, request: UserLoginDto, origin: String) -> ApiRe
         .run(move |connection| -> ApiResult<(TokenPair, User)> {
             // None when the server is already claimed.
             let user = connection.immediate_transaction(|connection| -> ApiResult<Option<User>> {
-                let users: i64 = users::table.count().get_result(connection)?;
-                let Some(hash) = hash.as_ref().filter(|_| users == 0) else {
+                let unclaimed = is_unclaimed(connection)?;
+                let Some(hash) = hash.as_ref().filter(|_| unclaimed) else {
                     return Ok(None);
                 };
                 let rating: i64 = age_ratings::table
@@ -507,7 +382,7 @@ async fn change_password(
         .change(
             move |connection| -> ApiResult<(TokenPair, User)> {
                 let pair = connection.immediate_transaction(|connection| -> ApiResult<TokenPair> {
-                    still_current(connection, &user)?;
+                    user.still_current(connection)?;
                     diesel::update(users::table.find(user.id))
                         .set(users::password_hash.eq(&hash))
                         .execute(connection)?;

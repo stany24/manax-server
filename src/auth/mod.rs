@@ -4,7 +4,9 @@ pub mod guess;
 pub mod lockout;
 pub mod password;
 pub mod permissions;
+pub mod sign_in;
 pub mod tokens;
+pub mod user;
 
 pub use caller::Caller;
 

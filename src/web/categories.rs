@@ -4,14 +4,13 @@
 
 use askama::Template;
 use axum::extract::{RawQuery, State};
-use axum::http::StatusCode;
 use axum::response::Response;
 use manax_library::dto::permission::Permission;
 
+use super::access::Card;
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::request::Ctx;
-use super::series::{Card, cards, progress_reader};
 use super::session::WebUser;
 use super::{Tab, WebError, Who};
 use crate::error::ApiError;
@@ -40,25 +39,21 @@ pub async fn page(
 ) -> Result<Response, WebError> {
     let lang = ctx.lang;
     let who = Who::of(&user, &state);
-    let caller = user.caller;
-    caller
-        .allow(&state.features, Permission::ReadMyCategories)
-        .map_err(|_| WebError(StatusCode::FORBIDDEN))?;
+    let access = user.access(&state);
+    access.require(Permission::ReadMyCategories)?;
     let asked: Option<i64> = query::pairs(raw.as_deref().unwrap_or_default())
         .into_iter()
         .find_map(|(key, value)| (key == "category").then(|| value.parse().ok())?);
-    let context = caller.read_context(&state.features);
-    let reader = progress_reader(&caller, &state);
     let (tabs, series) = state
         .db
         .run(move |connection| -> Result<_, ApiError> {
-            let categories = categories_of(connection, caller.user_id(), caller.visibility)?;
+            let categories = categories_of(connection, access.user_id(), access.visibility())?;
             let shown = categories
                 .iter()
                 .find(|category| Some(category.id) == asked)
                 .or(categories.first());
             let series = match shown {
-                Some(category) => Some(cards(connection, &context, &category.serie_ids, reader)?),
+                Some(category) => Some(access.cards(connection, &category.serie_ids)?),
                 None => None,
             };
             let shown = shown.map(|category| category.id);

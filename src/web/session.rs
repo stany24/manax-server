@@ -11,12 +11,13 @@ use diesel::prelude::*;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::user::UserRole;
 
+use super::access::Access;
 use super::request::session_cookie;
 use crate::auth::Caller;
 use crate::auth::tokens::AccessToken;
+use crate::auth::user::role_of;
 use crate::error::{ApiError, ApiResult};
 use crate::query::encode;
-use crate::routes::auth::role_of;
 use crate::schema::{user_permissions, users};
 use crate::state::AppState;
 use crate::visibility::visibility_of;
@@ -33,6 +34,11 @@ pub struct WebUser {
 impl WebUser {
     pub fn username(&self) -> &str {
         &self.caller.token.username
+    }
+
+    /// What they get of the data.
+    pub fn access(&self, state: &AppState) -> Access {
+        Access::of(self.caller.clone(), state)
     }
 }
 

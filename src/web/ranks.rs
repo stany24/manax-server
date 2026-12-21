@@ -5,14 +5,13 @@ use std::collections::HashMap;
 
 use askama::Template;
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::response::Response;
 use manax_library::dto::permission::Permission;
 
+use super::access::Cover;
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::request::Ctx;
-use super::series::{Card, cards};
 use super::session::WebUser;
 use super::{WebError, Who};
 use crate::error::ApiError;
@@ -21,7 +20,7 @@ use crate::state::AppState;
 
 struct Group {
     name: String,
-    series: Vec<Card>,
+    series: Vec<Cover>,
 }
 
 #[derive(Template)]
@@ -36,16 +35,13 @@ struct Ranks {
 pub async fn page(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Result<Response, WebError> {
     let lang = ctx.lang;
     let who = Who::of(&user, &state);
-    let caller = user.caller;
-    caller
-        .allow(&state.features, Permission::ReadRanks)
-        .map_err(|_| WebError(StatusCode::FORBIDDEN))?;
-    let context = caller.read_context(&state.features);
+    let access = user.access(&state);
+    access.require(Permission::ReadRanks)?;
     let groups = state
         .db
         .run(move |connection| -> Result<Vec<Group>, ApiError> {
             let mut given: HashMap<i64, Vec<i64>> = HashMap::new();
-            for rank in my_ranks_of(connection, caller.user_id(), caller.visibility)? {
+            for rank in my_ranks_of(connection, access.user_id(), access.visibility())? {
                 given.entry(rank.rank_id).or_default().push(rank.serie_id);
             }
             let mut groups = Vec::new();
@@ -53,7 +49,7 @@ pub async fn page(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
                 let Some(ids) = given.remove(&rank.id) else {
                     continue;
                 };
-                let series = cards(connection, &context, &ids, None)?;
+                let series = access.covers(connection, &ids)?;
                 if !series.is_empty() {
                     groups.push(Group {
                         name: rank.name,

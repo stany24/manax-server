@@ -2238,6 +2238,74 @@ async fn the_ranks_page_lists_the_series_by_rank_and_the_serie_page_shows_the_ra
     );
 }
 
+/// A title is part of the serie, wherever a page names it: `ReadSeries`, as `api/series/{id}`.
+#[tokio::test]
+async fn without_the_permission_to_read_series_no_page_names_one() {
+    let server = Server::with_web().await;
+    set_feature(&server, FeatureType::UserCategories, true);
+    set_feature(&server, FeatureType::Ranks, true);
+    let (blind, user) = own(
+        &server,
+        "blind",
+        "Adult",
+        &[
+            Permission::ReadChapters,
+            Permission::ReadMyCategories,
+            Permission::ReadRanks,
+        ],
+    )
+    .await;
+    let serie = server.add_serie("Moon", None).await;
+    let chapter = server.add_pages(serie, 1, 2).await;
+    add_category(&server, user, "Later", 1, &[serie]).await;
+    let best = rank(&server, "S").await;
+    give_rank(&server, user, serie, best).await;
+
+    for path in [
+        "/web".to_owned(),
+        "/web/categories".to_owned(),
+        "/web/ranks".to_owned(),
+        format!("/web/chapters/{chapter}"),
+    ] {
+        let page = blind.get(&path).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        assert!(!page.text().contains("Moon"), "{path}: {}", page.text());
+    }
+    let reader = blind.get(&format!("/web/chapters/{chapter}")).await.text();
+    assert!(reader.contains("<title>Chapter 1 · Manax</title>"), "{reader}");
+}
+
+/// The answer to a mark is the chapters of the serie, which are only for who may read them.
+#[tokio::test]
+async fn a_mark_without_the_permission_to_read_chapters_is_made_and_tells_nothing() {
+    let server = Server::with_web().await;
+    let (blind, user) = own(
+        &server,
+        "blind",
+        "Adult",
+        &[Permission::ReadSeries, Permission::WriteChapterRead],
+    )
+    .await;
+    let serie = server.add_serie("Moon", None).await;
+    let chapter = server.add_pages(serie, 1, 3).await;
+    let after = server.add_pages(serie, 2, 3).await;
+
+    for (marked, mark, page) in [
+        (chapter, "mark-read", Some(2)),
+        (chapter, "mark-unread", None),
+        (after, "mark-before", Some(2)),
+    ] {
+        let answer = blind.post(&format!("/web/chapters/{marked}/{mark}"), &[]).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{mark}");
+        assert_eq!(answer.text(), "", "{mark}");
+        assert_eq!(
+            server.stored_read(chapter, user).await.map(|read| read.0),
+            page,
+            "{mark}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_stats_page_shows_the_figures_of_the_api() {
     let server = Server::with_web().await;

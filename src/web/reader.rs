@@ -1,7 +1,7 @@
 //! The chapter reader of the web UI: the reader page, the pages and the layout it loads, the progress it reports,
 //! and the marks of the serie page (read, unread, read up to here). How a chapter is laid out is the library's
 //! (`reading`), as in the client: the script is told, it decides nothing. Reading rules are the API's: the pages come from
-//! `serve_page` under the `PagesPermit`, a report and a mark go through the functions of `routes/reads.rs`, and a
+//! `serve_page` under the `PagesPermit`, a report and a mark go through [`crate::reads`], and a
 //! chapter the caller may not see is 404.
 
 use askama::Template;
@@ -25,8 +25,8 @@ use super::{WebError, Who, html, part};
 use crate::error::ApiError;
 use crate::query;
 use crate::rate_limit::PagesPermit;
+use crate::reads::{forget, record, record_before};
 use crate::routes::chapters::{serve_page, sizes_of};
-use crate::routes::reads::{forget, record, record_before};
 use crate::state::AppState;
 
 #[derive(Template)]
@@ -92,7 +92,6 @@ fn script_mode(mode: ReadingMode) -> &'static str {
 
 /// `GET /web/chapters/{id}/layout`: what the script needs before any page arrives.
 pub async fn layout(State(state): State<AppState>, user: WebUser, Path(id): Path<i64>) -> Result<Response, ApiError> {
-    user.caller.allow(&state.features, Permission::ReadChapters)?;
     Ok(Json(PageLayout::of(sizes_of(&state, &user.caller, id).await?)).into_response())
 }
 
@@ -105,7 +104,6 @@ pub async fn page(
     Path((id, number)): Path<(i64, usize)>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    user.caller.allow(&state.features, Permission::ReadChapters)?;
     let mut response = serve_page(&state, &user.caller, id, number, headers).await?;
     // A page is for this user only; the browser asks again, and gets a 304 while its copy is current.
     response
@@ -125,7 +123,6 @@ pub async fn progress(
     Path(id): Path<i64>,
     body: Bytes,
 ) -> Result<StatusCode, WebError> {
-    user.caller.require(Permission::WriteChapterRead)?;
     if body.len() > MAX_REPORT {
         return Err(WebError(StatusCode::BAD_REQUEST));
     }
@@ -146,7 +143,7 @@ pub async fn progress(
         seconds,
         mark: false,
     };
-    record(&state, user.caller.visibility, user.caller.user_id(), create).await?;
+    record(&state, &user.caller, create).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -161,9 +158,7 @@ pub enum Mark {
 /// `POST /web/chapters/{id}/mark-…`: marks, then answers the chapter list of the serie, which the page swaps in place;
 /// nothing (204) to a user who may not read chapters.
 async fn mark(ctx: Ctx, state: AppState, user: WebUser, id: i64, how: Mark) -> Result<Response, WebError> {
-    let access = user.access(&state);
-    access.require(Permission::WriteChapterRead)?;
-    let (visibility, user_id) = (access.visibility(), access.user_id());
+    let caller = &user.caller;
     match how {
         Mark::Read => {
             // Past the last page is the last page: the chapter is finished. Marked, not read: no history.
@@ -174,11 +169,12 @@ async fn mark(ctx: Ctx, state: AppState, user: WebUser, id: i64, how: Mark) -> R
                 seconds: 0,
                 mark: true,
             };
-            record(&state, visibility, user_id, create).await?;
+            record(&state, caller, create).await?;
         }
-        Mark::Unread => forget(&state, visibility, user_id, id).await?,
-        Mark::Before => record_before(&state, visibility, user_id, id).await?,
+        Mark::Unread => forget(&state, caller, id).await?,
+        Mark::Before => record_before(&state, caller, id).await?,
     }
+    let access = user.access(&state);
     if !access.holds(Permission::ReadChapters) {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }

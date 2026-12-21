@@ -15,8 +15,8 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 use manax_library::password as rule;
 
-use super::auth::{User, role_of};
 use super::limits;
+use crate::auth::user::{User, role_of};
 use crate::auth::{Caller, is_username_too_long, permissions};
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;

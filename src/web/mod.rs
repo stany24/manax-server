@@ -7,6 +7,7 @@
 //! security headers, and HTML pages for the refusals (a handler answers a bare status, which the guard turns into a
 //! page in the layout).
 
+mod access;
 mod assets;
 mod categories;
 pub mod lang;
@@ -64,7 +65,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/stats", get(stats::page))
         .route("/web/settings", get(settings::page))
         .route("/web/push", get(push::connect))
-        .route("/web/login", get(login::page).post(login::sign_in))
+        .route("/web/login", get(login::page).post(login::submit))
         .route("/web/logout", post(login::sign_out))
         .route("/web/language", post(language::choose))
         .route("/web/static/{version}/{name}", get(assets::serve))
@@ -89,7 +90,7 @@ pub struct Who {
 
 impl Who {
     pub fn of(user: &session::WebUser, state: &AppState) -> Self {
-        let may = |permission| user.caller.allow(&state.features, permission).is_ok();
+        let access = user.access(state);
         Self {
             username: user.username().to_owned(),
             initial: user
@@ -99,9 +100,9 @@ impl Who {
                 .map(|first| first.to_uppercase().collect())
                 .unwrap_or_default(),
             role: user.role,
-            categories: may(Permission::ReadMyCategories),
-            ranks: may(Permission::ReadRanks),
-            stats: may(Permission::ReadSelfStats),
+            categories: access.holds(Permission::ReadMyCategories),
+            ranks: access.holds(Permission::ReadRanks),
+            stats: access.holds(Permission::ReadSelfStats),
         }
     }
 }

@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use super::lang::Lang;
 use super::request::Ctx;
-use super::series::{ChapterParts, ChaptersPart, chapter_list, may};
+use super::series::{ChaptersPart, chapter_list};
 use super::session::WebUser;
 use super::{WebError, Who, html, part};
 use crate::error::{ApiError, ApiResult};
@@ -38,7 +38,8 @@ struct Reader {
     lang: Lang,
     id: i64,
     serie_id: i64,
-    serie_title: String,
+    /// None for a user who may read chapters but not series.
+    serie_title: Option<String>,
     number: i64,
     title: Option<String>,
     pages: i64,
@@ -59,14 +60,8 @@ pub async fn reader(
 ) -> Result<Response, WebError> {
     let lang = ctx.lang;
     let who = Who::of(&user, &state);
-    let caller = user.caller;
-    if !may(&caller, &state, Permission::ReadChapters) {
-        return Err(WebError(StatusCode::FORBIDDEN));
-    }
-    let resume = may(&caller, &state, Permission::ReadChapterRead);
-    let report = caller.require(Permission::WriteChapterRead).is_ok();
-    let visibility = caller.visibility;
-    let user_id = caller.user_id();
+    let access = user.access(&state);
+    access.require(Permission::ReadChapters)?;
     let page = state
         .db
         .run(move |connection| -> ApiResult<Reader> {
@@ -74,7 +69,7 @@ pub async fn reader(
                 chapters::table
                     .inner_join(series::table)
                     .filter(chapters::id.eq(id))
-                    .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+                    .filter(chapters::serie_id.eq_any(visible_serie_ids(access.visibility())))
                     .select((
                         chapters::serie_id,
                         series::title,
@@ -86,9 +81,9 @@ pub async fn reader(
                     .optional()?
                     .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
             // Where the user stopped, unless the chapter is finished: then it is read again from its start.
-            let start = if resume {
+            let start = if access.holds(Permission::ReadChapterRead) {
                 let read: Option<i64> = reads::table
-                    .find((id, user_id))
+                    .find((id, access.user_id()))
                     .select(reads::page)
                     .first(connection)
                     .optional()?;
@@ -114,18 +109,22 @@ pub async fn reader(
                 lang,
                 id,
                 serie_id,
-                serie_title,
+                serie_title: access.holds(Permission::ReadSeries).then_some(serie_title),
                 number,
                 title,
                 pages,
                 start,
-                report,
+                report: access.holds(Permission::WriteChapterRead),
                 previous,
                 next,
             })
         })
         .await?;
-    let heading = format!("{} · {} {}", page.serie_title, lang.t("Chapter"), page.number);
+    let chapter = format!("{} {}", lang.t("Chapter"), page.number);
+    let heading = match &page.serie_title {
+        Some(serie) => format!("{serie} · {chapter}"),
+        None => chapter,
+    };
     Ok(html(&ctx, Some(&who), &heading, &page))
 }
 
@@ -161,9 +160,7 @@ fn script_mode(mode: ReadingMode) -> &'static str {
 
 /// `GET /web/chapters/{id}/layout`: what the script needs before any page arrives.
 pub async fn layout(State(state): State<AppState>, user: WebUser, Path(id): Path<i64>) -> Result<Response, ApiError> {
-    if !may(&user.caller, &state, Permission::ReadChapters) {
-        return Err(ApiError::forbidden());
-    }
+    user.caller.allow(&state.features, Permission::ReadChapters)?;
     Ok(Json(PageLayout::of(sizes_of(&state, &user.caller, id).await?)).into_response())
 }
 
@@ -176,9 +173,7 @@ pub async fn page(
     Path((id, number)): Path<(i64, usize)>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    if !may(&user.caller, &state, Permission::ReadChapters) {
-        return Err(ApiError::forbidden());
-    }
+    user.caller.allow(&state.features, Permission::ReadChapters)?;
     let mut response = serve_page(&state, &user.caller, id, number, headers).await?;
     // A page is for this user only; the browser asks again, and gets a 304 while its copy is current.
     response
@@ -231,11 +226,12 @@ pub enum Mark {
     Before,
 }
 
-/// `POST /web/chapters/{id}/mark-…`: marks, then answers the chapter list of the serie, which the page swaps in place.
+/// `POST /web/chapters/{id}/mark-…`: marks, then answers the chapter list of the serie, which the page swaps in place;
+/// nothing (204) to a user who may not read chapters.
 async fn mark(ctx: Ctx, state: AppState, user: WebUser, id: i64, how: Mark) -> Result<Response, WebError> {
-    let caller = user.caller;
-    caller.require(Permission::WriteChapterRead)?;
-    let (visibility, user_id) = (caller.visibility, caller.user_id());
+    let access = user.access(&state);
+    access.require(Permission::WriteChapterRead)?;
+    let (visibility, user_id) = (access.visibility(), access.user_id());
     match how {
         Mark::Read => {
             // Past the last page is the last page: the chapter is finished. Marked, not read: no history.
@@ -252,16 +248,18 @@ async fn mark(ctx: Ctx, state: AppState, user: WebUser, id: i64, how: Mark) -> R
         Mark::Before => record_before(&state, visibility, user_id, id).await?,
     }
     // A chapter that is not read is a chapter that may be gone: its serie is looked up as the API looks it up.
-    let parts = ChapterParts::of(&caller, &state);
     let lang = ctx.lang;
     let list = state
         .db
         .run(move |connection| -> ApiResult<_> {
             let serie_id = chapter_serie(connection, visibility, id)?;
-            Ok(chapter_list(connection, lang, serie_id, user_id, parts)?)
+            Ok(chapter_list(connection, &access, lang, serie_id)?)
         })
         .await?;
-    Ok(part(&ChaptersPart { lang, list }))
+    Ok(match list {
+        Some(list) => part(&ChaptersPart { lang, list }),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
 }
 
 fn chapter_serie(connection: &mut SqliteConnection, visibility: Visibility, id: i64) -> ApiResult<i64> {

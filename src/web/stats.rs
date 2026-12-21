@@ -2,7 +2,6 @@
 
 use askama::Template;
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::response::Response;
 use manax_library::dto::permission::Permission;
 
@@ -28,13 +27,11 @@ struct Stats {
 pub async fn page(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Result<Response, WebError> {
     let lang = ctx.lang;
     let who = Who::of(&user, &state);
-    let caller = user.caller;
-    caller
-        .require(Permission::ReadSelfStats)
-        .map_err(|_| WebError(StatusCode::FORBIDDEN))?;
+    let access = user.access(&state);
+    access.require(Permission::ReadSelfStats)?;
     let stats = state
         .db
-        .run(move |connection| self_stats_of(connection, caller.user_id(), caller.visibility))
+        .run(move |connection| self_stats_of(connection, access.user_id(), access.visibility()))
         .await?;
     let most_ranked = stats.ranks.iter().map(|item| item.count).max().unwrap_or(0);
     let page = Stats {

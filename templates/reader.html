@@ -1,7 +1,7 @@
 <div class="reader" data-reader data-chapter="{{ id }}" data-serie="{{ serie_id }}" data-pages="{{ pages }}" data-start="{{ start }}"{% if report %} data-report="1"{% endif %} data-failed="{{ lang.t("This page could not be loaded.") }}">
   <header class="reader-bar">
     <a class="button" href="/web/series/{{ serie_id }}">{{ lang.t("Back") }}</a>
-    <h1 class="reader-title">{{ serie_title }} — {{ lang.t("Chapter") }} {{ number }}{% if let Some(name) = title %}: {{ name }}{% endif %}</h1>
+    <h1 class="reader-title">{% if let Some(serie) = serie_title %}{{ serie }} — {% endif %}{{ lang.t("Chapter") }} {{ number }}{% if let Some(name) = title %}: {{ name }}{% endif %}</h1>
     <span class="reader-position muted" data-position aria-live="polite"></span>
     <span class="select">
       <select data-mode aria-label="{{ lang.t("Reading mode") }}">

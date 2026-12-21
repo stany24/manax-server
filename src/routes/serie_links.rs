@@ -47,7 +47,7 @@ fn parameter<'a>(query: &'a HashMap<String, String>, name: &str) -> ApiResult<&'
     path = "/api/serie-links",
     operation_id = "serie_links_list",
     tag = "serie_links",
-    description = "list",
+    description = "The upload folders linked to a serie the caller may see, by folder.",
     responses((status = 200, body = Vec<SerieLinkDto>)),
     security(("bearer" = [])),
 )]
@@ -132,7 +132,7 @@ async fn set(State(state): State<AppState>, caller: Caller, Json(link): Json<Ser
     path = "/api/serie-links",
     operation_id = "serie_links_remove",
     tag = "serie_links",
-    description = "remove",
+    description = "Unlinks the folder given as `directory`. 404 when it has no link to a serie the caller may see.",
     responses((status = 204)),
     security(("bearer" = [])),
 )]

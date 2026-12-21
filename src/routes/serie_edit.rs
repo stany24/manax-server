@@ -43,7 +43,7 @@ fn has_conflicting_relations(relations: &[SerieRelationDto]) -> bool {
     tag = "series",
     description = "Returns the id of the new serie, made on the save point chosen by `storage::choose_save_point`.",
     request_body = SerieCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 pub async fn create(
@@ -98,7 +98,7 @@ pub async fn create(
     description = "Metadata, tags, alternative titles, a manual age rating, and while the `RelatedSeries` feature is on its relations and similar series. Tags and a library hidden from the editor stay; credits naming an unknown person or role are dropped. Unless rated by hand, it is rerated from its tags and library, hidden from the editor or not.",
     params(("id" = i64, Path)),
     request_body = SerieUpdateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 pub async fn update(
@@ -407,7 +407,7 @@ fn store_similar(
     description = "Replaces the relations of a serie, with their inverses on the related series, and nothing else: answering which inverse a main story has cannot overwrite a concurrent edit of the metadata.",
     params(("id" = i64, Path)),
     request_body = Vec<SerieRelationDto>,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 pub async fn set_relations(

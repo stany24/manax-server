@@ -61,7 +61,7 @@ fn tagged(connection: &mut SqliteConnection, id: i64) -> QueryResult<Vec<i64>> {
     path = "/api/tags",
     operation_id = "tags_list",
     tag = "tags",
-    description = "list",
+    description = "The ids of the tags the caller may see.",
     responses((status = 200, body = Vec<i64>)),
     security(("bearer" = [])),
 )]
@@ -85,7 +85,7 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     path = "/api/tags/{id}",
     operation_id = "tags_read",
     tag = "tags",
-    description = "read",
+    description = "404 for a tag hidden from the caller.",
     params(("id" = i64, Path)),
     responses((status = 200, body = TagDto)),
     security(("bearer" = [])),
@@ -110,7 +110,7 @@ async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
     tag = "tags",
     description = "Returns the id of the new tag, unrated. 400 for a blank name, 409 when another tag has it.",
     request_body = TagCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn create(
@@ -171,7 +171,7 @@ async fn create(
     description = "An unknown age rating leaves it unrated; a new one rerates its series, hidden ones included. 400 for a blank name, 404 for a tag hidden from the caller, 409 when another tag has the name.",
     params(("id" = i64, Path)),
     request_body = TagUpdateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn update(

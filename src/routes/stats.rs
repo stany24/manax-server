@@ -56,7 +56,7 @@ fn time_span(seconds: i64) -> String {
     path = "/api/me/stats",
     operation_id = "stats_self_stats",
     tag = "stats",
-    description = "self_stats",
+    description = "What the caller read, among the series they may see.",
     responses((status = 200, body = UserStatsDto)),
     security(("bearer" = [])),
 )]
@@ -173,7 +173,7 @@ pub(crate) fn self_stats_of(
     path = "/api/stats",
     operation_id = "stats_server_stats",
     tag = "stats",
-    description = "server_stats",
+    description = "The whole server's figures, hidden series counted; the libraries and never-read series named are those the caller may see.",
     responses((status = 200, body = ServerStatsDto)),
     security(("bearer" = [])),
 )]

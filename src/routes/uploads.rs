@@ -118,7 +118,7 @@ async fn read_chapter(mut form: Multipart) -> ApiResult<(NewChapterDto, Bytes)> 
     path = "/api/chapters",
     operation_id = "uploads_upload_chapter",
     tag = "uploads",
-    description = "upload_chapter",
+    description = "A form: the cbz as `file`, `SerieId`, `Number`, and optionally `Title`, `Creation` and `LastModification`. 400 `InvalidChapterData` when its pages do not match the server settings, 409 when the serie has this number.",
     request_body(content = Vec<u8>, content_type = "multipart/form-data"),
     responses((status = 201)),
     security(("bearer" = [])),
@@ -236,10 +236,10 @@ fn invalid(image: Image) -> ErrorCode {
     path = "/api/series/{id}/poster",
     operation_id = "uploads_set_poster",
     tag = "uploads",
-    description = "set_poster",
+    description = "The `file` of a form, in the format and width of the server settings. 201 for the first, 200 for one replaced; 412 for the latter with `If-None-Match: *`.",
     params(("id" = i64, Path)),
     request_body(content = Vec<u8>, content_type = "multipart/form-data"),
-    responses((status = 200)),
+    responses((status = 200), (status = 201)),
     security(("bearer" = [])),
 )]
 async fn set_poster(
@@ -257,10 +257,10 @@ async fn set_poster(
     path = "/api/series/{id}/banner",
     operation_id = "uploads_set_banner",
     tag = "uploads",
-    description = "set_banner",
+    description = "The `file` of a form, in the format and width of the server settings. 201 for the first, 200 for one replaced; 412 for the latter with `If-None-Match: *`.",
     params(("id" = i64, Path)),
     request_body(content = Vec<u8>, content_type = "multipart/form-data"),
-    responses((status = 200)),
+    responses((status = 200), (status = 201)),
     security(("bearer" = [])),
 )]
 async fn set_banner(
@@ -332,10 +332,10 @@ async fn find_person(state: &AppState, id: i64) -> ApiResult<()> {
     path = "/api/persons/{id}/poster",
     operation_id = "uploads_set_person_poster",
     tag = "uploads",
-    description = "set_person_poster",
+    description = "The `file` of a form, in the poster format and width of the server settings; it replaces the poster there.",
     params(("id" = i64, Path)),
     request_body(content = Vec<u8>, content_type = "multipart/form-data"),
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn set_person_poster(

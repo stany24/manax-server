@@ -10,7 +10,7 @@ mod libraries;
 mod limits;
 pub(crate) mod notifications;
 mod opds;
-mod openapi;
+pub mod openapi;
 pub(crate) mod persons;
 pub(crate) mod ranks;
 pub(crate) mod reads;

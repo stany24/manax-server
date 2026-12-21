@@ -111,7 +111,7 @@ pub(crate) fn categories_of(
     tag = "user_categories",
     description = "Returns the id of the new category, placed after the others. 400 for a blank or too long name, 409 when taken.",
     request_body = UserCategoryCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn create(
@@ -158,7 +158,7 @@ async fn create(
     description = "404 for a category that is not the caller's, 400 for a blank or too long name, 409 when taken.",
     params(("id" = i64, Path)),
     request_body = UserCategoryUpdateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn rename(
@@ -229,7 +229,7 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
     tag = "user_categories",
     description = "Takes the ids of all the caller's categories, each once, in their new order. 400 for any other list.",
     request_body = Vec<i64>,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn order(State(state): State<AppState>, caller: Caller, Json(ids): Json<Vec<i64>>) -> ApiResult<StatusCode> {
@@ -270,7 +270,7 @@ async fn order(State(state): State<AppState>, caller: Caller, Json(ids): Json<Ve
     tag = "user_categories",
     description = "Does nothing when the serie is in it. 404 for a category that is not the caller's, or a serie that does not exist or is hidden from them.",
     params(("id" = i64, Path), ("serie_id" = i64, Path)),
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn add_serie(

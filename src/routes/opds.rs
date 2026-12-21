@@ -108,7 +108,7 @@ fn search_links() -> Vec<opds::Element> {
     path = "/opds/v1.2/catalog",
     operation_id = "opds_catalog",
     tag = "opds",
-    description = "catalog",
+    description = "The entry point: a link to each feed the caller may read.",
     responses((status = 200)),
     security(("basic" = [])),
 )]
@@ -197,7 +197,7 @@ async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Res
     path = "/opds/v1.2/opensearch.xml",
     operation_id = "opds_open_search",
     tag = "opds",
-    description = "open_search",
+    description = "How a reader searches the catalog: the OpenSearch description of the `search` feed.",
     responses((status = 200)),
     security(("basic" = [])),
 )]
@@ -230,7 +230,7 @@ fn simple_feed(id: &str, title: &str, path: &str, entries: Vec<opds::Element>) -
     path = "/opds/v1.2/libraries",
     operation_id = "opds_libraries_feed",
     tag = "opds",
-    description = "libraries_feed",
+    description = "The libraries the caller may see, by name.",
     responses((status = 200)),
     security(("basic" = [])),
 )]
@@ -271,7 +271,7 @@ async fn libraries_feed(State(state): State<AppState>, caller: Caller) -> ApiRes
     path = "/opds/v1.2/libraries/{id}",
     operation_id = "opds_library_series",
     tag = "opds",
-    description = "library_series",
+    description = "The series of the library, by title, one page at a time. 404 for a library hidden from the caller.",
     params(("id" = i64, Path)),
     responses((status = 200)),
     security(("basic" = [])),
@@ -382,7 +382,7 @@ async fn persons_feed(State(state): State<AppState>, caller: Caller) -> ApiResul
     path = "/opds/v1.2/age-ratings",
     operation_id = "opds_age_ratings_feed",
     tag = "opds",
-    description = "age_ratings_feed",
+    description = "The age ratings, lowest first.",
     responses((status = 200)),
     security(("basic" = [])),
 )]
@@ -428,7 +428,7 @@ async fn age_ratings_feed(State(state): State<AppState>, caller: Caller) -> ApiR
     path = "/opds/v1.2/tags",
     operation_id = "opds_tags_feed",
     tag = "opds",
-    description = "tags_feed",
+    description = "The tags the caller may see, by name.",
     responses((status = 200)),
     security(("basic" = [])),
 )]
@@ -764,7 +764,7 @@ impl Filter {
     path = "/opds/v1.2/series",
     operation_id = "opds_all_series",
     tag = "opds",
-    description = "all_series",
+    description = "The visible series passing the filters of the query, one page at a time; by title unless `sort` says otherwise.",
     responses((status = 200)),
     security(("basic" = [])),
 )]
@@ -980,7 +980,7 @@ const CHAPTER_COLUMNS: (
     path = "/opds/v1.2/series/{id}",
     operation_id = "opds_serie_chapters",
     tag = "opds",
-    description = "serie_chapters",
+    description = "The chapters of the serie, by number, one page at a time. 404 for a serie hidden from the caller.",
     params(("id" = i64, Path)),
     responses((status = 200)),
     security(("basic" = [])),
@@ -1131,7 +1131,7 @@ async fn chapter_feed(State(state): State<AppState>, caller: Caller, Path(id): P
     tag = "opds",
     description = "The archive of the API, saved under the title of the serie: it is typed by users, so it may hold what a file name cannot.",
     params(("id" = i64, Path)),
-    responses((status = 200)),
+    responses((status = 200), (status = 206)),
     security(("basic" = [])),
 )]
 async fn archive(

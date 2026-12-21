@@ -25,6 +25,7 @@ use manax_server::features::Features;
 use manax_server::hub::Hub;
 use manax_server::rate_limit::RateLimiter;
 use manax_server::router;
+use manax_server::routes::openapi::ApiDoc;
 use manax_server::schema::age_ratings;
 use manax_server::schema::chapters;
 use manax_server::schema::save_points;
@@ -40,9 +41,10 @@ use serde_json::json;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tempfile::TempDir;
 use tower::ServiceExt;
+use utoipa::OpenApi;
 
 /// Meets the rule for a new password, as a claim needs.
 pub(crate) const PASSWORD: &str = "Correct-horse-1";
@@ -193,8 +195,10 @@ impl Server {
     }
 
     pub(crate) async fn send(&self, request: Request<Body>) -> Answer {
+        let (method, path) = (request.method().clone(), request.uri().path().to_owned());
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
+        assert_documented(&method, &path, status);
         let headers = response.headers().clone();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         Answer { status, headers, body }
@@ -345,6 +349,36 @@ impl Server {
             .await
             .unwrap()
     }
+}
+
+/// A success of the API or the OPDS catalog has a status its document gives.
+fn assert_documented(method: &Method, path: &str, status: StatusCode) {
+    static DOCUMENT: LazyLock<Value> = LazyLock::new(|| serde_json::to_value(ApiDoc::openapi()).unwrap());
+    // A preflight is answered before the routes.
+    if method == Method::OPTIONS || !status.is_success() || !(path.starts_with("/api/") || path.starts_with("/opds/")) {
+        return;
+    }
+    let is_parameter = |segment: &str| segment.starts_with('{');
+    let matches = |template: &str| {
+        template.split('/').count() == path.split('/').count()
+            && template
+                .split('/')
+                .zip(path.split('/'))
+                .all(|(expected, given)| is_parameter(expected) || expected == given)
+    };
+    // `/api/series/lookup` is not `/api/series/{id}`.
+    let (template, item) = DOCUMENT["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(template, _)| matches(template))
+        .min_by_key(|(template, _)| template.split('/').filter(|segment| is_parameter(segment)).count())
+        .unwrap_or_else(|| panic!("{path} is not documented"));
+    let responses = &item[method.as_str().to_lowercase()]["responses"];
+    assert!(
+        responses[status.as_str()].is_object(),
+        "{method} {template} answered {status}, documented as {responses}"
+    );
 }
 
 pub(crate) fn settings_of(config: &Config) -> Settings {

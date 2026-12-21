@@ -48,8 +48,8 @@ impl Drop for Registration {
     path = "/notificationHub",
     operation_id = "notifications_connect",
     tag = "notifications",
-    description = "connect",
-    responses((status = 200)),
+    description = "The push channel, a WebSocket: one JSON event per text frame, `Connected` first. 429 `TooManyRequests` when the user has too many open.",
+    responses((status = 101)),
     security(("bearer" = [])),
 )]
 async fn connect(State(state): State<AppState>, caller: Caller, upgrade: WebSocketUpgrade) -> Response {

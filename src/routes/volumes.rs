@@ -169,7 +169,7 @@ struct Edited {
     description = "Deletions (unknown ones skipped), partial updates and creations, all or nothing; the ranges are checked as the volumes end up, so volumes can trade ranges. Deleting needs `DeleteVolumes` too (403). 404 for a hidden serie or a volume to update that is not one of its own, 400 for a range refused.",
     params(("id" = i64, Path)),
     request_body = SerieVolumesEditDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn edit_serie_volumes(
@@ -276,7 +276,7 @@ async fn edit_serie_volumes(
     path = "/api/volumes/{id}",
     operation_id = "volumes_read",
     tag = "volumes",
-    description = "read",
+    description = "404 for a volume of a hidden serie.",
     params(("id" = i64, Path)),
     responses((status = 200, body = VolumeDto)),
     security(("bearer" = [])),
@@ -299,7 +299,7 @@ async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
     tag = "volumes",
     description = "Returns the id of the new volume. 404 for a hidden serie, 400 for a range refused.",
     request_body = VolumeCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn create(
@@ -360,7 +360,7 @@ async fn create(
     description = "404 for a volume of a hidden serie, 400 for a range refused.",
     params(("id" = i64, Path)),
     request_body = VolumeUpdateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn update(

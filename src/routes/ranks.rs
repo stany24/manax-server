@@ -66,7 +66,7 @@ fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<Rank> {
     path = "/api/ranks",
     operation_id = "ranks_list",
     tag = "ranks",
-    description = "list",
+    description = "Every rank, lowest value first.",
     responses((status = 200, body = Vec<RankDto>)),
     security(("bearer" = [])),
 )]
@@ -87,7 +87,7 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     tag = "ranks",
     description = "Returns the id of the new rank. 400 for a blank name, 409 when the name or value is taken.",
     request_body = RankCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn create(
@@ -135,7 +135,7 @@ async fn create(
     description = "404 for an unknown rank, 400 for a blank name, 409 when the name or value is taken.",
     params(("id" = i64, Path)),
     request_body = RankUpdateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn update(
@@ -323,7 +323,7 @@ pub(crate) fn scale(connection: &mut SqliteConnection) -> QueryResult<Vec<RankDt
     tag = "ranks",
     description = "Replaces the rank the caller gave the serie, if any. 404 for an unknown or hidden serie, or an unknown rank.",
     request_body = UserRankCreateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn set_my_rank(

@@ -1,7 +1,7 @@
 //! The OpenAPI document of the API, served in development only (see [`super::docs`]).
 //!
 //! Each handler carries its own `#[utoipa::path]`. `every_route_is_documented` keeps the document in step with the
-//! routers.
+//! routers, `every_operation_is_described` its texts, and the requests of the API tests its success statuses.
 
 use utoipa::OpenApi;
 use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
@@ -13,7 +13,7 @@ use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
     get,
     path = "/opds/v1.2/series/{id}/poster",
     tag = "opds",
-    description = "poster",
+    description = "The poster of the API, revalidated by ETag. 404 for a hidden serie, or one without a poster.",
     params(("id" = i64, Path)),
     responses((status = 200)),
     security(("basic" = [])),
@@ -263,5 +263,17 @@ mod tests {
             }
         }
         assert_eq!(routed(), documented);
+    }
+
+    #[test]
+    fn every_operation_is_described() {
+        let document = ApiDoc::openapi();
+        for (path, item) in &document.paths.paths {
+            for operation in [&item.get, &item.post, &item.put, &item.delete].into_iter().flatten() {
+                let description = operation.description.as_deref().unwrap_or_default();
+                // The name of the handler is no description.
+                assert!(description.contains(' '), "{path}: {description:?}");
+            }
+        }
     }
 }

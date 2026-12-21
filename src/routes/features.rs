@@ -24,7 +24,7 @@ pub fn routes() -> Router<AppState> {
     path = "/api/features",
     operation_id = "features_list",
     tag = "features",
-    description = "list",
+    description = "Every feature, on or off.",
     responses((status = 200, body = Vec<Feature>)),
     security(("bearer" = [])),
 )]

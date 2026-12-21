@@ -61,7 +61,7 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     path = "/api/chapters/{id}",
     operation_id = "chapters_one",
     tag = "chapters",
-    description = "one",
+    description = "404 for a chapter of a serie hidden from the caller.",
     params(("id" = i64, Path)),
     responses((status = 200, body = ChapterDto)),
     security(("bearer" = [])),
@@ -156,7 +156,7 @@ fn page_error(chapter: i64, error: PageError) -> ApiError {
     tag = "chapters",
     description = "The cbz itself, with ranges and ETag revalidation. Rate limited per address, like the pages.",
     params(("id" = i64, Path)),
-    responses((status = 200)),
+    responses((status = 200), (status = 206)),
     security(("bearer" = [])),
 )]
 pub(super) async fn archive(

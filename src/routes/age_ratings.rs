@@ -62,7 +62,7 @@ fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<AgeRating> {
     path = "/api/age-ratings",
     operation_id = "age_ratings_list",
     tag = "age_ratings",
-    description = "list",
+    description = "Every age rating, by id.",
     responses((status = 200, body = Vec<AgeRatingDto>)),
     security(("bearer" = [])),
 )]
@@ -88,7 +88,7 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     tag = "age_ratings",
     description = "Returns the id of the new age rating. 400 for a blank name or a value below 0.",
     request_body = AgeRatingCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn create(
@@ -139,7 +139,7 @@ async fn create(
     description = "A new value rerates every serie rated through its tags or library, hidden ones included. 404 for an unknown rating, 400 for a blank name or a value below 0.",
     params(("id" = i64, Path)),
     request_body = AgeRatingUpdateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn update(

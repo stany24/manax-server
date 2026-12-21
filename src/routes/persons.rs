@@ -80,7 +80,7 @@ fn credited_series(connection: &mut SqliteConnection, person: i64) -> QueryResul
     path = "/api/persons",
     operation_id = "persons_list",
     tag = "persons",
-    description = "list",
+    description = "Every person, by id, with their series the caller may see.",
     responses((status = 200, body = Vec<PersonDto>)),
     security(("bearer" = [])),
 )]
@@ -103,7 +103,7 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     tag = "persons",
     description = "Returns the id of the new person. 400 when the names and pseudonym are all blank, 409 when another person has the same three.",
     request_body = PersonCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn create(
@@ -161,7 +161,7 @@ async fn create(
     description = "400 when the names and pseudonym are all blank, 409 when another person has the same three.",
     params(("id" = i64, Path)),
     request_body = PersonUpdateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn update(
@@ -325,7 +325,7 @@ fn find_role(connection: &mut SqliteConnection, id: i64) -> ApiResult<PersonRole
     path = "/api/person-roles",
     operation_id = "persons_list_roles",
     tag = "persons",
-    description = "list_roles",
+    description = "Every person role, by id.",
     responses((status = 200, body = Vec<PersonRoleDto>)),
     security(("bearer" = [])),
 )]
@@ -351,7 +351,7 @@ async fn list_roles(State(state): State<AppState>, caller: Caller) -> ApiResult<
     tag = "persons",
     description = "Returns the id of the new person role. 400 for a blank name, 409 when another person role has it.",
     request_body = PersonRoleCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn create_role(
@@ -403,7 +403,7 @@ async fn create_role(
     description = "Renames it. 400 for a blank name, 409 when another person role has it.",
     params(("id" = i64, Path)),
     request_body = PersonRoleUpdateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn update_role(

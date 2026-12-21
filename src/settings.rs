@@ -2,9 +2,10 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use crate::data_folder::DataFile;
+use crate::files;
 use manax_library::dto::bounds::{BoundError, Bounded};
 use manax_library::dto::limits::ServerLimitsDto;
 use manax_library::dto::setting::SettingsDataDto;
@@ -38,6 +39,8 @@ impl Stored for ServerLimitsDto {
 pub struct Settings<T = SettingsDataDto> {
     path: PathBuf,
     current: RwLock<T>,
+    /// Held by a change until it is on the disk, which `current` does not wait for.
+    writing: Mutex<()>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +83,7 @@ impl<T: Stored> Settings<T> {
         Ok(Self {
             path,
             current: RwLock::new(current),
+            writing: Mutex::new(()),
         })
     }
 
@@ -91,18 +95,15 @@ impl<T: Stored> Settings<T> {
     /// settings change nothing.
     pub fn overwrite(&self, settings: T) -> Result<T, SettingsError> {
         settings.validate().map_err(SettingsError::Invalid)?;
-        let mut current = self.current.write().unwrap();
+        let _writing = self.writing.lock().unwrap();
         save(&self.path, &settings)?;
-        Ok(std::mem::replace(&mut *current, settings))
+        Ok(std::mem::replace(&mut *self.current.write().unwrap(), settings))
     }
 }
 
-/// Written aside then renamed, so an interrupted write leaves the previous file whole.
 fn save<T: Serialize>(path: &Path, settings: &T) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
-    let partial = path.with_extension("json.partial");
-    std::fs::write(&partial, json)?;
-    std::fs::rename(&partial, path)
+    files::write_atomically(path, &json)
 }
 
 #[cfg(test)]

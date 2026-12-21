@@ -5,7 +5,7 @@ pub mod client;
 pub mod journal;
 pub mod sync;
 
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -15,6 +15,8 @@ use manax_library::dto::backup::{BackupError, BackupSettingsDto, BackupSettingsU
 use manax_library::dto::date;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
+
+use crate::files;
 
 /// The backup server to push to.
 #[derive(Clone)]
@@ -213,7 +215,6 @@ fn parse(bytes: &[u8]) -> Option<Current> {
     })
 }
 
-/// Written aside then renamed, private from its creation.
 fn save(path: &Path, current: &Current) -> io::Result<()> {
     let Some(target) = &current.target else {
         return Ok(());
@@ -225,11 +226,5 @@ fn save(path: &Path, current: &Current) -> io::Result<()> {
         "retentionDays": target.retention_days,
         "lastCompleteCopy": current.last_complete_copy.map(|date| date.to_rfc3339()),
     });
-    let partial = path.with_extension("json.partial");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(&partial)?.write_all(json.to_string().as_bytes())?;
-    std::fs::rename(&partial, path)
+    files::write_private_atomically(path, json.to_string().as_bytes())
 }

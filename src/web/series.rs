@@ -11,24 +11,26 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
+use manax_library::dto::action::Action;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::read::is_finished;
+use manax_library::dto::read::{ChapterProgress, SerieProgressDto, is_finished, reading_position};
 use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieRelationType, Status};
 
 use super::lang::Lang;
 use super::request::{Ctx, query_pairs};
 use super::session::{WebUser, encode};
-use super::{WebError, Who, html, part};
+use super::{Tab, WebError, Who, html, part};
 use crate::auth::Caller;
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiResult};
+use crate::routes::reads::{progress_of, unsigned};
 use crate::routes::serie_search::filtered;
 use crate::routes::series::{Image, image};
 use crate::schema::{chapters, libraries, person_roles, persons, ranks, reads, series, tags, user_ranks, volumes};
 use crate::serie::load_series;
 use crate::state::AppState;
-use crate::visibility::{ReadContext, visible_libraries, visible_tags};
+use crate::visibility::{ReadContext, Visibility, visible_libraries, visible_tags};
 
 /// Series on a page of a list.
 pub const PAGE_SIZE: usize = 24;
@@ -136,6 +138,17 @@ impl Listing {
         link
     }
 
+    /// The same library and order, with nothing left out.
+    fn unfiltered(&self) -> Self {
+        Self {
+            library: self.library,
+            sort: self.sort,
+            descending: self.descending,
+            page: 1,
+            ..Self::default()
+        }
+    }
+
     fn order(&self) -> &'static str {
         if self.descending { "desc" } else { "asc" }
     }
@@ -156,21 +169,55 @@ pub(super) fn may(caller: &Caller, state: &AppState, permission: Permission) -> 
     caller.allow(&state.features, permission).is_ok()
 }
 
+/// A serie in a grid, with how far the user is in it as the client marks its covers: nothing for a serie not started.
 pub struct Card {
     pub id: i64,
     pub title: String,
     pub chapters: u64,
+    /// The chapters left to finish; 0 when none is started or all are finished.
+    pub unread: u32,
+    /// The chapters finished.
+    pub read: u32,
+    /// Every chapter is.
+    pub finished: bool,
 }
 
-/// The cards of these series, in the order of the ids; the ones the caller may not see are left out.
-pub(super) fn cards(connection: &mut SqliteConnection, context: &ReadContext, ids: &[i64]) -> QueryResult<Vec<Card>> {
+/// The user whose progress the cards show: none without what `api/me/progress` asks.
+pub(super) fn progress_reader(caller: &Caller, state: &AppState) -> Option<i64> {
+    caller
+        .allow_action(&state.features, Action::ReadProgress)
+        .is_ok()
+        .then(|| caller.user_id())
+}
+
+/// The cards of these series, in the order of the ids; the ones the caller may not see are left out. Marked with the
+/// progress of `reader`.
+pub(super) fn cards(
+    connection: &mut SqliteConnection,
+    context: &ReadContext,
+    ids: &[i64],
+    reader: Option<i64>,
+) -> ApiResult<Vec<Card>> {
+    let progress: HashMap<i64, SerieProgressDto> = match reader {
+        Some(user_id) => progress_of(connection, context.visibility, user_id, Some(ids))?
+            .into_iter()
+            .map(|progress| (progress.serie_id, progress))
+            .collect(),
+        None => HashMap::new(),
+    };
     let mut found: HashMap<i64, Card> = load_series(connection, context, ids)?
         .into_iter()
         .map(|serie| {
+            let (read, all) = progress
+                .get(&serie.id)
+                .map_or((0, 0), |progress| (progress.finished, progress.chapters));
             let card = Card {
                 id: serie.id,
                 title: serie.title,
                 chapters: serie.chapter_count.max(0) as u64,
+                unread: all.saturating_sub(read),
+                read,
+                finished: all > 0 && read >= all,
             };
             (serie.id, card)
         })
@@ -178,13 +225,84 @@ pub(super) fn cards(connection: &mut SqliteConnection, context: &ReadContext, id
     Ok(ids.iter().filter_map(|id| found.remove(id)).collect())
 }
 
-/// The ids of the page, and whether another page follows. Sorted as asked, ties by id.
+/// The tabs over the home page and the lists, as the client's: home, every serie, then each library the caller may
+/// see. `library` is the one shown, on a list.
+pub(super) enum Shown {
+    Home,
+    List(Option<i64>),
+}
+
+pub(super) fn library_tabs(lang: Lang, libraries: Vec<(i64, String)>, shown: &Shown) -> Vec<Tab> {
+    let mut tabs = vec![
+        Tab {
+            name: lang.t("Home").to_owned(),
+            href: "/web".to_owned(),
+            selected: matches!(shown, Shown::Home),
+        },
+        Tab {
+            name: lang.t("All series").to_owned(),
+            href: "/web/series".to_owned(),
+            selected: matches!(shown, Shown::List(None)),
+        },
+    ];
+    tabs.extend(by_name(libraries).into_iter().map(|(id, name)| Tab {
+        name,
+        href: format!("/web/series?library={id}"),
+        selected: matches!(shown, Shown::List(Some(library)) if *library == id),
+    }));
+    tabs
+}
+
+/// The libraries the caller may see; none without `ReadLibraries`.
+pub(super) fn library_names(
+    connection: &mut SqliteConnection,
+    caller: &Caller,
+    allowed: bool,
+) -> QueryResult<Vec<(i64, String)>> {
+    if !allowed {
+        return Ok(Vec::new());
+    }
+    visible_libraries(caller.visibility)
+        .select((libraries::id, libraries::name))
+        .load(connection)
+}
+
+/// A tag as the client shows it: its name behind a dot of its colour.
+pub(super) struct TagLabel {
+    pub id: i64,
+    pub name: String,
+    /// `#rrggbb`.
+    pub color: String,
+}
+
+/// The tags of these ids the caller may see, by name.
+pub(super) fn tag_labels(
+    connection: &mut SqliteConnection,
+    visibility: Visibility,
+    ids: &[i64],
+) -> QueryResult<Vec<TagLabel>> {
+    let mut found: Vec<(i64, String, i32)> = visible_tags(visibility)
+        .filter(tags::id.eq_any(ids))
+        .select((tags::id, tags::name, tags::color_argb))
+        .load(connection)?;
+    found.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
+    Ok(found
+        .into_iter()
+        .map(|(id, name, argb)| TagLabel {
+            id,
+            name,
+            color: format!("#{:06x}", argb.cast_unsigned() & 0x00ff_ffff),
+        })
+        .collect())
+}
+
+/// The ids of the page, and how many series the list has. Sorted as asked, ties by id.
 fn page_of(
     connection: &mut SqliteConnection,
     caller: &Caller,
     search: &Search,
     listing: &Listing,
-) -> QueryResult<(Vec<i64>, bool)> {
+) -> QueryResult<(Vec<i64>, usize)> {
     let mut rows: Vec<(i64, String, DateTime<Utc>, DateTime<Utc>)> =
         filtered(caller.visibility, search, caller.user_id())
             .select((series::id, series::title, series::creation, series::last_modification))
@@ -216,21 +334,26 @@ fn page_of(
         rows.reverse();
     }
     let first = (listing.page - 1).saturating_mul(PAGE_SIZE);
-    let more = rows.len() > first.saturating_add(PAGE_SIZE);
+    let total = rows.len();
     let ids = rows.into_iter().skip(first).take(PAGE_SIZE).map(|row| row.0).collect();
-    Ok((ids, more))
+    Ok((ids, total))
 }
 
 /// The newest changes first: what the home page shows.
 pub const LATEST: i64 = 20;
 
-pub fn latest(connection: &mut SqliteConnection, caller: &Caller, context: &ReadContext) -> QueryResult<Vec<Card>> {
+pub fn latest(
+    connection: &mut SqliteConnection,
+    caller: &Caller,
+    context: &ReadContext,
+    reader: Option<i64>,
+) -> ApiResult<Vec<Card>> {
     let ids: Vec<i64> = crate::visibility::visible_series(caller.visibility)
         .order((series::last_modification.desc(), series::id.desc()))
         .select(series::id)
         .limit(LATEST)
         .load(connection)?;
-    cards(connection, context, &ids)
+    cards(connection, context, &ids, reader)
 }
 
 #[derive(Template)]
@@ -243,6 +366,20 @@ struct Results<'a> {
     /// The page of the cards: the id of its link to the next, which htmx names as the target.
     page: usize,
     empty: bool,
+    /// How many series the list has, and what narrows it, over its first page only.
+    summary: Option<Summary>,
+}
+
+/// The line over the cards: what the list is filtered on, each a link to the list without it, and how many series are
+/// left.
+struct Summary {
+    chips: Vec<Tab>,
+    /// The list without any filter.
+    clear: String,
+    total: u64,
+    /// The tags chosen, told again to the button of the form when the results are swapped alone.
+    chosen_tags: usize,
+    swapped: bool,
 }
 
 pub struct Pick {
@@ -261,12 +398,11 @@ struct Choice {
 #[template(path = "series.html")]
 struct ListPage<'a> {
     lang: Lang,
+    tabs: Vec<Tab>,
     listing: &'a Listing,
     results: &'a str,
-    /// Libraries to pick from; none without `ReadLibraries`.
-    libraries: &'a [Pick],
     tags: &'a [Pick],
-    persons: &'a [Pick],
+    chosen_tags: usize,
     sorts: Vec<Choice>,
     descending: bool,
 }
@@ -289,49 +425,24 @@ pub async fn list(
     let persons_on = may(&caller, &state, Permission::ReadPersons);
     let search = listing.search(persons_on);
     let context = caller.read_context(&state.features);
-    let (shown, more) = {
-        let caller = caller.clone();
-        let listing = listing.clone();
-        state
-            .db
-            .run(move |connection| -> Result<_, ApiError> {
-                let (ids, more) = page_of(connection, &caller, &search, &listing)?;
-                Ok((cards(connection, &context, &ids)?, more))
-            })
-            .await?
-    };
-    let results = Results {
-        lang,
-        empty: shown.is_empty() && listing.page == 1,
-        next: more.then(|| listing.link(listing.page + 1)),
-        page: listing.page,
-        cards: &shown,
-    };
+    let reader = progress_reader(&caller, &state);
     let more_target = ctx.target.as_deref().is_some_and(|id| id.starts_with("more-"));
-    if ctx.fragment && (more_target || ctx.target.as_deref() == Some("results")) {
-        return Ok(part(&results));
-    }
-
-    let (libraries, tag_picks, person_picks) = {
+    let (libraries_on, tags_on) = (
+        may(&caller, &state, Permission::ReadLibraries),
+        may(&caller, &state, Permission::ReadTags),
+    );
+    let (shown, total, libraries, tag_picks, person_picks) = {
         let caller = caller.clone();
         let listing = listing.clone();
-        let (libraries_on, tags_on) = (
-            may(&caller, &state, Permission::ReadLibraries),
-            may(&caller, &state, Permission::ReadTags),
-        );
         state
             .db
             .run(move |connection| -> Result<_, ApiError> {
-                let libraries = if libraries_on {
-                    named(
-                        visible_libraries(caller.visibility)
-                            .select((libraries::id, libraries::name))
-                            .load(connection)?,
-                        &listing.library.into_iter().collect::<Vec<_>>(),
-                    )
-                } else {
-                    Vec::new()
-                };
+                let (ids, total) = page_of(connection, &caller, &search, &listing)?;
+                let shown = cards(connection, &context, &ids, reader)?;
+                if more_target {
+                    return Ok((shown, total, Vec::new(), Vec::new(), Vec::new()));
+                }
+                let libraries = library_names(connection, &caller, libraries_on)?;
                 let tag_picks = if tags_on {
                     named(
                         visible_tags(caller.visibility)
@@ -347,10 +458,30 @@ pub async fn list(
                 } else {
                     Vec::new()
                 };
-                Ok((libraries, tag_picks, person_picks))
+                Ok((shown, total, libraries, tag_picks, person_picks))
             })
             .await?
     };
+    let results_alone = ctx.fragment && ctx.target.as_deref() == Some("results");
+    let chosen_tags = tag_picks.iter().filter(|tag| tag.checked).count();
+    let summary = (listing.page == 1).then(|| Summary {
+        chips: chips(&listing, &tag_picks, &person_picks),
+        clear: listing.unfiltered().link(1),
+        total: total as u64,
+        chosen_tags,
+        swapped: results_alone,
+    });
+    let results = Results {
+        lang,
+        empty: shown.is_empty() && listing.page == 1,
+        next: (total > listing.page.saturating_mul(PAGE_SIZE)).then(|| listing.link(listing.page + 1)),
+        page: listing.page,
+        cards: &shown,
+        summary,
+    };
+    if results_alone || (ctx.fragment && more_target) {
+        return Ok(part(&results));
+    }
     let rendered = results.render().map_err(|error| {
         tracing::error!(%error, "a page could not be rendered");
         WebError(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
@@ -361,11 +492,11 @@ pub async fn list(
         lang.t("Series"),
         &ListPage {
             lang,
+            tabs: library_tabs(lang, libraries, &Shown::List(listing.library)),
             listing: &listing,
             results: &rendered,
-            libraries: &libraries,
             tags: &tag_picks,
-            persons: &person_picks,
+            chosen_tags,
             sorts: Sort::ALL
                 .into_iter()
                 .map(|sort| Choice {
@@ -379,10 +510,35 @@ pub async fn list(
     ))
 }
 
-/// The names to pick from, by name, the ones in `chosen` checked.
-fn named(mut found: Vec<(i64, String)>, chosen: &[i64]) -> Vec<Pick> {
+/// The filters in use, each leading to the list without it.
+fn chips(listing: &Listing, tags: &[Pick], persons: &[Pick]) -> Vec<Tab> {
+    let chip = |pick: &Pick, without: Listing| Tab {
+        name: pick.name.clone(),
+        href: without.link(1),
+        selected: true,
+    };
+    let mut chips: Vec<Tab> = Vec::new();
+    for tag in tags.iter().filter(|tag| tag.checked) {
+        let mut without = listing.clone();
+        without.tags.retain(|id| *id != tag.id);
+        chips.push(chip(tag, without));
+    }
+    for person in persons {
+        let mut without = listing.clone();
+        without.persons.retain(|id| *id != person.id);
+        chips.push(chip(person, without));
+    }
+    chips
+}
+
+fn by_name(mut found: Vec<(i64, String)>) -> Vec<(i64, String)> {
     found.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
     found
+}
+
+/// The names to pick from, by name, the ones in `chosen` checked.
+fn named(found: Vec<(i64, String)>, chosen: &[i64]) -> Vec<Pick> {
+    by_name(found)
         .into_iter()
         .map(|(id, name)| Pick {
             checked: chosen.contains(&id),
@@ -401,7 +557,7 @@ fn person_name(first: &str, last: &str, pseudonym: &str) -> String {
     }
 }
 
-fn person_names(connection: &mut SqliteConnection, ids: &[i64]) -> QueryResult<Vec<(i64, String)>> {
+pub(super) fn person_names(connection: &mut SqliteConnection, ids: &[i64]) -> QueryResult<Vec<(i64, String)>> {
     let found: Vec<(i64, String, String, String)> = persons::table
         .filter(persons::id.eq_any(ids))
         .select((persons::id, persons::first_name, persons::last_name, persons::pseudonym))
@@ -418,7 +574,7 @@ struct Credit {
     role: String,
 }
 
-struct VolumeRow {
+struct Volume {
     title: String,
     from: i64,
     to: i64,
@@ -436,15 +592,59 @@ pub(super) struct ChapterRow {
     number: i64,
     title: Option<String>,
     pages: u64,
+    /// When it was added.
+    added: String,
+    /// Whether chapters come before it: they can be marked read up to it.
+    follows: bool,
     /// `None` when the reads are not shown.
     state: Option<ReadState>,
 }
 
+/// Chapters in a row under the same volume, or under none.
+struct ChapterGroup {
+    /// None for the chapters no volume holds.
+    volume: Option<Volume>,
+    /// How many are read, once one is.
+    progress: Option<String>,
+    all_read: bool,
+    rows: Vec<ChapterRow>,
+}
+
+/// The chapter to go on with, as the client's button names it.
+struct Next {
+    id: i64,
+    number: i64,
+    /// Whether the user read any of the serie.
+    started: bool,
+}
+
 /// The chapters of a serie as the serie page lists them, with the marks the user may make on them.
 pub(super) struct ChapterList {
-    rows: Vec<ChapterRow>,
+    groups: Vec<ChapterGroup>,
+    /// Whether the groups have a heading: the serie has volumes.
+    headed: bool,
+    volumes: u64,
+    next: Option<Next>,
     /// Whether a chapter may be marked read or unread: the user may write reads.
     marks: bool,
+}
+
+/// What of the chapters the caller may see and do.
+#[derive(Clone, Copy)]
+pub(super) struct ChapterParts {
+    pub volumes: bool,
+    pub reads: bool,
+    pub marks: bool,
+}
+
+impl ChapterParts {
+    pub fn of(caller: &Caller, state: &AppState) -> Self {
+        Self {
+            volumes: may(caller, state, Permission::ReadVolumes),
+            reads: may(caller, state, Permission::ReadChapterRead),
+            marks: caller.require(Permission::WriteChapterRead).is_ok(),
+        }
+    }
 }
 
 /// The chapters of the serie page, alone: what a mark swaps in place.
@@ -455,17 +655,24 @@ pub(super) struct ChaptersPart {
     pub list: ChapterList,
 }
 
-/// The chapters of a serie in order, each with how far the user is in it when `reads` shows that.
+/// The chapters of a serie in order, under their volumes, each with how far the user is in it when that is shown.
 pub(super) fn chapter_list(
     connection: &mut SqliteConnection,
+    lang: Lang,
     serie_id: i64,
     user_id: i64,
-    reads: bool,
-    marks: bool,
+    parts: ChapterParts,
 ) -> QueryResult<ChapterList> {
-    /// A chapter, its pages, and the page the user reached.
-    type Row = (i64, i64, Option<String>, i64, Option<i64>);
-    let rows: Vec<Row> = chapters::table
+    /// A chapter, its pages, when it was added, and the page the user reached and when.
+    type Row = (
+        i64,
+        i64,
+        Option<String>,
+        i64,
+        DateTime<Utc>,
+        Option<(i64, DateTime<Utc>)>,
+    );
+    let found: Vec<Row> = chapters::table
         .left_join(reads::table.on(reads::chapter_id.eq(chapters::id).and(reads::user_id.eq(user_id))))
         .filter(chapters::serie_id.eq(serie_id))
         .order(chapters::number)
@@ -474,26 +681,106 @@ pub(super) fn chapter_list(
             chapters::number,
             chapters::title,
             chapters::number_of_pages,
-            reads::page.nullable(),
+            chapters::creation,
+            (reads::page, reads::date).nullable(),
         ))
         .load(connection)?;
-    let rows = rows
-        .into_iter()
-        .map(|(id, number, title, pages, page)| ChapterRow {
+    let volumes: Vec<(String, i64, i64)> = if parts.volumes {
+        volumes::table
+            .filter(volumes::serie_id.eq(serie_id))
+            .order(volumes::start_index)
+            .select((volumes::title, volumes::start_index, volumes::end_index))
+            .load(connection)?
+    } else {
+        Vec::new()
+    };
+    let next = if parts.reads { next_chapter(&found) } else { None };
+
+    let mut groups: Vec<ChapterGroup> = Vec::new();
+    // The volume of the last group, by its place.
+    let mut current: Option<Option<usize>> = None;
+    for (index, (id, number, title, pages, added, read)) in found.into_iter().enumerate() {
+        let volume = volumes
+            .partition_point(|volume| volume.1 <= number)
+            .checked_sub(1)
+            .filter(|place| number <= volumes[*place].2);
+        if current != Some(volume) {
+            groups.push(ChapterGroup {
+                volume: volume.map(|place| {
+                    let (title, from, to) = volumes[place].clone();
+                    Volume { title, from, to }
+                }),
+                progress: None,
+                all_read: false,
+                rows: Vec::new(),
+            });
+            current = Some(volume);
+        }
+        let row = ChapterRow {
             id,
             number,
-            title,
+            title: title.filter(|title| !title.trim().is_empty()),
             pages: pages.max(0) as u64,
-            state: reads.then(|| match page {
+            added: lang.date(added),
+            follows: index > 0,
+            state: parts.reads.then(|| match read {
                 None => ReadState::Unread,
-                Some(page) if is_finished(u32::try_from(page).unwrap_or(0), u32::try_from(pages).unwrap_or(0)) => {
-                    ReadState::Finished
-                }
-                Some(page) => ReadState::Started(page + 1),
+                Some((page, _)) if is_finished(unsigned(page), unsigned(pages)) => ReadState::Finished,
+                Some((page, _)) => ReadState::Started(page + 1),
             }),
+        };
+        if let Some(group) = groups.last_mut() {
+            group.rows.push(row);
+        }
+    }
+    for group in &mut groups {
+        let (read, all) = (
+            group.rows.iter().filter(|row| row.is_finished()).count(),
+            group.rows.len(),
+        );
+        group.all_read = read == all;
+        group.progress = (read > 0).then(|| {
+            if group.all_read {
+                lang.t("All read").to_owned()
+            } else {
+                lang.t("{} of {} read")
+                    .replacen("{}", &read.to_string(), 1)
+                    .replacen("{}", &all.to_string(), 1)
+            }
+        });
+    }
+    return Ok(ChapterList {
+        groups,
+        headed: !volumes.is_empty(),
+        volumes: volumes.len() as u64,
+        next,
+        marks: parts.marks,
+    });
+
+    /// The library's rule, as the client's button follows it; none when every chapter is read.
+    fn next_chapter(found: &[Row]) -> Option<Next> {
+        let progress: Vec<ChapterProgress> = found
+            .iter()
+            .map(|(id, _, _, pages, _, read)| ChapterProgress {
+                chapter_id: *id,
+                number_of_pages: unsigned(*pages),
+                read: read.map(|(page, date)| (unsigned(page), date)),
+            })
+            .collect();
+        let position = reading_position(&progress);
+        let id = position.next?;
+        Some(Next {
+            id,
+            number: found.iter().find(|row| row.0 == id)?.1,
+            started: position.last_read.is_some(),
         })
-        .collect();
-    Ok(ChapterList { rows, marks })
+    }
+}
+
+impl ChapterRow {
+    fn is_finished(&self) -> bool {
+        matches!(self.state, Some(ReadState::Finished))
+    }
 }
 
 enum ReadState {
@@ -501,6 +788,37 @@ enum ReadState {
     /// The page reached, from 1.
     Started(i64),
     Finished,
+}
+
+/// What the serie page shows under the serie, by tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Chapters,
+    People,
+    Related,
+    Similar,
+}
+
+impl Panel {
+    const ALL: [Self; 4] = [Self::Chapters, Self::People, Self::Related, Self::Similar];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Chapters => "chapters",
+            Self::People => "people",
+            Self::Related => "related",
+            Self::Similar => "similar",
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Chapters => lang.t("Chapters"),
+            Self::People => lang.t("People"),
+            Self::Related => lang.t("Related series"),
+            Self::Similar => lang.t("Similar series"),
+        }
+    }
 }
 
 #[derive(Template)]
@@ -516,13 +834,44 @@ struct SeriePage {
     banner: bool,
     alternative_titles: Vec<(String, String)>,
     library: Option<(i64, String)>,
-    tags: Vec<(i64, String)>,
+    tags: Vec<TagLabel>,
     credits: Vec<Credit>,
-    volumes: Vec<VolumeRow>,
     related: Vec<Related>,
+    similar: Vec<Related>,
     /// The name of the rank the user gave the serie.
     rank: Option<String>,
     chapters: Option<ChapterList>,
+    /// The parts there are something in; the one shown is none when there is nothing at all.
+    tabs: Vec<Tab>,
+    panel: Option<Panel>,
+}
+
+impl SeriePage {
+    /// The tab asked for, else the first there is something in.
+    fn open(&mut self, asked: Option<&str>) {
+        let there: Vec<Panel> = Panel::ALL
+            .into_iter()
+            .filter(|panel| match panel {
+                Panel::Chapters => self.chapters.is_some(),
+                Panel::People => !self.credits.is_empty(),
+                Panel::Related => !self.related.is_empty(),
+                Panel::Similar => !self.similar.is_empty(),
+            })
+            .collect();
+        self.panel = there
+            .iter()
+            .copied()
+            .find(|panel| Some(panel.key()) == asked)
+            .or(there.first().copied());
+        self.tabs = there
+            .into_iter()
+            .map(|panel| Tab {
+                name: panel.label(self.lang).to_owned(),
+                href: format!("/web/series/{}?tab={}", self.id, panel.key()),
+                selected: Some(panel) == self.panel,
+            })
+            .collect();
+    }
 }
 
 fn status_label(lang: Lang, status: Status) -> &'static str {
@@ -550,6 +899,7 @@ pub async fn serie(
     State(state): State<AppState>,
     user: WebUser,
     Path(id): Path<i64>,
+    RawQuery(raw): RawQuery,
 ) -> Result<Response, WebError> {
     let lang = ctx.lang;
     let who = Who::of(&user, &state);
@@ -562,11 +912,9 @@ pub async fn serie(
         library: may(&caller, &state, Permission::ReadLibraries),
         tags: may(&caller, &state, Permission::ReadTags),
         credits: may(&caller, &state, Permission::ReadPersons),
-        volumes: may(&caller, &state, Permission::ReadVolumes),
         related: state.features.is_enabled(FeatureType::RelatedSeries),
         chapters: may(&caller, &state, Permission::ReadChapters),
-        reads: may(&caller, &state, Permission::ReadChapterRead),
-        marks: caller.require(Permission::WriteChapterRead).is_ok(),
+        parts: ChapterParts::of(&caller, &state),
         rank: may(&caller, &state, Permission::ReadRanks),
     };
     let banner = state.features.is_enabled(FeatureType::Banners);
@@ -587,11 +935,7 @@ pub async fn serie(
                 None => None,
             };
             let tag_names = if wants.tags && !serie.tag_ids.is_empty() {
-                let found: Vec<(i64, String)> = visible_tags(visibility)
-                    .filter(tags::id.eq_any(&serie.tag_ids))
-                    .select((tags::id, tags::name))
-                    .load(connection)?;
-                named(found, &[]).into_iter().map(|pick| (pick.id, pick.name)).collect()
+                tag_labels(connection, visibility, &serie.tag_ids)?
             } else {
                 Vec::new()
             };
@@ -617,19 +961,7 @@ pub async fn serie(
             } else {
                 Vec::new()
             };
-            let volume_rows = if wants.volumes {
-                volumes::table
-                    .filter(volumes::serie_id.eq(id))
-                    .order(volumes::start_index)
-                    .select((volumes::title, volumes::start_index, volumes::end_index))
-                    .load::<(String, i64, i64)>(connection)?
-                    .into_iter()
-                    .map(|(title, from, to)| VolumeRow { title, from, to })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let related = if wants.related {
+            let linked: Vec<Related> = if wants.related {
                 let mut links: Vec<(i64, Option<SerieRelationType>)> = serie
                     .relations
                     .iter()
@@ -666,10 +998,11 @@ pub async fn serie(
                 None
             };
             let chapter_rows = if wants.chapters {
-                Some(chapter_list(connection, id, user_id, wants.reads, wants.marks)?)
+                Some(chapter_list(connection, lang, id, user_id, wants.parts)?)
             } else {
                 None
             };
+            let (related, similar) = linked.into_iter().partition(|link| link.relation.is_some());
             Ok(Some(SeriePage {
                 lang,
                 id,
@@ -687,14 +1020,20 @@ pub async fn serie(
                 library,
                 tags: tag_names,
                 credits,
-                volumes: volume_rows,
                 related,
+                similar,
                 rank,
                 chapters: chapter_rows,
+                tabs: Vec::new(),
+                panel: None,
             }))
         })
         .await?;
-    let page = page.ok_or(WebError(axum::http::StatusCode::NOT_FOUND))?;
+    let mut page = page.ok_or(WebError(axum::http::StatusCode::NOT_FOUND))?;
+    let asked = query_pairs(raw.as_deref().unwrap_or_default())
+        .into_iter()
+        .find_map(|(key, value)| (key == "tab").then_some(value));
+    page.open(asked.as_deref());
     let title = page.title.clone();
     Ok(html(&ctx, Some(&who), &title, &page))
 }
@@ -703,11 +1042,9 @@ struct Wants {
     library: bool,
     tags: bool,
     credits: bool,
-    volumes: bool,
     related: bool,
     chapters: bool,
-    reads: bool,
-    marks: bool,
+    parts: ChapterParts,
     rank: bool,
 }
 

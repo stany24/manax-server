@@ -51,7 +51,7 @@ pub async fn page(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
                 let Some(ids) = given.remove(&rank.id) else {
                     continue;
                 };
-                let series = cards(connection, &context, &ids)?;
+                let series = cards(connection, &context, &ids, None)?;
                 if !series.is_empty() {
                     groups.push(Group {
                         name: rank.name,

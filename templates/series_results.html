@@ -1,3 +1,11 @@
+{% if let Some(summary) = summary %}
+{% if summary.swapped %}<span class="count" id="tag-count" hx-swap-oob="true">{% if summary.chosen_tags > 0 %}{{ summary.chosen_tags }}{% endif %}</span>{% endif %}
+<div class="summary">
+  {% for chip in summary.chips %}<a class="chip" href="{{ chip.href }}" aria-label="{{ lang.t("Remove") }} {{ chip.name }}">{{ chip.name }}<svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></a>{% endfor %}
+  {% if !summary.chips.is_empty() %}<a class="clear" href="{{ summary.clear }}">{{ lang.t("Clear all") }}</a>{% endif %}
+  <span class="total">{{ summary.total }} {{ lang.plural("series", "series", *summary.total) }}</span>
+</div>
+{% endif %}
 {% if empty %}<p class="muted">{{ lang.t("No series found.") }}</p>{% endif %}
 {% for card in cards %}{% include "card.html" %}{% endfor %}
 {% if let Some(next) = next %}<a class="more" id="more-{{ page }}" href="{{ next }}" hx-get="{{ next }}" hx-trigger="revealed" hx-target="this" hx-swap="outerHTML" hx-push-url="false">{{ lang.t("Load more") }}</a>{% endif %}

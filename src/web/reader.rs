@@ -16,7 +16,7 @@ use manax_library::dto::read::{ReadCreateDto, is_finished};
 
 use super::lang::Lang;
 use super::request::{Ctx, query_pairs};
-use super::series::{ChaptersPart, chapter_list, may};
+use super::series::{ChapterParts, ChaptersPart, chapter_list, may};
 use super::session::WebUser;
 use super::{WebError, Who, html, part};
 use crate::error::{ApiError, ApiResult};
@@ -218,15 +218,16 @@ async fn mark(ctx: Ctx, state: AppState, user: WebUser, id: i64, how: Mark) -> R
         Mark::Before => record_before(&state, visibility, user_id, id).await?,
     }
     // A chapter that is not read is a chapter that may be gone: its serie is looked up as the API looks it up.
-    let reads = may(&caller, &state, Permission::ReadChapterRead);
+    let parts = ChapterParts::of(&caller, &state);
+    let lang = ctx.lang;
     let list = state
         .db
         .run(move |connection| -> ApiResult<_> {
             let serie_id = chapter_serie(connection, visibility, id)?;
-            Ok(chapter_list(connection, serie_id, user_id, reads, true)?)
+            Ok(chapter_list(connection, lang, serie_id, user_id, parts)?)
         })
         .await?;
-    Ok(part(&ChaptersPart { lang: ctx.lang, list }))
+    Ok(part(&ChaptersPart { lang, list }))
 }
 
 fn chapter_serie(connection: &mut SqliteConnection, visibility: Visibility, id: i64) -> ApiResult<i64> {

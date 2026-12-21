@@ -463,6 +463,18 @@ async fn the_stylesheet_and_htmx_are_served_under_a_versioned_path_for_good() {
         assert_eq!(answer.header("x-content-type-options"), "nosniff");
         assert!(!answer.body.is_empty());
     }
+    // The stylesheet names the fonts beside itself; the icon and the theme's script are files too.
+    let base = css.trim_end_matches("app.css");
+    for (name, kind) in [
+        ("inter.woff2", "font/woff2"),
+        ("space-grotesk.woff2", "font/woff2"),
+        ("icon.svg", "image/svg+xml"),
+        ("ui.js", "text/javascript"),
+    ] {
+        let answer = browser.get(&format!("{base}{name}")).await;
+        assert_eq!(answer.status, StatusCode::OK, "{name}");
+        assert!(answer.header("content-type").starts_with(kind), "{name}");
+    }
     let stale = css.replace("/web/static/", "/web/static/0");
     assert_eq!(browser.get(&stale).await.status, StatusCode::NOT_FOUND);
     assert_eq!(browser.get("/web/static/x/y.css").await.status, StatusCode::NOT_FOUND);
@@ -814,9 +826,11 @@ async fn the_series_list_is_sorted_searched_and_filtered() {
         ["Alpha", "beta", "Gamma"],
         "by name, case ignored"
     );
+    let tab = format!(r#"<a href="/web/series?library={shelf}""#);
+    assert!(page.text().contains(&format!("{tab}>shelf</a>")));
     assert!(
         page.text()
-            .contains(&format!(r#"<option value="{shelf}">shelf</option>"#))
+            .contains(r#"<a href="/web/series" aria-current="page">All series</a>"#)
     );
 
     let updated = browser.get("/web/series?sort=updated").await;
@@ -835,8 +849,24 @@ async fn the_series_list_is_sorted_searched_and_filtered() {
     assert!(none.text().contains("No series found."));
     let library = browser.get(&format!("/web/series?library={shelf}")).await;
     assert_eq!(titles(&library.text()), ["beta"]);
+    assert!(
+        library
+            .text()
+            .contains(&format!(r#"{tab} aria-current="page">shelf</a>"#))
+    );
+    assert!(
+        library.text().contains(&format!(r#"name="library" value="{shelf}""#)),
+        "searching stays in the library"
+    );
     let tagged = browser.get(&format!("/web/series?tag={tag}")).await;
     assert_eq!(titles(&tagged.text()), ["Alpha", "Gamma"]);
+    assert!(tagged.text().contains("2 series"));
+    assert!(
+        tagged
+            .text()
+            .contains(r#"<a class="chip" href="/web/series?sort=name&#38;order=asc" aria-label="Remove fun">fun"#),
+        "a filter leads to the list without it"
+    );
     let escaped = browser.get("/web/series?q=%25").await;
     assert!(titles(&escaped.text()).is_empty(), "a wildcard is matched literally");
 }
@@ -874,12 +904,17 @@ async fn a_list_is_paged_and_each_page_comes_whole_or_as_a_fragment() {
             &[("hx-request", "true"), ("hx-target", "results")],
         )
         .await;
-    assert!(!results.text().contains("<h1>") && titles(&results.text()).len() == 10);
+    assert!(!results.text().contains("<h1") && titles(&results.text()).len() == 10);
+    assert!(
+        results.text().contains(r#"id="tag-count" hx-swap-oob="true""#),
+        "the button of the form is told how many tags are chosen"
+    );
+    assert!(!first.text().contains("hx-swap-oob") && !text.contains("hx-swap-oob"));
     let content = browser
         .get_with("/web/series", &[("hx-request", "true"), ("hx-target", "content")])
         .await;
     assert!(content.text().starts_with("<title>Series · Manax</title>"));
-    assert!(content.text().contains("<h1>Series</h1>") && !content.text().contains("<html"));
+    assert!(content.text().contains(">Series</h1>") && !content.text().contains("<html"));
     let restored = browser
         .get_with(
             "/web/series",
@@ -984,16 +1019,27 @@ async fn the_serie_page_shows_its_parts_by_feature_and_permission() {
     assert!(text.contains(&format!(r#"src="/web/series/{serie}/poster""#)));
     assert!(text.contains(&format!(r#"src="/web/series/{serie}/banner""#)));
     assert!(text.contains(&format!(r#"href="/web/series?library={shelf}">Main shelf"#)));
-    assert!(text.contains(&format!(r#"href="/web/series?tag={tag}">space"#)));
+    assert!(text.contains(&format!(r#"href="/web/series?tag={tag}""#)) && text.contains("</svg>space</a>"));
     assert!(text.contains(&format!(r#"href="/web/series?person={person}">Countess"#)));
     assert!(text.contains("author"));
     assert!(text.contains("Book one"));
-    assert!(text.contains("Chapter 1–2"));
-    assert!(text.contains("3 chapters"));
+    assert!(text.contains("Chapters 1–2") && text.contains("1 of 2 read"));
+    assert!(text.contains("No volume"), "chapter 3");
+    assert!(text.contains("3 chapters · 1 volume"));
+    assert!(text.contains(&format!(r#"class="button primary" href="/web/chapters/{second}""#)));
+    assert!(text.contains("Continue · Ch. 2"));
     assert!(text.contains("Read</span>"), "chapter 1 reached its last page");
-    assert!(text.contains("Page 1 / 3"), "chapter 2 is started");
+    assert!(text.contains("p. 1 / 3"), "chapter 2 is started");
     assert!(text.contains("Unread</span>"), "chapter 3");
     assert!(!text.contains("Related series"), "RelatedSeries is off");
+    let people = browser.get(&format!("{path}?tab=people")).await.text();
+    assert!(people.contains(&format!(r#"href="{path}?tab=people" aria-current="page">People"#)));
+    assert!(people.contains("<span>author</span>") && !people.contains("Book one"));
+    let unknown = browser.get(&format!("{path}?tab=related")).await.text();
+    assert!(
+        unknown.contains(&format!(r#"href="{path}?tab=chapters" aria-current="page">Chapters"#)),
+        "nothing related: the first tab"
+    );
     let fragment = browser
         .get_with(&path, &[("hx-request", "true"), ("hx-target", "content")])
         .await;
@@ -1009,7 +1055,8 @@ async fn the_serie_page_shows_its_parts_by_feature_and_permission() {
     set_feature(&server, FeatureType::Banners, false);
     let off = browser.get(&path).await.text();
     assert!(!off.contains("Countess") && !off.contains("Book one") && !off.contains("/banner"));
-    assert!(off.contains("Chapter 1") && off.contains("space"));
+    assert!(off.contains("Ch. 1") && off.contains("space"));
+    assert!(!off.contains("No volume"), "no headings without volumes");
     set_feature(&server, FeatureType::Persons, true);
     set_feature(&server, FeatureType::Volumes, true);
     set_feature(&server, FeatureType::Banners, true);
@@ -1029,8 +1076,9 @@ async fn the_serie_page_shows_its_parts_by_feature_and_permission() {
             Ok(0)
         })
         .await;
-    let related = browser.get(&path).await.text();
-    assert!(related.contains("Related series") && related.contains(&format!(r#"href="/web/series/{other}">Sun"#)));
+    let related = browser.get(&format!("{path}?tab=related")).await.text();
+    assert!(related.contains("Related series") && related.contains(&format!(r#"href="/web/series/{other}""#)));
+    assert_eq!(titles(&related), ["Sun"]);
     assert!(related.contains("Sequel"));
 
     // Without the permission of a part, the part is left out and the page stays.
@@ -1042,7 +1090,7 @@ async fn the_serie_page_shows_its_parts_by_feature_and_permission() {
     bare.sign_in("partial", PASSWORD).await;
     let text = bare.get(&path).await.text();
     assert!(text.contains("<h1>Moon"));
-    for left_out in ["Main shelf", "space", "Countess", "Book one", "Chapters</h2>", "Unread"] {
+    for left_out in ["Main shelf", "space", "Countess", "Book one", "?tab=chapters", "Unread"] {
         assert!(!text.contains(left_out), "{left_out}");
     }
     // Chapters without the read marks show no state.
@@ -1058,7 +1106,8 @@ async fn the_serie_page_shows_its_parts_by_feature_and_permission() {
     let browser = Browser::new(&server);
     browser.sign_in("nomarks", PASSWORD).await;
     let text = browser.get(&path).await.text();
-    assert!(text.contains("Chapter 2") && !text.contains("Unread"));
+    assert!(text.contains("Ch. 2") && !text.contains("Unread"));
+    assert!(!text.contains("Continue"), "where the user is is not told");
 }
 
 #[tokio::test]
@@ -1136,7 +1185,14 @@ async fn the_home_page_continues_reading_and_lists_the_latest_series() {
     assert!(text.contains("Continue reading"), "{text}");
     let reading = text.split("Latest updated").next().unwrap();
     assert_eq!(titles(reading), ["Started"]);
-    assert!(reading.contains("Chapter 7 · Page 2 / 3"), "{reading}");
+    assert!(reading.contains("Ch. 7 · p. 2 / 3"), "{reading}");
+    assert!(reading.contains(&format!(r#"class="reading-card" href="/web/chapters/{chapter}""#)));
+    let featured = reading.split("Newly added").nth(1).unwrap();
+    let place = |serie: i64| featured.find(&format!(r#"<h3><a href="/web/series/{serie}""#)).unwrap();
+    assert!(
+        place(started) < place(new) && place(new) < place(old),
+        "last added first"
+    );
     let latest = text.split("Latest updated").nth(1).unwrap();
     assert_eq!(titles(latest), ["New", "Started", "Old"]);
     let fragment = browser
@@ -1163,6 +1219,39 @@ async fn the_home_page_continues_reading_and_lists_the_latest_series() {
     let unmarked = Browser::new(&server);
     unmarked.sign_in("unmarked", PASSWORD).await;
     assert!(!unmarked.get("/web").await.text().contains("Continue reading"));
+}
+
+/// The covers tell how far the user is in a serie they started, as the client's.
+#[tokio::test]
+async fn the_covers_show_what_is_left_to_read() {
+    let server = Server::with_web().await;
+    let (browser, user) = reader(&server, "ada", "Adult").await;
+    let going = server.add_serie("Going", None).await;
+    let done = server.add_serie("Done", None).await;
+    let untouched = server.add_serie("Untouched", None).await;
+    let first = server.add_pages(going, 1, 1).await;
+    server.add_pages(going, 2, 1).await;
+    server.add_pages(going, 3, 1).await;
+    let only = server.add_pages(done, 1, 1).await;
+    server.add_pages(untouched, 1, 1).await;
+    add_read(&server, user, first, 0).await;
+    add_read(&server, user, only, 0).await;
+
+    let page = browser.get("/web/series").await.text();
+    let card = |serie: i64| {
+        let start = format!(r#"<a class="poster-card" href="/web/series/{serie}">"#);
+        page.split(&start).nth(1).unwrap().split("</a>").next().unwrap()
+    };
+    assert!(card(going).contains("</span>2</span>") && card(going).contains(r#"<progress max="3" value="1""#));
+    assert!(card(done).contains("All read") && !card(done).contains("<progress"));
+    for mark in ["badge", "All read", "<progress"] {
+        assert!(!card(untouched).contains(mark), "{mark}");
+    }
+
+    // Without the read marks, none of it.
+    let (blind, _) = own(&server, "blind", "Adult", &[Permission::ReadSeries]).await;
+    let page = blind.get("/web/series").await.text();
+    assert!(!page.contains("badge") && !page.contains("All read") && !page.contains("<progress"));
 }
 
 #[tokio::test]
@@ -1482,7 +1571,7 @@ async fn chapters_are_marked_read_unread_and_read_up_to_here_in_place() {
     assert_eq!(server.stored_read(three, user).await.map(|read| read.0), Some(2));
     assert_eq!(history_seconds(&server, user, three).await, None);
     assert_eq!(list.matches(r#"class="state finished""#).count(), 1);
-    assert_eq!(list.matches("Page 1 / 3").count(), 1, "chapter 2 is started");
+    assert_eq!(list.matches("p. 1 / 3").count(), 1, "chapter 2 is started");
 
     // Read up to chapter 3: chapters 1 and 2 are finished, and 3 keeps its date.
     let before = server.stored_read(three, user).await.unwrap().1;
@@ -1825,7 +1914,7 @@ mod live {
         assert!(asset.text().contains("dataset.push"));
 
         // What each page shows, and so what changes it.
-        assert!(home.contains(r#"data-live="series images chapters reads""#));
+        assert!(home.contains(r#"data-live="series images chapters reads libraries tags persons""#));
         let list = browser.get("/web/series").await.text();
         assert!(list.contains(r#"data-live="series images chapters libraries tags persons""#));
         let page = browser.get(&format!("/web/series/{serie}")).await.text();
@@ -1941,6 +2030,11 @@ async fn the_navigation_offers_the_pages_of_the_user_their_feature_and_permissio
             assert!(!text.contains(&format!(r#"href="{link}""#)), "{path} {link}");
         }
     }
+    // The page the user is on is marked.
+    assert!(home.contains(r#"data-section="home" aria-current="page""#));
+    let ranks = all.get("/web/ranks").await.text();
+    assert!(ranks.contains(r#"data-section="ranks" aria-current="page""#));
+    assert_eq!(ranks.matches("data-section=").count(), 4);
     // Refusals carry the navigation too.
     let missing = all.get("/web/nowhere").await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
@@ -1968,22 +2062,31 @@ async fn the_categories_page_lists_the_users_own_in_order_without_the_hidden_ser
     assert_eq!(page.status, StatusCode::OK);
     let text = page.text();
     assert!(is_page(&page));
-    let names: Vec<&str> = text
-        .split("<h2>")
+    // A tab per category, the first one shown.
+    let tabs: Vec<(&str, &str)> = text
+        .split(r#"<a href=""#)
         .skip(1)
-        .map(|part| part.split("</h2>").next().unwrap())
+        .filter(|part| part.starts_with("/web/categories?category="))
+        .map(|part| {
+            let (href, rest) = part.split_once('"').unwrap();
+            (href, rest.split(['>', '<']).nth(1).unwrap())
+        })
         .collect();
+    let names: Vec<&str> = tabs.iter().map(|tab| tab.1).collect();
     assert_eq!(names, ["Favourites", "Later", "Empty"], "{text}");
-    let favourites = text
-        .split("<h2>Favourites</h2>")
-        .nth(1)
-        .unwrap()
-        .split("</section>")
-        .next()
-        .unwrap();
-    assert_eq!(titles(favourites), ["Second", "First"]);
+    assert!(text.contains(r#" aria-current="page">Favourites</a>"#));
+    assert_eq!(titles(&text), ["Second", "First"]);
     assert!(!text.contains("Adult only") && !text.contains("Not yours"));
-    assert!(text.contains("No series in this category."));
+    let later = browser.get(tabs[1].0).await.text();
+    assert!(later.contains(r#" aria-current="page">Later</a>"#));
+    assert_eq!(titles(&later), ["Second"]);
+    assert!(
+        browser
+            .get(tabs[2].0)
+            .await
+            .text()
+            .contains("No series in this category.")
+    );
     let fragment = browser
         .get_with("/web/categories", &[("hx-request", "true"), ("hx-target", "content")])
         .await;
@@ -2052,7 +2155,10 @@ async fn the_ranks_page_lists_the_series_by_rank_and_the_serie_page_shows_the_ra
     assert!(text.contains(r#"data-live="series images ranks""#));
 
     let ranked = browser.get(&format!("/web/series/{a}")).await.text();
-    assert!(ranked.contains(r#"Your rank: <a href="/web/ranks">A</a>"#), "{ranked}");
+    assert!(
+        ranked.contains(r#"href="/web/ranks" aria-label="Your rank: A""#),
+        "{ranked}"
+    );
     assert!(
         !browser
             .get(&format!("/web/series/{c}"))

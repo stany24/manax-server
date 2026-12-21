@@ -31,6 +31,7 @@ use axum::routing::{any, get, post};
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
+use manax_library::dto::user::UserRole;
 use tower_http::catch_panic::CatchPanicLayer;
 
 use self::lang::Lang;
@@ -75,6 +76,9 @@ pub fn routes(state: AppState) -> Router<AppState> {
 /// offers (each needs its feature on and its permission held, as the API route of it does).
 pub struct Who {
     pub username: String,
+    /// The first letter of the name, in the round beside it.
+    pub initial: String,
+    pub role: UserRole,
     pub categories: bool,
     pub ranks: bool,
     pub stats: bool,
@@ -85,10 +89,36 @@ impl Who {
         let may = |permission| user.caller.allow(&state.features, permission).is_ok();
         Self {
             username: user.username().to_owned(),
+            initial: user
+                .username()
+                .chars()
+                .next()
+                .map(|first| first.to_uppercase().collect())
+                .unwrap_or_default(),
+            role: user.role,
             categories: may(Permission::ReadMyCategories),
             ranks: may(Permission::ReadRanks),
             stats: may(Permission::ReadSelfStats),
         }
+    }
+}
+
+/// An underlined tab over a page, as the client's: a link to what it shows.
+pub struct Tab {
+    pub name: String,
+    pub href: String,
+    pub selected: bool,
+}
+
+/// The entry of the navigation a path is under, empty for none. `ui.js` has the same rule for the pages htmx swaps in.
+fn section(path: &str) -> &'static str {
+    match path {
+        "/web/categories" => "categories",
+        "/web/ranks" => "ranks",
+        "/web/stats" => "stats",
+        "/web" | "/web/series" => "home",
+        path if path.starts_with("/web/series/") || path.starts_with("/web/chapters/") => "home",
+        _ => "",
     }
 }
 
@@ -134,7 +164,7 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
     }
     let (mut parts, body) = request.into_parts();
     let peer = peer(&mut parts).await;
-    let ctx = Ctx::of(peer, &parts.headers, &state.config.trusted_proxies);
+    let ctx = Ctx::of(peer, parts.uri.path(), &parts.headers, &state.config.trusted_proxies);
     let cookie = session_cookie(&parts.headers);
     let changes = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
     let mut response = if changes && !ctx.same_origin(&parts.headers) {
@@ -228,6 +258,7 @@ struct Layout<'a> {
     title: &'a str,
     who: Option<&'a Who>,
     content: &'a str,
+    section: &'static str,
     urls: &'a assets::Urls,
 }
 
@@ -242,6 +273,7 @@ pub fn html<T: Template>(ctx: &Ctx, who: Option<&Who>, title: &str, content: &T)
                 title,
                 who,
                 content: &content,
+                section: section(&ctx.path),
                 urls: assets::urls(),
             }
             .render()

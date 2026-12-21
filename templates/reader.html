@@ -1,23 +1,21 @@
 <div class="reader" data-reader data-chapter="{{ id }}" data-serie="{{ serie_id }}" data-pages="{{ pages }}" data-start="{{ start }}"{% if report %} data-report="1"{% endif %} data-failed="{{ lang.t("This page could not be loaded.") }}">
   <header class="reader-bar">
-    <a class="reader-back" href="/web/series/{{ serie_id }}">{{ serie_title }}</a>
-    <span class="reader-title">{{ lang.t("Chapter") }} {{ number }}{% if let Some(name) = title %} · {{ name }}{% endif %}</span>
+    <a class="button" href="/web/series/{{ serie_id }}">{{ lang.t("Back") }}</a>
+    <h1 class="reader-title">{{ serie_title }} — {{ lang.t("Chapter") }} {{ number }}{% if let Some(name) = title %}: {{ name }}{% endif %}</h1>
     <span class="reader-position muted" data-position aria-live="polite"></span>
-    <span class="reader-tools">
-      {% if let Some(previous) = previous %}<a data-previous href="/web/chapters/{{ previous }}">{{ lang.t("Previous chapter") }}</a>{% endif %}
-      {% if let Some(next) = next %}<a data-next href="/web/chapters/{{ next }}">{{ lang.t("Next chapter") }}</a>{% endif %}
-      <label>
-        <span class="visually-hidden">{{ lang.t("Reading mode") }}</span>
-        <select data-mode>
-          <option value="auto">{{ lang.t("Automatic") }}</option>
-          <option value="ltr">{{ lang.t("Paged, left to right") }}</option>
-          <option value="rtl">{{ lang.t("Paged, right to left") }}</option>
-          <option value="double">{{ lang.t("Double page, left to right") }}</option>
-          <option value="double-rtl">{{ lang.t("Double page, right to left") }}</option>
-          <option value="strip">{{ lang.t("Long strip") }}</option>
-        </select>
-      </label>
+    <span class="select">
+      <select data-mode aria-label="{{ lang.t("Reading mode") }}">
+        <option value="auto">{{ lang.t("Automatic") }}</option>
+        <option value="ltr">{{ lang.t("Paged, left to right") }}</option>
+        <option value="rtl">{{ lang.t("Paged, right to left") }}</option>
+        <option value="double">{{ lang.t("Double page, left to right") }}</option>
+        <option value="double-rtl">{{ lang.t("Double page, right to left") }}</option>
+        <option value="strip">{{ lang.t("Long strip") }}</option>
+      </select>
+      <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
     </span>
+    {% if let Some(previous) = previous %}<a class="button" title="{{ lang.t("Previous chapter") }}" data-previous href="/web/chapters/{{ previous }}">{{ lang.t("Previous") }}</a>{% else %}<span class="button" aria-disabled="true">{{ lang.t("Previous") }}</span>{% endif %}
+    {% if let Some(next) = next %}<a class="button" title="{{ lang.t("Next chapter") }}" data-next href="/web/chapters/{{ next }}">{{ lang.t("Next") }}</a>{% else %}<span class="button" aria-disabled="true">{{ lang.t("Next") }}</span>{% endif %}
   </header>
   <div class="reader-stage" data-stage tabindex="-1"></div>
 </div>

@@ -1,36 +1,36 @@
-<h1>{{ lang.t("Series") }}</h1>
+<h1 class="visually-hidden">{{ lang.t("Series") }}</h1>
 <span hidden data-live="series images chapters libraries tags persons"></span>
+{% let tabs_label = lang.t("Library") %}{% include "tabs.html" %}
+<div class="page">
 <form class="filters" method="get" action="/web/series" hx-get="/web/series" hx-target="#results" hx-swap="innerHTML" hx-push-url="true" hx-trigger="submit, change, keyup changed delay:300ms from:find [name=q]">
-  <div class="filter-row">
+  {% if let Some(library) = listing.library %}<input type="hidden" name="library" value="{{ library }}">{% endif %}
+  {% for person in listing.persons %}<input type="hidden" name="person" value="{{ person }}">{% endfor %}
+  <label class="search">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
     <input type="search" name="q" value="{{ listing.query }}" placeholder="{{ lang.t("Search") }}" aria-label="{{ lang.t("Search") }}" maxlength="200">
-    {% if !libraries.is_empty() %}
-    <select name="library" aria-label="{{ lang.t("Library") }}">
-      <option value="">{{ lang.t("All libraries") }}</option>
-      {% for library in libraries %}<option value="{{ library.id }}"{% if library.checked %} selected{% endif %}>{{ library.name }}</option>{% endfor %}
-    </select>
-    {% endif %}
+  </label>
+  <span class="select">
     <select name="sort" aria-label="{{ lang.t("Sort by") }}">
       {% for sort in sorts %}<option value="{{ sort.key }}"{% if sort.selected %} selected{% endif %}>{{ sort.label }}</option>{% endfor %}
     </select>
+    <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
+  </span>
+  <span class="select">
     <select name="order" aria-label="{{ lang.t("Order") }}">
       <option value="asc"{% if !descending %} selected{% endif %}>{{ lang.t("Ascending") }}</option>
       <option value="desc"{% if descending %} selected{% endif %}>{{ lang.t("Descending") }}</option>
     </select>
-    <button type="submit">{{ lang.t("Search") }}</button>
-  </div>
-  {% if !persons.is_empty() %}
-  <fieldset class="chips">
-    <legend>{{ lang.t("Persons") }}</legend>
-    {% for person in persons %}<label class="chip"><input type="checkbox" name="person" value="{{ person.id }}"{% if person.checked %} checked{% endif %}> {{ person.name }}</label>{% endfor %}
-  </fieldset>
-  {% endif %}
+    <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
+  </span>
   {% if !tags.is_empty() %}
-  <details class="tag-filter"{% if !listing.tags.is_empty() %} open{% endif %}>
-    <summary>{{ lang.t("Tags") }}</summary>
-    <div class="chips">
-      {% for tag in tags %}<label class="chip"><input type="checkbox" name="tag" value="{{ tag.id }}"{% if tag.checked %} checked{% endif %}> {{ tag.name }}</label>{% endfor %}
+  <details class="drop">
+    <summary class="button">{{ lang.t("Tags") }}<span class="count" id="tag-count">{% if chosen_tags > 0 %}{{ chosen_tags }}{% endif %}</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+    <div class="panel pills">
+      {% for tag in tags %}<label class="pill"><input type="checkbox" name="tag" value="{{ tag.id }}"{% if tag.checked %} checked{% endif %}>{{ tag.name }}</label>{% endfor %}
     </div>
   </details>
   {% endif %}
+  <noscript><button class="button" type="submit">{{ lang.t("Search") }}</button></noscript>
 </form>
 <div id="results" class="grid" aria-live="polite">{{ results|safe }}</div>
+</div>

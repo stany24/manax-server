@@ -1,0 +1,40 @@
+<header class="page-header"><h1>{{ lang.t("UI settings") }}</h1></header>
+{# Filled in and saved by `ui.js`: the values here are the defaults. #}
+<div class="page settings" data-appearance>
+<div class="column">
+<section class="card">
+  <h2>{{ lang.t("Language") }}</h2>
+  {% include "languages.html" %}
+</section>
+<section class="card">
+  <h2>{{ lang.t("Accent color") }}</h2>
+  <input type="color" value="#e5484d" autocomplete="off" aria-label="{{ lang.t("Accent color") }}" data-accent-picker>
+  <div class="accents">
+    {% for accent in accents %}<button type="button" data-accent="{{ accent }}" aria-pressed="false" aria-label="{{ lang.t("Accent color") }} {{ accent }}"><svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1" fill="{{ accent }}"/></svg></button>{% endfor %}
+  </div>
+  <label for="accent-hex">{{ lang.t("Hex code") }}</label>
+  <input id="accent-hex" type="text" value="#E5484D" maxlength="7" autocomplete="off" autocapitalize="none" spellcheck="false" data-accent-hex>
+</section>
+</div>
+<section class="card">
+  <h2>{{ lang.t("Series previews") }}</h2>
+  <div class="previews">
+    <div class="column">
+      <label for="preview-width">{{ lang.t("Width") }}</label>
+      <input id="preview-width" type="number" min="100" max="260" value="130" autocomplete="off" aria-describedby="preview-width-hint" data-setting="previewWidth">
+      <p id="preview-width-hint" class="muted">{{ lang.t("Grids adjust it to fill their width.") }}</p>
+      <label for="preview-lines">{{ lang.t("Lines of the title") }}</label>
+      <input id="preview-lines" type="number" min="1" max="5" value="2" autocomplete="off" data-setting="previewTitleLines">
+      <label class="check"><input type="checkbox" checked autocomplete="off" data-setting="previewChapterCount">{{ lang.t("Show the chapter count") }}</label>
+      <label class="check"><input type="checkbox" autocomplete="off" data-setting="previewTitleOverCover">{{ lang.t("Write the title over the cover") }}</label>
+    </div>
+    <div class="poster-card preview sample">
+      <span class="cover"><img src="{{ cover }}" alt="" width="200" height="300"></span>
+      <span class="caption">
+        <span class="card-title">{{ lang.t("A series with a rather long title") }}</span>
+        <span class="card-meta">12 {{ lang.plural("chapter", "chapters", 12) }}</span>
+      </span>
+    </div>
+  </div>
+</section>
+</div>

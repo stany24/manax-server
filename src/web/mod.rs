@@ -19,6 +19,7 @@ mod reader;
 pub mod request;
 mod series;
 pub mod session;
+mod settings;
 mod stats;
 
 use askama::Template;
@@ -60,6 +61,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/categories", get(categories::page))
         .route("/web/ranks", get(ranks::page))
         .route("/web/stats", get(stats::page))
+        .route("/web/settings", get(settings::page))
         .route("/web/push", get(push::connect))
         .route("/web/login", get(login::page).post(login::sign_in))
         .route("/web/logout", post(login::sign_out))
@@ -116,6 +118,7 @@ fn section(path: &str) -> &'static str {
         "/web/categories" => "categories",
         "/web/ranks" => "ranks",
         "/web/stats" => "stats",
+        "/web/settings" => "settings",
         "/web" | "/web/series" => "home",
         path if path.starts_with("/web/series/") || path.starts_with("/web/chapters/") => "home",
         _ => "",

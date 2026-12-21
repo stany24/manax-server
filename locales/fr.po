@@ -322,6 +322,39 @@ msgstr "Progression des chapitres"
 msgid "Rank distribution"
 msgstr "Répartition des rangs"
 
+msgid "Settings"
+msgstr "Paramètres"
+
+msgid "UI settings"
+msgstr "Apparence"
+
+msgid "Accent color"
+msgstr "Couleur d’accent"
+
+msgid "Hex code"
+msgstr "Code hexadécimal"
+
+msgid "Series previews"
+msgstr "Aperçus des séries"
+
+msgid "Width"
+msgstr "Largeur"
+
+msgid "Grids adjust it to fill their width."
+msgstr "Les grilles l’ajustent pour remplir leur largeur."
+
+msgid "Lines of the title"
+msgstr "Lignes du titre"
+
+msgid "Show the chapter count"
+msgstr "Afficher le nombre de chapitres"
+
+msgid "Write the title over the cover"
+msgstr "Écrire le titre sur la couverture"
+
+msgid "A series with a rather long title"
+msgstr "Une série au titre plutôt long"
+
 msgid "series"
 msgid_plural "series"
 msgstr[0] "série"

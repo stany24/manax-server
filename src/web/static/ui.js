@@ -1,10 +1,11 @@
-// The look of the web UI that CSS alone cannot give: the theme chosen, the page marked in the navigation, menus that
+// The look of the web UI that CSS alone cannot give: the theme, accent and series previews chosen, the page marked in the navigation, menus that
 // close as menus do, and the newly added series taking turns. Loaded before the page is drawn, for the theme. No
 // library, no inline script: the pages' CSP allows this file only.
 (() => {
   'use strict';
 
   const THEME = 'manax.theme';
+  const APPEARANCE = 'manax.appearance';
   // How long a newly added serie stays, as in the client.
   const TURN = 8000;
 
@@ -40,14 +41,180 @@
   dark.addEventListener('change', () => showTheme());
   // Chosen in another tab.
   window.addEventListener('storage', (event) => {
-    if (event.key === THEME) showTheme();
+    // Without a key, everything was cleared.
+    if (event.key === THEME || event.key === null) showTheme();
+    if (event.key === APPEARANCE || event.key === null) {
+      appearance = savedAppearance();
+      showAppearance();
+    }
+  });
+
+  // ---- accent ------------------------------------------------------------------------------------------------
+
+  // The colours of the accent in each scheme, by the rule of the client's `theme.rs`: every text drawn with it keeps
+  // a WCAG contrast of 4.5. A colour is its three channels, from 0 to 255.
+  const READABLE = 4.5;
+  const WHITE = [255, 255, 255];
+  const BLACK = [0, 0, 0];
+  const ON_LIGHT_FILL = [0x11, 0x12, 0x14];
+  // The background of each scheme, what the accent is moved towards to stand out of it, and how much it tints
+  // `accent-soft`.
+  const LIGHT_SCHEME = { background: [0xf7, 0xf7, 0xf8], stronger: BLACK, soft: 0.12 };
+  const DARK_SCHEME = { background: [0x0e, 0x0f, 0x11], stronger: WHITE, soft: 0.16 };
+
+  const mix = (from, to, amount) => from.map((channel, i) => channel + (to[i] - channel) * amount);
+
+  function luminance(color) {
+    const [r, g, b] = color.map((value) => {
+      const channel = value / 255;
+      return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function contrast(one, other) {
+    const [a, b] = [luminance(one), luminance(other)];
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  }
+
+  // Moved by steps of 5 % until it is readable.
+  function readableOver(color, behind, towards) {
+    for (let step = 0; step <= 20; step += 1) {
+      const moved = mix(color, towards, step / 20);
+      if (contrast(moved, behind) >= READABLE) return moved;
+    }
+    return towards;
+  }
+
+  const hexOf = (color) => '#' + color.map((channel) => Math.round(channel).toString(16).padStart(2, '0')).join('');
+
+  // Six hex digits, with or without their `#`; null for anything else.
+  function parseColor(text) {
+    const digits = /^#?([0-9a-f]{6})$/i.exec(String(text).trim());
+    return digits && [0, 2, 4].map((at) => parseInt(digits[1].slice(at, at + 2), 16));
+  }
+
+  function showAccent(hex) {
+    const accent = parseColor(hex);
+    const onFill = contrast(accent, WHITE) >= 3 ? WHITE : ON_LIGHT_FILL;
+    const [light, dark] = [LIGHT_SCHEME, DARK_SCHEME].map(({ background, stronger, soft }) => {
+      const tinted = mix(background, accent, soft);
+      return {
+        accent: readableOver(accent, background, stronger),
+        soft: tinted,
+        softText: readableOver(accent, tinted, stronger),
+      };
+    });
+    const both = (name) => `light-dark(${hexOf(light[name])}, ${hexOf(dark[name])})`;
+    const { style } = document.documentElement;
+    style.setProperty('--accent', both('accent'));
+    style.setProperty('--accent-fill', hexOf(readableOver(accent, onFill, onFill === WHITE ? BLACK : WHITE)));
+    style.setProperty('--on-accent', hexOf(onFill));
+    style.setProperty('--accent-soft', both('soft'));
+    style.setProperty('--accent-soft-text', both('softText'));
+  }
+
+  // ---- appearance --------------------------------------------------------------------------------------------
+
+  // The names and the defaults of the client's `appearance.json`, but for the accent, `#RRGGBB` here.
+  const DEFAULTS = {
+    accent: '#E5484D',
+    previewWidth: 130,
+    previewChapterCount: true,
+    previewTitleOverCover: false,
+    previewTitleLines: 2,
+  };
+  const LIMITS = { previewWidth: [100, 260], previewTitleLines: [1, 5] };
+
+  // The value as it is kept, or null when it is not one of the setting.
+  function checked(name, value) {
+    if (name === 'accent') {
+      const color = parseColor(value);
+      return color && hexOf(color).toUpperCase();
+    }
+    if (name in LIMITS) {
+      const [least, most] = LIMITS[name];
+      return Number.isFinite(value) ? Math.min(most, Math.max(least, Math.round(value))) : null;
+    }
+    return typeof value === 'boolean' ? value : null;
+  }
+
+  function savedAppearance() {
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(APPEARANCE));
+    } catch {
+      // Storage is off, or what it holds is broken: the defaults.
+    }
+    const values = { ...DEFAULTS };
+    for (const name of Object.keys(DEFAULTS)) {
+      values[name] = checked(name, saved?.[name]) ?? DEFAULTS[name];
+    }
+    return values;
+  }
+
+  let appearance = savedAppearance();
+
+  function showAppearance() {
+    const root = document.documentElement;
+    showAccent(appearance.accent);
+    root.style.setProperty('--preview-width', `${appearance.previewWidth}px`);
+    root.style.setProperty('--title-lines', String(appearance.previewTitleLines));
+    root.dataset.chapterCount = appearance.previewChapterCount ? 'on' : 'off';
+    root.dataset.titles = appearance.previewTitleOverCover ? 'over' : 'below';
+    fillSettings();
+  }
+
+  // The fields of the settings page, when it is the one shown.
+  function fillSettings() {
+    const form = document.querySelector('[data-appearance]');
+    if (!form) return;
+    form.querySelector('[data-accent-picker]').value = appearance.accent.toLowerCase();
+    form.querySelector('[data-accent-hex]').value = appearance.accent;
+    for (const preset of form.querySelectorAll('[data-accent]')) {
+      preset.setAttribute('aria-pressed', String(preset.dataset.accent === appearance.accent));
+    }
+    for (const field of form.querySelectorAll('[data-setting]')) {
+      const value = appearance[field.dataset.setting];
+      if (field.type === 'checkbox') field.checked = value;
+      else field.value = String(value);
+    }
+  }
+
+  // What is not a value of the setting leaves it as it is, and its field goes back to it.
+  function choose(name, value) {
+    const kept = checked(name, value);
+    if (kept !== null) {
+      appearance[name] = kept;
+      try {
+        localStorage.setItem(APPEARANCE, JSON.stringify(appearance));
+      } catch {
+        // Storage is off: only kept while the page is open.
+      }
+    }
+    showAppearance();
+  }
+
+  showAppearance();
+
+  // While the picker is open, shown but not saved.
+  document.addEventListener('input', (event) => {
+    if (event.target.matches('[data-accent-picker]')) showAccent(event.target.value);
+  });
+
+  document.addEventListener('change', (event) => {
+    const field = event.target;
+    if (field.matches('[data-accent-picker], [data-accent-hex]')) choose('accent', field.value);
+    else if (field.matches('[data-setting]')) {
+      choose(field.dataset.setting, field.type === 'checkbox' ? field.checked : field.valueAsNumber);
+    }
   });
 
   // ---- navigation --------------------------------------------------------------------------------------------
 
   // The entry a path is under: the rule of `section` in `mod.rs`, for the pages htmx swaps in.
   function section(path) {
-    const own = /^\/web\/(categories|ranks|stats)$/.exec(path);
+    const own = /^\/web\/(categories|ranks|stats|settings)$/.exec(path);
     if (own) return own[1];
     return /^\/web(\/series(\/.+)?|\/chapters\/.+)?$/.test(path) ? 'home' : '';
   }
@@ -71,6 +238,8 @@
   document.addEventListener('click', (event) => {
     if (!(event.target instanceof Element)) return;
     if (event.target.closest('[data-theme-toggle]')) toggleTheme();
+    const preset = event.target.closest('[data-accent]');
+    if (preset) choose('accent', preset.dataset.accent);
     closeMenus(event.target.closest('details.drop'));
   });
 
@@ -133,6 +302,7 @@
 
   function scan() {
     markSection();
+    fillSettings();
     const root = document.querySelector('[data-featured]');
     if (turning && turning.root !== root) {
       turning.stop();

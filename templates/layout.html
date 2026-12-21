@@ -27,6 +27,11 @@
     <button type="submit">{{ lang.t("Sign out") }}</button>
   </form>
   {% endif %}
+  <form class="languages" method="post" action="/web/language" hx-boost="false" aria-label="{{ lang.t("Language") }}">
+    {% for language in Lang::all() %}
+    <button type="submit" name="lang" value="{{ language.code() }}" lang="{{ language.code() }}"{% if language.code() == lang.code() %} aria-current="true"{% endif %}>{{ language.t("English") }}</button>
+    {% endfor %}
+  </form>
 </header>
 <span id="live" hidden hx-push-url="false" hx-swap="innerHTML show:none"></span>
 <main id="content">{{ content|safe }}</main>

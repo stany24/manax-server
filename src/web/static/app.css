@@ -151,6 +151,42 @@ button {
   border: 1px solid var(--border);
 }
 
+.languages {
+  display: flex;
+  gap: 0.25rem;
+  margin-left: auto;
+}
+
+/* After the sign-out form, which takes the free space already. */
+.signout + .languages {
+  margin-left: 0;
+}
+
+.languages button {
+  padding: 0.25rem 0.5rem;
+  font-weight: 400;
+  color: var(--muted);
+  background: transparent;
+}
+
+.languages button:hover {
+  color: var(--text);
+}
+
+.languages button[aria-current] {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sign-in {
+  max-width: 24rem;
+  margin: 10vh auto 0;
+}
+
+.sign-in h1 {
+  text-align: center;
+}
+
 .notice {
   max-width: 24rem;
   padding: 0.7rem 0.9rem;

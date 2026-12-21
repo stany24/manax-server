@@ -249,7 +249,7 @@ fn cookie(token: &str, seconds: i64, secure: bool) -> String {
     format!("{COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/web; Max-Age={seconds}{secure}")
 }
 
-fn redirect(to: &str, cookie: Option<String>) -> Response {
+pub fn redirect(to: &str, cookie: Option<String>) -> Response {
     let mut response = StatusCode::SEE_OTHER.into_response();
     if let Ok(to) = HeaderValue::from_str(to) {
         response.headers_mut().insert(LOCATION, to);

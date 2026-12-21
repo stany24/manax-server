@@ -13,6 +13,8 @@ use crate::address::{Network, is_proxy};
 use crate::state::AppState;
 
 pub const COOKIE_NAME: &str = "manax_web_session";
+/// The code of the language the user chose.
+pub const LANGUAGE_COOKIE: &str = "manax_web_language";
 
 const FORWARDED_HOST: &str = "x-forwarded-host";
 const FORWARDED_PROTO: &str = "x-forwarded-proto";
@@ -41,7 +43,9 @@ impl Ctx {
         let proxied = is_proxy(peer, trusted);
         let forwarded = |name: &str| proxied.then(|| last_hop(headers, name)).flatten();
         Self {
-            lang: Lang::negotiate(header(headers, ACCEPT_LANGUAGE.as_str())),
+            lang: cookie(headers, LANGUAGE_COOKIE)
+                .and_then(Lang::of_code)
+                .unwrap_or_else(|| Lang::negotiate(header(headers, ACCEPT_LANGUAGE.as_str()))),
             fragment: header(headers, HX_REQUEST) == Some("true") && header(headers, HX_HISTORY_RESTORE).is_none(),
             target: header(headers, HX_TARGET).map(str::to_owned),
             secure: forwarded(FORWARDED_PROTO).is_some_and(|proto| proto.eq_ignore_ascii_case("https")),
@@ -143,15 +147,27 @@ fn authority(url: &str) -> Option<&str> {
     (!authority.is_empty() && !authority.contains('@')).then_some(authority)
 }
 
+/// The path of a `Referer`, with its query.
+pub fn path_of(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("://")?;
+    let path = &rest[rest.find('/')?..];
+    path.split('#').next()
+}
+
 /// The value of the session cookie, if sent.
 pub fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    cookie(headers, COOKIE_NAME).map(str::to_owned)
+}
+
+/// The value of a cookie, if sent and not empty.
+fn cookie<'a>(headers: &'a HeaderMap, wanted: &str) -> Option<&'a str> {
     headers
         .get_all(COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find_map(|(name, value)| (name == COOKIE_NAME).then(|| value.to_owned()))
+        .find_map(|(name, value)| (name == wanted).then_some(value))
         .filter(|value| !value.is_empty())
 }
 
@@ -235,6 +251,27 @@ mod tests {
         );
         assert_eq!(query_pairs("t=%C3%A9"), [("t".to_owned(), "é".to_owned())]);
         assert!(query_pairs("").is_empty());
+    }
+
+    #[test]
+    fn a_language_chosen_comes_before_accept_language() {
+        let lang = |cookie: &str| {
+            let sent = headers(&[("accept-language", "fr"), ("cookie", cookie)]);
+            Ctx::of(OUTSIDE, &sent, &[]).lang.code()
+        };
+        assert_eq!(lang("a=b; manax_web_language=en"), "en");
+        assert_eq!(lang("manax_web_language=xx"), "fr");
+        assert_eq!(lang("a=b"), "fr");
+    }
+
+    #[test]
+    fn the_path_of_a_referer_keeps_its_query() {
+        assert_eq!(
+            path_of("http://manax.test:5246/web/series?q=a#x"),
+            Some("/web/series?q=a")
+        );
+        assert_eq!(path_of("http://manax.test"), None);
+        assert_eq!(path_of("nothing"), None);
     }
 
     #[test]

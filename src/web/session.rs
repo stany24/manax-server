@@ -125,10 +125,16 @@ impl FromRequestParts<AppState> for WebUser {
 /// itself, never another site. The sign-in page is no place to go back to.
 pub fn safe_next(next: &str) -> Option<&str> {
     let path = next.split(['?', '#']).next().unwrap_or_default();
+    let login = path == LOGIN || path.starts_with("/web/login/");
+    web_path(next).filter(|_| !login)
+}
+
+/// The path when it is one of the web UI, the sign-in page included.
+pub fn web_path(next: &str) -> Option<&str> {
+    let path = next.split(['?', '#']).next().unwrap_or_default();
     let inside = path == "/web" || path.starts_with("/web/");
     let plain = !next.chars().any(|c| c.is_control() || c == '\\' || c.is_whitespace());
-    let login = path == LOGIN || path.starts_with("/web/login/");
-    (inside && plain && !login && !next.starts_with("/web//")).then_some(next)
+    (inside && plain && !next.starts_with("/web//")).then_some(next)
 }
 
 /// Percent-encoded for a query value.

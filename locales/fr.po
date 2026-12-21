@@ -7,6 +7,13 @@ msgstr ""
 msgid "Home"
 msgstr "Accueil"
 
+msgid "Language"
+msgstr "Langue"
+
+# The name of this language, in itself: "Français", not "Anglais".
+msgid "English"
+msgstr "Français"
+
 msgid "Sign in"
 msgstr "Se connecter"
 

@@ -10,6 +10,7 @@
 mod assets;
 mod categories;
 pub mod lang;
+mod language;
 mod login;
 mod pages;
 mod push;
@@ -61,6 +62,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/push", get(push::connect))
         .route("/web/login", get(login::page).post(login::sign_in))
         .route("/web/logout", post(login::sign_out))
+        .route("/web/language", post(language::choose))
         .route("/web/static/{version}/{name}", get(assets::serve))
         .route("/web/", any(not_found))
         .route("/web/{*path}", any(not_found))

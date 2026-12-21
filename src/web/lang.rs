@@ -1,4 +1,4 @@
-//! The language of a web page: picked from `Accept-Language` among English and the catalogues of `locales/` (turned
+//! The language of a web page: the one the user chose, else picked from `Accept-Language` among English and the catalogues of `locales/` (turned
 //! into [`CATALOGUES`] by `build.rs`), English when none fits. English is the text of the templates, so it has no
 //! catalogue and a text a catalogue lacks is shown in English. Dates and numbers are written as the language does.
 
@@ -85,6 +85,16 @@ impl Lang {
         Self::ENGLISH
     }
 
+    /// Every language there is, English first.
+    pub fn all() -> impl Iterator<Item = Self> {
+        std::iter::once(Self::ENGLISH).chain(CATALOGUES.iter().map(|catalogue| Self(Some(catalogue))))
+    }
+
+    /// The language of a code, `None` when there is no catalogue of it.
+    pub fn of_code(code: &str) -> Option<Self> {
+        Self::all().find(|lang| lang.code() == code)
+    }
+
     /// The code for `<html lang>`.
     pub fn code(self) -> &'static str {
         self.0.map_or("en", |catalogue| catalogue.code)
@@ -169,6 +179,14 @@ mod tests {
         ] {
             assert_eq!(Lang::negotiate(header), Lang::ENGLISH, "{header:?}");
         }
+    }
+
+    #[test]
+    fn a_language_is_found_by_its_code() {
+        assert_eq!(Lang::of_code("en"), Some(Lang::ENGLISH));
+        assert_eq!(Lang::of_code("fr"), Some(FRENCH));
+        assert_eq!(Lang::of_code("de"), None);
+        assert_eq!(Lang::of_code(""), None);
     }
 
     #[test]

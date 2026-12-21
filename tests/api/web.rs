@@ -242,8 +242,8 @@ async fn a_server_nobody_claimed_is_not_claimed_by_the_web_ui() {
     let page = browser.get("/web/login").await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.text().contains("Set the server up with the desktop client first."));
-    assert!(!page.text().contains("<form"));
-    // `<form` is in the sign-out form of a signed-in page only.
+    // The layout has the language switch, a form too.
+    assert!(!page.text().contains(r#"action="/web/login""#) && !page.text().contains(r#"name="password""#));
     let attempt = browser.sign_in("owner", PASSWORD).await;
     assert_eq!(attempt.status, StatusCode::FORBIDDEN);
     assert!(
@@ -502,6 +502,43 @@ async fn the_language_comes_from_accept_language_english_otherwise() {
         );
     }
     assert!(Browser::new(&server).get("/web/login").await.text().contains("Sign in"));
+}
+
+#[tokio::test]
+async fn a_language_chosen_is_remembered_and_shows_the_page_again() {
+    let server = Server::with_web().await;
+    let browser = Browser::new(&server);
+    let login = browser.get("/web/login").await.text();
+    assert!(
+        login.contains("English</button>") && login.contains("Français</button>"),
+        "{login}"
+    );
+
+    let origin = format!("http://{WEB_HOST}");
+    let choose = async |lang: &str, referer: &str| {
+        let headers = [("origin", origin.as_str()), ("referer", referer)];
+        browser.post_with("/web/language", &[("lang", lang)], &headers).await
+    };
+    let chosen = choose("fr", &format!("{origin}/web/login?next=%2Fweb%2Fseries")).await;
+    assert_eq!(chosen.status, StatusCode::SEE_OTHER);
+    assert_eq!(chosen.header("location"), "/web/login?next=%2Fweb%2Fseries");
+    let cookie = chosen.header("set-cookie");
+    assert!(cookie.starts_with("manax_web_language=fr; "), "{cookie}");
+
+    let french = [("accept-language", "en"), ("cookie", "manax_web_language=fr")];
+    let login = browser.get_with("/web/login", &french).await.text();
+    assert!(login.contains(r#"<html lang="fr">"#), "{login}");
+
+    // Only ever a page of the web UI.
+    for referer in ["http://evil.test/", "http://evil.test//evil.test", "nothing"] {
+        assert_eq!(choose("en", referer).await.header("location"), "/web", "{referer}");
+    }
+    let unknown = choose("xx", &origin).await;
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+    assert!(is_page(&unknown) && !unknown.headers.contains_key("set-cookie"));
+    let elsewhere = [("origin", "http://evil.test")];
+    let refused = browser.post_with("/web/language", &[("lang", "fr")], &elsewhere).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

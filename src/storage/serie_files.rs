@@ -5,6 +5,7 @@ use std::io;
 use std::ops::Deref;
 use std::path::PathBuf;
 
+use axum::body::Bytes;
 use diesel::SqliteConnection;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
@@ -27,6 +28,10 @@ impl SerieLocation {
     /// For a query that joins the save point itself.
     pub fn new(save_point: String, serie_id: i64) -> Self {
         Self { save_point, serie_id }
+    }
+
+    pub fn serie_id(&self) -> i64 {
+        self.serie_id
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -103,8 +108,10 @@ impl HeldSerie {
         files::write_atomically(&self.banner(), bytes)
     }
 
-    pub fn write_chapter(&self, number: i64, format: ArchiveFormat, bytes: &[u8]) -> io::Result<()> {
-        files::write_atomically(&self.chapter(number, format), bytes)
+    /// The next file of the chapter, whole on the disk but not in place: its commit is quick, unlike this.
+    pub async fn stage_chapter(&self, number: i64, format: ArchiveFormat, bytes: Bytes) -> io::Result<files::Staged> {
+        let path = self.chapter(number, format);
+        tokio::task::spawn_blocking(move || files::Staged::write(&path, &bytes, false)).await?
     }
 
     /// Fine when there is none.

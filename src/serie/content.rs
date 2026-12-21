@@ -15,19 +15,21 @@ use manax_library::ErrorCode;
 use manax_library::dto::chapter::NewChapterDto;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::Status;
+use manax_library::dto::setting::ArchiveFormat;
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use super::{Chapter, SerieChange, serie_changed};
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
+use crate::files::Staged;
 use crate::hub::{Audience, Rated};
 use crate::images::{self, CheckedChapter};
 use crate::issues;
 use crate::logging::sanitize;
 use crate::schema::{chapters, series};
 use crate::state::AppState;
-use crate::storage::serie_files::SerieLocation;
+use crate::storage::serie_files::{HeldSerie, SerieLocation};
 use crate::storage::{SERIE_FOLDER_WAIT, SerieFolder};
 use crate::visibility::{Visibility, visible_serie_ids, visible_series};
 
@@ -169,14 +171,26 @@ pub(crate) async fn add_chapter(
         let settings = state.settings.current();
         let (serie_id, number) = (chapter.serie_id, chapter.number);
         let (pages, width) = (checked.pages as i64, checked.min_page_width);
+        let serie = state
+            .db
+            .run(move |connection| -> ApiResult<_> {
+                let taken = chapters::table
+                    .filter(chapters::serie_id.eq(serie_id))
+                    .filter(chapters::number.eq(i64::from(number)));
+                if diesel::select(diesel::dsl::exists(taken)).get_result(connection)? {
+                    return Err(ApiError::conflict(ErrorCode::ChapterAlreadyExists));
+                }
+                held.locate(connection, Visibility::Everything)
+            })
+            .await?;
+        let staged = stage(&serie, number, settings.archive_format, archive).await?;
         let added = state
             .db
             .run(move |connection| -> ApiResult<Chapter> {
-                let serie = held.locate(connection, Visibility::Everything)?;
                 let now = Utc::now();
                 let creation = not_later(chapter.creation, now).unwrap_or(now);
                 let last_modification = not_later(chapter.last_modification, now).unwrap_or(now);
-                // Saved before the file is written: the unique serie and number turn away a chapter uploaded twice before
+                // Saved before the file is in place: the unique serie and number turn away a chapter uploaded twice before
                 // it can overwrite the file of the first.
                 let added = diesel::insert_into(chapters::table)
                     .values((
@@ -192,10 +206,10 @@ pub(crate) async fn add_chapter(
                     .returning(Chapter::as_returning())
                     .get_result::<Chapter>(connection)
                     .map_err(ApiError::taken(ErrorCode::ChapterAlreadyExists))?;
-                if let Err(error) = serie.write_chapter(i64::from(number), settings.archive_format, &archive) {
-                    tracing::error!(serie = serie_id, number, %error, "writing the chapter failed");
+                if let Err(error) = staged.commit() {
+                    let error = unstored(serie_id, number, error);
                     diesel::delete(chapters::table.find(added.id)).execute(connection)?;
-                    return Err(ApiError::internal());
+                    return Err(error);
                 }
                 // A chapter dated elsewhere (a migration) leaves a serie modified since alone.
                 connection.immediate_transaction(|connection| -> QueryResult<()> {
@@ -213,6 +227,7 @@ pub(crate) async fn add_chapter(
                 Ok(added)
             })
             .await?;
+        drop(serie);
         issues::chapter_stored(&state, added.id, width).await;
         tracing::info!("chapter {number} of serie {serie_id} added ({pages} pages), uploaded by user {uploader_id}");
         state.hub.notify(
@@ -237,9 +252,9 @@ pub(crate) async fn replace_chapter(
         let settings = state.settings.current();
         let (serie_id, number) = (chapter.serie_id, chapter.number);
         let (pages, width) = (checked.pages as i64, checked.min_page_width);
-        let replaced = state
+        let (serie, creation) = state
             .db
-            .run(move |connection| -> ApiResult<Chapter> {
+            .run(move |connection| -> ApiResult<_> {
                 // Looked up once the folder is held: the chapter may be gone.
                 let creation = chapters::table
                     .find(chapter_id)
@@ -247,13 +262,15 @@ pub(crate) async fn replace_chapter(
                     .first::<DateTime<Utc>>(connection)
                     .optional()?
                     .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
-                let serie = held.locate(connection, Visibility::Everything)?;
-                // The previous file survives until the new one is complete.
-                let written = serie.write_chapter(i64::from(number), settings.archive_format, &archive);
-                written.map_err(|error| {
-                    tracing::error!(serie = serie_id, number, %error, "writing the chapter failed");
-                    ApiError::internal()
-                })?;
+                Ok((held.locate(connection, Visibility::Everything)?, creation))
+            })
+            .await?;
+        let staged = stage(&serie, number, settings.archive_format, archive).await?;
+        let replaced = state
+            .db
+            .run(move |connection| -> ApiResult<Chapter> {
+                // The previous file survives until here, the new one being complete.
+                staged.commit().map_err(|error| unstored(serie_id, number, error))?;
                 let now = Utc::now();
                 Ok(diesel::update(chapters::table.find(chapter_id))
                     .set((
@@ -267,6 +284,7 @@ pub(crate) async fn replace_chapter(
                     .get_result::<Chapter>(connection)?)
             })
             .await?;
+        drop(serie);
         issues::chapter_stored(&state, chapter_id, width).await;
         tracing::info!("chapter {number} of serie {serie_id} replaced ({pages} pages)");
         state.hub.notify(
@@ -412,6 +430,20 @@ pub(crate) async fn set_image(
         Ok(created)
     })
     .await
+}
+
+/// Writes the archive beside the file of the chapter, before a connection is taken to put it in place: as large as they
+/// are, a few at once would leave the other requests without one.
+async fn stage(serie: &HeldSerie, number: u32, format: ArchiveFormat, archive: Bytes) -> ApiResult<Staged> {
+    serie
+        .stage_chapter(i64::from(number), format, archive)
+        .await
+        .map_err(|error| unstored(serie.serie_id(), number, error))
+}
+
+fn unstored(serie_id: i64, number: u32, error: std::io::Error) -> ApiError {
+    tracing::error!(serie = serie_id, number, %error, "writing the chapter failed");
+    ApiError::internal()
 }
 
 fn unwritten(path: &Path, error: std::io::Error) -> ApiError {

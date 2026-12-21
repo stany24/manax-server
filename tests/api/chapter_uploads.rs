@@ -10,6 +10,7 @@ use manax_server::db::DbError;
 use manax_server::schema::chapters;
 use serde_json::Value;
 use std::io::Write;
+use std::time::Duration;
 
 use crate::common::{Answer, PASSWORD, Server};
 use crate::uploads::picture;
@@ -119,4 +120,60 @@ async fn chapters_are_uploaded_and_replaced() {
     post_chapter(&server, "/api/chapters", &token, &missing[..1], 1)
         .await
         .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
+}
+
+/// Files that take long to write, all at once: a pipe nobody reads yet stands where each is written.
+#[cfg(unix)]
+#[tokio::test]
+async fn chapters_being_written_leave_the_database_to_the_other_requests() {
+    // As many as the pool has connections.
+    const UPLOADS: usize = 8;
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await.access_token;
+    let (mut uploads, mut pipes) = (tokio::task::JoinSet::new(), Vec::new());
+    let server = std::sync::Arc::new(server);
+    for index in 0..UPLOADS {
+        let serie = server.add_serie(&format!("Serie {index}"), None).await;
+        let folder = server.save_point.join(serie.to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        let pipe = folder.join("1.cbz.tmp");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        pipes.push(pipe);
+        let (server, owner) = (server.clone(), owner.clone());
+        uploads.spawn(async move {
+            let fields = [("SerieId", serie.to_string()), ("Number", "1".to_owned())];
+            post_chapter(&server, "/api/chapters", &owner, &fields, 1).await.status
+        });
+    }
+    // Long enough for all of them to be writing.
+    let early = tokio::time::timeout(Duration::from_secs(1), uploads.join_next()).await;
+    let answered = tokio::time::timeout(
+        Duration::from_secs(5),
+        server.call(Method::GET, "/api/series", Some(&owner), None),
+    )
+    .await;
+    // Read to their end, or the uploads never do.
+    for pipe in pipes {
+        tokio::task::spawn_blocking(move || std::fs::read(pipe).unwrap())
+            .await
+            .unwrap();
+    }
+
+    assert!(early.is_err(), "an upload ended before its file was written");
+    assert_eq!(answered.expect("no connection left").status, StatusCode::OK);
+    // A pipe cannot be flushed to a disk: the write failed, and leaves no chapter without its file.
+    while let Some(status) = uploads.join_next().await {
+        assert_eq!(status.unwrap(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let left: Vec<i64> = server
+        .call(Method::GET, "/api/chapters", Some(&owner), None)
+        .await
+        .json();
+    assert!(left.is_empty());
 }

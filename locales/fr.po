@@ -190,3 +190,42 @@ msgid "page"
 msgid_plural "pages"
 msgstr[0] "page"
 msgstr[1] "pages"
+
+msgid "This page could not be loaded."
+msgstr "Cette page n'a pas pu être chargée."
+
+msgid "Previous chapter"
+msgstr "Chapitre précédent"
+
+msgid "Next chapter"
+msgstr "Chapitre suivant"
+
+msgid "Reading mode"
+msgstr "Mode de lecture"
+
+msgid "Automatic"
+msgstr "Automatique"
+
+msgid "Paged, left to right"
+msgstr "Page par page, de gauche à droite"
+
+msgid "Paged, right to left"
+msgstr "Page par page, de droite à gauche"
+
+msgid "Double page, left to right"
+msgstr "Double page, de gauche à droite"
+
+msgid "Double page, right to left"
+msgstr "Double page, de droite à gauche"
+
+msgid "Long strip"
+msgstr "Défilement continu"
+
+msgid "Mark as read"
+msgstr "Marquer comme lu"
+
+msgid "Mark as unread"
+msgstr "Marquer comme non lu"
+
+msgid "Read up to here"
+msgstr "Lu jusqu'ici"

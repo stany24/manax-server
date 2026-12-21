@@ -208,11 +208,15 @@ async fn page_sizes(
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Vec<PageSizeDto>>> {
     caller.require(Permission::ReadChapters)?;
-    let path = chapter_file(&state, &caller, id).await?;
-    let sizes = tokio::task::spawn_blocking(move || files::page_sizes(&path))
+    sizes_of(&state, &caller, id).await.map(Json)
+}
+
+/// The size of every page of a chapter the caller may see: for the API and the web UI.
+pub(crate) async fn sizes_of(state: &AppState, caller: &Caller, id: i64) -> ApiResult<Vec<PageSizeDto>> {
+    let path = chapter_file(state, caller, id).await?;
+    tokio::task::spawn_blocking(move || files::page_sizes(&path))
         .await?
-        .map_err(|error| page_error(id, error))?;
-    Ok(Json(sizes))
+        .map_err(|error| page_error(id, error))
 }
 
 /// Pages are numbered from 0, in the natural order of their file names, and revalidated against their chapter file.
@@ -236,7 +240,18 @@ pub(super) async fn page(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     caller.require(Permission::ReadChapters)?;
-    let path = chapter_file(&state, &caller, id).await?;
+    serve_page(&state, &caller, id, number, headers).await
+}
+
+/// The page `number` of a chapter the caller may see, under the permit the route took: for the API and the web UI.
+pub(crate) async fn serve_page(
+    state: &AppState,
+    caller: &Caller,
+    id: i64,
+    number: usize,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let path = chapter_file(state, caller, id).await?;
     let indexes = state.page_indexes.clone();
     tokio::task::spawn_blocking(move || files::serve_page(&path, number, &headers, &indexes))
         .await?

@@ -152,7 +152,7 @@ impl Listing {
 }
 
 /// Whether the user holds the permission and its features are on.
-fn may(caller: &Caller, state: &AppState, permission: Permission) -> bool {
+pub(super) fn may(caller: &Caller, state: &AppState, permission: Permission) -> bool {
     caller.allow(&state.features, permission).is_ok()
 }
 
@@ -431,12 +431,69 @@ struct Related {
     relation: Option<&'static str>,
 }
 
-struct ChapterRow {
+pub(super) struct ChapterRow {
+    id: i64,
     number: i64,
     title: Option<String>,
     pages: u64,
     /// `None` when the reads are not shown.
     state: Option<ReadState>,
+}
+
+/// The chapters of a serie as the serie page lists them, with the marks the user may make on them.
+pub(super) struct ChapterList {
+    rows: Vec<ChapterRow>,
+    /// Whether a chapter may be marked read or unread: the user may write reads.
+    marks: bool,
+}
+
+/// The chapters of the serie page, alone: what a mark swaps in place.
+#[derive(Template)]
+#[template(path = "chapters.html")]
+pub(super) struct ChaptersPart {
+    pub lang: Lang,
+    pub list: ChapterList,
+}
+
+/// The chapters of a serie in order, each with how far the user is in it when `reads` shows that.
+pub(super) fn chapter_list(
+    connection: &mut SqliteConnection,
+    serie_id: i64,
+    user_id: i64,
+    reads: bool,
+    marks: bool,
+) -> QueryResult<ChapterList> {
+    /// A chapter, its pages, and the page the user reached.
+    type Row = (i64, i64, Option<String>, i64, Option<i64>);
+    let rows: Vec<Row> = chapters::table
+        .left_join(reads::table.on(reads::chapter_id.eq(chapters::id).and(reads::user_id.eq(user_id))))
+        .filter(chapters::serie_id.eq(serie_id))
+        .order(chapters::number)
+        .select((
+            chapters::id,
+            chapters::number,
+            chapters::title,
+            chapters::number_of_pages,
+            reads::page.nullable(),
+        ))
+        .load(connection)?;
+    let rows = rows
+        .into_iter()
+        .map(|(id, number, title, pages, page)| ChapterRow {
+            id,
+            number,
+            title,
+            pages: pages.max(0) as u64,
+            state: reads.then(|| match page {
+                None => ReadState::Unread,
+                Some(page) if is_finished(u32::try_from(page).unwrap_or(0), u32::try_from(pages).unwrap_or(0)) => {
+                    ReadState::Finished
+                }
+                Some(page) => ReadState::Started(page + 1),
+            }),
+        })
+        .collect();
+    Ok(ChapterList { rows, marks })
 }
 
 enum ReadState {
@@ -463,7 +520,7 @@ struct SeriePage {
     credits: Vec<Credit>,
     volumes: Vec<VolumeRow>,
     related: Vec<Related>,
-    chapters: Option<Vec<ChapterRow>>,
+    chapters: Option<ChapterList>,
 }
 
 fn status_label(lang: Lang, status: Status) -> &'static str {
@@ -507,6 +564,7 @@ pub async fn serie(
         related: state.features.is_enabled(FeatureType::RelatedSeries),
         chapters: may(&caller, &state, Permission::ReadChapters),
         reads: may(&caller, &state, Permission::ReadChapterRead),
+        marks: caller.require(Permission::WriteChapterRead).is_ok(),
     };
     let banner = state.features.is_enabled(FeatureType::Banners);
     let user_id = caller.user_id();
@@ -594,38 +652,7 @@ pub async fn serie(
                 Vec::new()
             };
             let chapter_rows = if wants.chapters {
-                let rows: Vec<(i64, Option<String>, i64, Option<i64>)> = chapters::table
-                    .left_join(reads::table.on(reads::chapter_id.eq(chapters::id).and(reads::user_id.eq(user_id))))
-                    .filter(chapters::serie_id.eq(id))
-                    .order(chapters::number)
-                    .select((
-                        chapters::number,
-                        chapters::title,
-                        chapters::number_of_pages,
-                        reads::page.nullable(),
-                    ))
-                    .load(connection)?;
-                Some(
-                    rows.into_iter()
-                        .map(|(number, title, pages, page)| ChapterRow {
-                            number,
-                            title,
-                            pages: pages.max(0) as u64,
-                            state: wants.reads.then(|| match page {
-                                None => ReadState::Unread,
-                                Some(page)
-                                    if is_finished(
-                                        u32::try_from(page).unwrap_or(0),
-                                        u32::try_from(pages).unwrap_or(0),
-                                    ) =>
-                                {
-                                    ReadState::Finished
-                                }
-                                Some(page) => ReadState::Started(page + 1),
-                            }),
-                        })
-                        .collect(),
-                )
+                Some(chapter_list(connection, id, user_id, wants.reads, wants.marks)?)
             } else {
                 None
             };
@@ -665,6 +692,7 @@ struct Wants {
     related: bool,
     chapters: bool,
     reads: bool,
+    marks: bool,
 }
 
 /// `GET /web/series/{id}/poster`: the API's, with the cookie.

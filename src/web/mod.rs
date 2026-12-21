@@ -11,6 +11,7 @@ mod assets;
 pub mod lang;
 mod login;
 mod pages;
+mod reader;
 pub mod request;
 mod series;
 pub mod session;
@@ -32,7 +33,7 @@ use crate::error::{Answered, ApiError};
 use crate::state::AppState;
 
 /// What the pages are allowed to load: this server's files only, no inline script or style, no frames.
-const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; \
     connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 pub fn routes(state: AppState) -> Router<AppState> {
@@ -42,6 +43,13 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/series/{id}", get(series::serie))
         .route("/web/series/{id}/poster", get(series::poster))
         .route("/web/series/{id}/banner", get(series::banner))
+        .route("/web/chapters/{id}", get(reader::reader))
+        .route("/web/chapters/{id}/sizes", get(reader::sizes))
+        .route("/web/chapters/{id}/pages/{number}", get(reader::page))
+        .route("/web/chapters/{id}/progress", post(reader::progress))
+        .route("/web/chapters/{id}/mark-read", post(reader::mark_read))
+        .route("/web/chapters/{id}/mark-unread", post(reader::mark_unread))
+        .route("/web/chapters/{id}/mark-before", post(reader::mark_before))
         .route("/web/login", get(login::page).post(login::sign_in))
         .route("/web/logout", post(login::sign_out))
         .route("/web/static/{version}/{name}", get(assets::serve))
@@ -194,6 +202,7 @@ struct Layout<'a> {
     content: &'a str,
     css: &'a str,
     htmx: &'a str,
+    reader: &'a str,
 }
 
 /// A page: the content in the layout, or the content alone (with its title, which htmx takes) for an htmx request.
@@ -202,7 +211,7 @@ pub fn html<T: Template>(ctx: &Ctx, username: Option<&str>, title: &str, content
         if ctx.fragment {
             Ok(format!("<title>{} · Manax</title>{content}", escape(title)))
         } else {
-            let (css, htmx) = assets::urls();
+            let (css, htmx, reader) = assets::urls();
             Layout {
                 lang: ctx.lang,
                 title,
@@ -210,6 +219,7 @@ pub fn html<T: Template>(ctx: &Ctx, username: Option<&str>, title: &str, content
                 content: &content,
                 css,
                 htmx,
+                reader,
             }
             .render()
         }

@@ -1,0 +1,29 @@
+<section id="chapters">
+  <h2>{{ lang.t("Chapters") }}</h2>
+  {% if list.rows.is_empty() %}
+  <p class="muted">{{ lang.t("No chapters.") }}</p>
+  {% else %}
+  <ul class="chapters">
+    {% for chapter in list.rows %}
+    <li>
+      <a class="chapter-name" href="/web/chapters/{{ chapter.id }}">{{ lang.t("Chapter") }} {{ chapter.number }}{% if let Some(name) = chapter.title %} · {{ name }}{% endif %}</a>
+      <span class="muted">{{ chapter.pages }} {{ lang.plural("page", "pages", *chapter.pages) }}</span>
+      {% if let Some(state) = chapter.state %}
+      {% match state %}
+      {% when ReadState::Unread %}<span class="state unread">{{ lang.t("Unread") }}</span>
+      {% when ReadState::Started(page) %}<span class="state started">{{ lang.t("Page") }} {{ page }} / {{ chapter.pages }}</span>
+      {% when ReadState::Finished %}<span class="state finished">{{ lang.t("Read") }}</span>
+      {% endmatch %}
+      {% endif %}
+      {% if list.marks %}
+      <span class="marks">
+        <button type="button" class="mark" hx-post="/web/chapters/{{ chapter.id }}/mark-read" hx-target="#chapters" hx-swap="outerHTML show:none" hx-push-url="false">{{ lang.t("Mark as read") }}</button>
+        <button type="button" class="mark" hx-post="/web/chapters/{{ chapter.id }}/mark-unread" hx-target="#chapters" hx-swap="outerHTML show:none" hx-push-url="false">{{ lang.t("Mark as unread") }}</button>
+        {% if !loop.first %}<button type="button" class="mark" hx-post="/web/chapters/{{ chapter.id }}/mark-before" hx-target="#chapters" hx-swap="outerHTML show:none" hx-push-url="false">{{ lang.t("Read up to here") }}</button>{% endif %}
+      </span>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>

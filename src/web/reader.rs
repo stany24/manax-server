@@ -18,7 +18,7 @@ use super::lang::Lang;
 use super::request::{Ctx, query_pairs};
 use super::series::{ChaptersPart, chapter_list, may};
 use super::session::WebUser;
-use super::{WebError, html, part};
+use super::{WebError, Who, html, part};
 use crate::error::{ApiError, ApiResult};
 use crate::rate_limit::PagesPermit;
 use crate::routes::chapters::{serve_page, sizes_of};
@@ -53,7 +53,7 @@ pub async fn reader(
     Path(id): Path<i64>,
 ) -> Result<Response, WebError> {
     let lang = ctx.lang;
-    let username = user.username().to_owned();
+    let who = Who::of(&user, &state);
     let caller = user.caller;
     if !may(&caller, &state, Permission::ReadChapters) {
         return Err(WebError(StatusCode::FORBIDDEN));
@@ -122,7 +122,7 @@ pub async fn reader(
         })
         .await?;
     let heading = format!("{} · {} {}", page.serie_title, lang.t("Chapter"), page.number);
-    Ok(html(&ctx, Some(&username), &heading, &page))
+    Ok(html(&ctx, Some(&who), &heading, &page))
 }
 
 /// `GET /web/chapters/{id}/sizes`: the size of every page, as the API's `page-sizes`.

@@ -229,3 +229,36 @@ msgstr "Marquer comme non lu"
 
 msgid "Read up to here"
 msgstr "Lu jusqu'ici"
+
+msgid "Categories"
+msgstr "Catégories"
+
+msgid "No categories yet."
+msgstr "Aucune catégorie pour l'instant."
+
+msgid "No series in this category."
+msgstr "Aucune série dans cette catégorie."
+
+msgid "Ranks"
+msgstr "Rangs"
+
+msgid "You have not ranked any series yet."
+msgstr "Vous n'avez encore classé aucune série."
+
+msgid "Your rank"
+msgstr "Votre rang"
+
+msgid "Statistics"
+msgstr "Statistiques"
+
+msgid "Total"
+msgstr "Total"
+
+msgid "In progress"
+msgstr "En cours"
+
+msgid "Remaining"
+msgstr "Restant"
+
+msgid "Reading time"
+msgstr "Temps de lecture"

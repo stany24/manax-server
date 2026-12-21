@@ -20,12 +20,12 @@ use manax_library::dto::serie::{SerieRelationType, Status};
 use super::lang::Lang;
 use super::request::{Ctx, query_pairs};
 use super::session::{WebUser, encode};
-use super::{WebError, html, part};
+use super::{WebError, Who, html, part};
 use crate::auth::Caller;
 use crate::error::ApiError;
 use crate::routes::serie_search::filtered;
 use crate::routes::series::{Image, image};
-use crate::schema::{chapters, libraries, person_roles, persons, reads, series, tags, volumes};
+use crate::schema::{chapters, libraries, person_roles, persons, ranks, reads, series, tags, user_ranks, volumes};
 use crate::serie::load_series;
 use crate::state::AppState;
 use crate::visibility::{ReadContext, visible_libraries, visible_tags};
@@ -163,7 +163,7 @@ pub struct Card {
 }
 
 /// The cards of these series, in the order of the ids; the ones the caller may not see are left out.
-fn cards(connection: &mut SqliteConnection, context: &ReadContext, ids: &[i64]) -> QueryResult<Vec<Card>> {
+pub(super) fn cards(connection: &mut SqliteConnection, context: &ReadContext, ids: &[i64]) -> QueryResult<Vec<Card>> {
     let mut found: HashMap<i64, Card> = load_series(connection, context, ids)?
         .into_iter()
         .map(|serie| {
@@ -280,7 +280,7 @@ pub async fn list(
     RawQuery(raw): RawQuery,
 ) -> Result<Response, WebError> {
     let lang = ctx.lang;
-    let username = user.username().to_owned();
+    let who = Who::of(&user, &state);
     let caller = user.caller;
     let listing = Listing::parse(raw.as_deref());
     if !may(&caller, &state, Permission::ReadSeries) {
@@ -357,7 +357,7 @@ pub async fn list(
     })?;
     Ok(html(
         &ctx,
-        Some(&username),
+        Some(&who),
         lang.t("Series"),
         &ListPage {
             lang,
@@ -520,6 +520,8 @@ struct SeriePage {
     credits: Vec<Credit>,
     volumes: Vec<VolumeRow>,
     related: Vec<Related>,
+    /// The name of the rank the user gave the serie.
+    rank: Option<String>,
     chapters: Option<ChapterList>,
 }
 
@@ -550,7 +552,7 @@ pub async fn serie(
     Path(id): Path<i64>,
 ) -> Result<Response, WebError> {
     let lang = ctx.lang;
-    let username = user.username().to_owned();
+    let who = Who::of(&user, &state);
     let caller = user.caller;
     if !may(&caller, &state, Permission::ReadSeries) {
         return Err(WebError(axum::http::StatusCode::FORBIDDEN));
@@ -565,6 +567,7 @@ pub async fn serie(
         chapters: may(&caller, &state, Permission::ReadChapters),
         reads: may(&caller, &state, Permission::ReadChapterRead),
         marks: caller.require(Permission::WriteChapterRead).is_ok(),
+        rank: may(&caller, &state, Permission::ReadRanks),
     };
     let banner = state.features.is_enabled(FeatureType::Banners);
     let user_id = caller.user_id();
@@ -651,6 +654,17 @@ pub async fn serie(
             } else {
                 Vec::new()
             };
+            let rank = if wants.rank {
+                user_ranks::table
+                    .inner_join(ranks::table)
+                    .filter(user_ranks::user_id.eq(user_id))
+                    .filter(user_ranks::serie_id.eq(id))
+                    .select(ranks::name)
+                    .first::<String>(connection)
+                    .optional()?
+            } else {
+                None
+            };
             let chapter_rows = if wants.chapters {
                 Some(chapter_list(connection, id, user_id, wants.reads, wants.marks)?)
             } else {
@@ -675,13 +689,14 @@ pub async fn serie(
                 credits,
                 volumes: volume_rows,
                 related,
+                rank,
                 chapters: chapter_rows,
             }))
         })
         .await?;
     let page = page.ok_or(WebError(axum::http::StatusCode::NOT_FOUND))?;
     let title = page.title.clone();
-    Ok(html(&ctx, Some(&username), &title, &page))
+    Ok(html(&ctx, Some(&who), &title, &page))
 }
 
 struct Wants {
@@ -693,6 +708,7 @@ struct Wants {
     chapters: bool,
     reads: bool,
     marks: bool,
+    rank: bool,
 }
 
 /// `GET /web/series/{id}/poster`: the API's, with the cookie.

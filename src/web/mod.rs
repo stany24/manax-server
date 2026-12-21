@@ -8,14 +8,17 @@
 //! page in the layout).
 
 mod assets;
+mod categories;
 pub mod lang;
 mod login;
 mod pages;
 mod push;
+mod ranks;
 mod reader;
 pub mod request;
 mod series;
 pub mod session;
+mod stats;
 
 use askama::Template;
 use axum::Router;
@@ -26,6 +29,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{any, get, post};
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
+use manax_library::dto::permission::Permission;
 use tower_http::catch_panic::CatchPanicLayer;
 
 use self::lang::Lang;
@@ -51,6 +55,9 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/chapters/{id}/mark-read", post(reader::mark_read))
         .route("/web/chapters/{id}/mark-unread", post(reader::mark_unread))
         .route("/web/chapters/{id}/mark-before", post(reader::mark_before))
+        .route("/web/categories", get(categories::page))
+        .route("/web/ranks", get(ranks::page))
+        .route("/web/stats", get(stats::page))
         .route("/web/push", get(push::connect))
         .route("/web/login", get(login::page).post(login::sign_in))
         .route("/web/logout", post(login::sign_out))
@@ -60,6 +67,27 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .layer(CatchPanicLayer::custom(panicked))
         .layer(axum::middleware::from_fn_with_state(state, guard));
     Router::new().route("/", get(root)).merge(web)
+}
+
+/// The signed-in user as the layout shows them: their name, and which of the pages of their own the navigation
+/// offers (each needs its feature on and its permission held, as the API route of it does).
+pub struct Who {
+    pub username: String,
+    pub categories: bool,
+    pub ranks: bool,
+    pub stats: bool,
+}
+
+impl Who {
+    pub fn of(user: &session::WebUser, state: &AppState) -> Self {
+        let may = |permission| user.caller.allow(&state.features, permission).is_ok();
+        Self {
+            username: user.username().to_owned(),
+            categories: may(Permission::ReadMyCategories),
+            ranks: may(Permission::ReadRanks),
+            stats: may(Permission::ReadSelfStats),
+        }
+    }
 }
 
 /// A refusal of a handler: a bare status, which [`guard`] turns into a page.
@@ -155,6 +183,7 @@ async fn refusal_page(state: &AppState, ctx: &Ctx, cookie: Option<&str>, mut res
         Some(token) => session::find(state, token).await.ok().flatten(),
         None => None,
     };
+    let who = user.as_ref().map(|user| Who::of(user, state));
     let lang = ctx.lang;
     let (heading, message) = match status {
         StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => {
@@ -171,12 +200,7 @@ async fn refusal_page(state: &AppState, ctx: &Ctx, cookie: Option<&str>, mut res
         ),
         _ => (lang.t("Request refused"), lang.t("The request could not be used.")),
     };
-    let page = html(
-        ctx,
-        user.as_ref().map(session::WebUser::username),
-        heading,
-        &ErrorPage { lang, heading, message },
-    );
+    let page = html(ctx, who.as_ref(), heading, &ErrorPage { lang, heading, message });
     let (page, body) = page.into_parts();
     response.headers_mut().remove(header::CONTENT_LENGTH);
     response.headers_mut().remove(header::CONTENT_TYPE);
@@ -200,13 +224,13 @@ struct ErrorPage {
 struct Layout<'a> {
     lang: Lang,
     title: &'a str,
-    username: Option<&'a str>,
+    who: Option<&'a Who>,
     content: &'a str,
     urls: &'a assets::Urls,
 }
 
 /// A page: the content in the layout, or the content alone (with its title, which htmx takes) for an htmx request.
-pub fn html<T: Template>(ctx: &Ctx, username: Option<&str>, title: &str, content: &T) -> Response {
+pub fn html<T: Template>(ctx: &Ctx, who: Option<&Who>, title: &str, content: &T) -> Response {
     let rendered = content.render().and_then(|content| {
         if ctx.fragment {
             Ok(format!("<title>{} · Manax</title>{content}", escape(title)))
@@ -214,7 +238,7 @@ pub fn html<T: Template>(ctx: &Ctx, username: Option<&str>, title: &str, content
             Layout {
                 lang: ctx.lang,
                 title,
-                username,
+                who,
                 content: &content,
                 urls: assets::urls(),
             }

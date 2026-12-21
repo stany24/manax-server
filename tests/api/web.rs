@@ -9,7 +9,9 @@ use manax_library::dto::feature::{Feature, FeatureType};
 use manax_library::dto::permission::Permission;
 use manax_server::db::DbError;
 use manax_server::schema::users;
-use manax_server::schema::{history, reads, series, sessions, volumes};
+use manax_server::schema::{
+    history, ranks, reads, series, sessions, user_categories, user_category_series, user_ranks, volumes,
+};
 
 use crate::common::{Browser, PASSWORD, Server, Setup, WEB_HOST, png};
 
@@ -1809,4 +1811,304 @@ mod live {
             "{fragment}"
         );
     }
+}
+
+const OWN_PERMISSIONS: [Permission; 5] = [
+    Permission::ReadSeries,
+    Permission::ReadMyCategories,
+    Permission::ReadRanks,
+    Permission::ReadSelfStats,
+    Permission::ReadChapterRead,
+];
+
+async fn add_category(server: &Server, user: i64, name: &'static str, order: i32, series: &[i64]) {
+    let series = series.to_vec();
+    server
+        .insert_returning_id(move |c| {
+            let id: i64 = diesel::insert_into(user_categories::table)
+                .values((
+                    user_categories::user_id.eq(user),
+                    user_categories::name.eq(name),
+                    user_categories::order.eq(order),
+                ))
+                .returning(user_categories::id)
+                .get_result(c)?;
+            for serie in series {
+                diesel::insert_into(user_category_series::table)
+                    .values((
+                        user_category_series::user_category_id.eq(id),
+                        user_category_series::serie_id.eq(serie),
+                        user_category_series::added.eq(Utc::now()),
+                    ))
+                    .execute(c)?;
+            }
+            Ok(id)
+        })
+        .await;
+}
+
+/// A rank of the scale the database starts with: S 12, A 10, B 8 ... E 2.
+async fn rank(server: &Server, name: &'static str) -> i64 {
+    server
+        .insert_returning_id(move |c| ranks::table.filter(ranks::name.eq(name)).select(ranks::id).first(c))
+        .await
+}
+
+async fn give_rank(server: &Server, user: i64, serie: i64, rank: i64) {
+    server
+        .insert_returning_id(move |c| {
+            diesel::insert_into(user_ranks::table)
+                .values((
+                    user_ranks::user_id.eq(user),
+                    user_ranks::serie_id.eq(serie),
+                    user_ranks::rank_id.eq(rank),
+                ))
+                .execute(c)?;
+            Ok(0)
+        })
+        .await;
+}
+
+async fn own<'a>(server: &'a Server, name: &str, rating: &str, permissions: &[Permission]) -> (Browser<'a>, i64) {
+    let id = server.add_user(name, PASSWORD, rating, permissions).await;
+    let browser = Browser::new(server);
+    assert_eq!(browser.sign_in(name, PASSWORD).await.status, StatusCode::SEE_OTHER);
+    (browser, id)
+}
+
+#[tokio::test]
+async fn the_navigation_offers_the_pages_of_the_user_their_feature_and_permission_allow() {
+    let server = Server::with_web().await;
+    let (all, _) = own(&server, "all", "Adult", &OWN_PERMISSIONS).await;
+    let (bare, _) = own(&server, "bare", "Adult", &[Permission::ReadSeries]).await;
+    let links = ["/web/categories", "/web/ranks", "/web/stats"];
+
+    // The tests start with categories on and ranks off.
+    set_feature(&server, FeatureType::UserCategories, false);
+    let home = all.get("/web").await.text();
+    assert!(
+        home.contains(r#"href="/web/stats""#) && !home.contains(r#"href="/web/categories""#),
+        "{home}"
+    );
+    assert!(!home.contains(r#"href="/web/ranks""#));
+    set_feature(&server, FeatureType::UserCategories, true);
+    set_feature(&server, FeatureType::Ranks, true);
+    let home = all.get("/web").await.text();
+    for link in links {
+        assert!(home.contains(&format!(r#"href="{link}""#)), "{link}");
+    }
+    // Without the permission, no link, on any page.
+    for path in ["/web", "/web/series"] {
+        let text = bare.get(path).await.text();
+        for link in links {
+            assert!(!text.contains(&format!(r#"href="{link}""#)), "{path} {link}");
+        }
+    }
+    // Refusals carry the navigation too.
+    let missing = all.get("/web/nowhere").await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert!(missing.text().contains(r#"href="/web/ranks""#));
+    // A feature going off takes its link away.
+    set_feature(&server, FeatureType::Ranks, false);
+    assert!(!all.get("/web").await.text().contains(r#"href="/web/ranks""#));
+}
+
+#[tokio::test]
+async fn the_categories_page_lists_the_users_own_in_order_without_the_hidden_series() {
+    let server = Server::with_web().await;
+    set_feature(&server, FeatureType::UserCategories, true);
+    let (browser, user) = own(&server, "kid", "Everyone", &OWN_PERMISSIONS).await;
+    let (_, other) = own(&server, "other", "Adult", &OWN_PERMISSIONS).await;
+    let first = server.add_serie("First", Some("Everyone")).await;
+    let second = server.add_serie("Second", Some("Everyone")).await;
+    let adult = server.add_serie("Adult only", Some("Adult")).await;
+    add_category(&server, user, "Later", 2, &[second]).await;
+    add_category(&server, user, "Favourites", 1, &[second, adult, first]).await;
+    add_category(&server, user, "Empty", 3, &[adult]).await;
+    add_category(&server, other, "Not yours", 0, &[first]).await;
+
+    let page = browser.get("/web/categories").await;
+    assert_eq!(page.status, StatusCode::OK);
+    let text = page.text();
+    assert!(is_page(&page));
+    let names: Vec<&str> = text
+        .split("<h2>")
+        .skip(1)
+        .map(|part| part.split("</h2>").next().unwrap())
+        .collect();
+    assert_eq!(names, ["Favourites", "Later", "Empty"], "{text}");
+    let favourites = text
+        .split("<h2>Favourites</h2>")
+        .nth(1)
+        .unwrap()
+        .split("</section>")
+        .next()
+        .unwrap();
+    assert_eq!(titles(favourites), ["Second", "First"]);
+    assert!(!text.contains("Adult only") && !text.contains("Not yours"));
+    assert!(text.contains("No series in this category."));
+    let fragment = browser
+        .get_with("/web/categories", &[("hx-request", "true"), ("hx-target", "content")])
+        .await;
+    assert!(fragment.text().starts_with("<title>Categories · Manax</title>"));
+
+    // No categories: a line says so.
+    let (empty, _) = own(&server, "empty", "Adult", &OWN_PERMISSIONS).await;
+    assert!(empty.get("/web/categories").await.text().contains("No categories yet."));
+}
+
+#[tokio::test]
+async fn the_categories_page_is_refused_as_the_api_is() {
+    let server = Server::with_web().await;
+    let (browser, _) = own(&server, "ada", "Adult", &OWN_PERMISSIONS).await;
+    let (bare, _) = own(&server, "bare", "Adult", &[Permission::ReadSeries]).await;
+    // Feature off.
+    set_feature(&server, FeatureType::UserCategories, false);
+    let off = browser.get("/web/categories").await;
+    assert_eq!(off.status, StatusCode::FORBIDDEN);
+    assert!(is_page(&off));
+    set_feature(&server, FeatureType::UserCategories, true);
+    assert_eq!(browser.get("/web/categories").await.status, StatusCode::OK);
+    // No permission.
+    assert_eq!(bare.get("/web/categories").await.status, StatusCode::FORBIDDEN);
+    // Signed out: the sign-in page.
+    assert_eq!(
+        Browser::new(&server).get("/web/categories").await.status,
+        StatusCode::SEE_OTHER
+    );
+}
+
+#[tokio::test]
+async fn the_ranks_page_lists_the_series_by_rank_and_the_serie_page_shows_the_rank() {
+    let server = Server::with_web().await;
+    set_feature(&server, FeatureType::Ranks, true);
+    let (browser, user) = own(&server, "kid", "Everyone", &OWN_PERMISSIONS).await;
+    let (_, other) = own(&server, "other", "Adult", &OWN_PERMISSIONS).await;
+    let good = rank(&server, "A").await;
+    let best = rank(&server, "S").await;
+    let a = server.add_serie("Alpha", Some("Everyone")).await;
+    let b = server.add_serie("Beta", Some("Everyone")).await;
+    let c = server.add_serie("Gamma", Some("Everyone")).await;
+    let adult = server.add_serie("Adult only", Some("Adult")).await;
+    give_rank(&server, user, a, good).await;
+    give_rank(&server, user, b, best).await;
+    give_rank(&server, user, adult, best).await;
+    give_rank(&server, other, c, best).await;
+
+    let page = browser.get("/web/ranks").await;
+    assert_eq!(page.status, StatusCode::OK);
+    let text = page.text();
+    let names: Vec<&str> = text
+        .split("<h2>")
+        .skip(1)
+        .map(|part| part.split("</h2>").next().unwrap())
+        .collect();
+    assert_eq!(names, ["S", "A"], "highest value first, no empty rank: {text}");
+    let top_part = text
+        .split("<h2>S</h2>")
+        .nth(1)
+        .unwrap()
+        .split("</section>")
+        .next()
+        .unwrap();
+    assert_eq!(titles(top_part), ["Beta"], "not the hidden serie, not another user's");
+    assert!(text.contains(r#"data-live="series images ranks""#));
+
+    let ranked = browser.get(&format!("/web/series/{a}")).await.text();
+    assert!(ranked.contains(r#"Your rank: <a href="/web/ranks">A</a>"#), "{ranked}");
+    assert!(
+        !browser
+            .get(&format!("/web/series/{c}"))
+            .await
+            .text()
+            .contains("Your rank")
+    );
+
+    // Feature off: no page, no rank on the serie page. Without the permission, the same.
+    let (bare, _) = own(&server, "bare", "Adult", &[Permission::ReadSeries]).await;
+    assert_eq!(bare.get("/web/ranks").await.status, StatusCode::FORBIDDEN);
+    assert!(!bare.get(&format!("/web/series/{a}")).await.text().contains("Your rank"));
+    set_feature(&server, FeatureType::Ranks, false);
+    let off = browser.get("/web/ranks").await;
+    assert_eq!(off.status, StatusCode::FORBIDDEN);
+    assert!(is_page(&off));
+    assert!(
+        !browser
+            .get(&format!("/web/series/{a}"))
+            .await
+            .text()
+            .contains("Your rank")
+    );
+
+    // None given yet.
+    set_feature(&server, FeatureType::Ranks, true);
+    let (empty, _) = own(&server, "empty", "Adult", &OWN_PERMISSIONS).await;
+    assert!(
+        empty
+            .get("/web/ranks")
+            .await
+            .text()
+            .contains("You have not ranked any series yet.")
+    );
+}
+
+#[tokio::test]
+async fn the_stats_page_shows_the_figures_of_the_api() {
+    let server = Server::with_web().await;
+    set_feature(&server, FeatureType::Ranks, true);
+    let (browser, user) = own(&server, "ada", "Everyone", &OWN_PERMISSIONS).await;
+    let done = server.add_serie("Done", Some("Everyone")).await;
+    let going = server.add_serie("Going", Some("Everyone")).await;
+    server.add_serie("Untouched", Some("Everyone")).await;
+    server.add_serie("Adult only", Some("Adult")).await;
+    let only = server
+        .add_chapter(done, 1, &[("1.png", png(1, 1)), ("2.png", png(1, 1))])
+        .await;
+    let first = server.add_chapter(going, 1, &[("1.png", png(1, 1))]).await;
+    server.add_chapter(going, 2, &[("1.png", png(1, 1))]).await;
+    add_read(&server, user, only, 1).await;
+    add_read(&server, user, first, 0).await;
+    let good = rank(&server, "A").await;
+    give_rank(&server, user, done, good).await;
+    server
+        .insert_returning_id(move |c| {
+            diesel::insert_into(history::table)
+                .values((
+                    history::user_id.eq(user),
+                    history::chapter_id.eq(only),
+                    history::date.eq(Utc::now()),
+                    history::seconds.eq(3725),
+                    history::listed.eq(true),
+                ))
+                .execute(c)?;
+            Ok(0)
+        })
+        .await;
+
+    let page = browser.get("/web/stats").await;
+    assert_eq!(page.status, StatusCode::OK);
+    let text = page.text();
+    assert!(is_page(&page));
+    // The same numbers as `api/me/stats`.
+    let token = server.sign_in("ada", PASSWORD).await.access_token;
+    let stats: manax_library::dto::stats::UserStatsDto = server
+        .call(Method::GET, "/api/me/stats", Some(&token), None)
+        .await
+        .json();
+    assert_eq!(stats.series_total, 3);
+    let row = |label: &str, value: i64| format!("<dt>{label}</dt><dd>{value}</dd>");
+    assert!(text.contains(&row("Total", stats.series_total)), "{text}");
+    assert!(text.contains(&row("Completed", stats.series_completed)));
+    assert!(text.contains(&row("In progress", stats.series_in_progress)));
+    assert!(text.contains(&row("Remaining", stats.series_remaining())));
+    assert!(text.contains(&row("Read", stats.chapters_read)));
+    assert!(text.contains(&format!(">{}<", stats.reading_time)), "{text}");
+    assert_eq!(stats.reading_time, "01:02:05");
+    assert!(text.contains("<dt>A</dt><dd>1</dd>"));
+
+    // Without the permission: refused, as the API is.
+    let (bare, _) = own(&server, "bare", "Adult", &[Permission::ReadSeries]).await;
+    let refused = bare.get("/web/stats").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(is_page(&refused));
 }

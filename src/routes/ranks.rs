@@ -23,7 +23,7 @@ use crate::hub::Audience;
 use crate::logging::sanitize;
 use crate::schema::{ranks, series, user_ranks};
 use crate::state::AppState;
-use crate::visibility::{visible_serie_ids, visible_series};
+use crate::visibility::{Visibility, visible_serie_ids, visible_series};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -74,14 +74,9 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     caller.allow(&state.features, Permission::ReadRanks)?;
     let ranks = state
         .db
-        .run(|connection| -> ApiResult<Vec<Rank>> {
-            Ok(ranks::table
-                .order(ranks::value)
-                .select(Rank::as_select())
-                .load(connection)?)
-        })
+        .run(|connection| -> ApiResult<Vec<RankDto>> { Ok(scale(connection)?) })
         .await?;
-    Ok(Json(ranks.into_iter().map(Rank::into_dto).collect()))
+    Ok(Json(ranks))
 }
 
 /// Returns the id of the new rank. 400 for a blank name, 409 when the name or value is taken.
@@ -281,25 +276,43 @@ async fn my_ranks(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
     let (user_id, visibility) = (caller.user_id(), caller.visibility);
     let given = state
         .db
-        .run(move |connection| -> ApiResult<Vec<(i64, i64, i64)>> {
-            Ok(user_ranks::table
-                .filter(user_ranks::user_id.eq(user_id))
-                .filter(user_ranks::serie_id.eq_any(visible_serie_ids(visibility)))
-                .order(user_ranks::serie_id)
-                .select((user_ranks::user_id, user_ranks::serie_id, user_ranks::rank_id))
-                .load(connection)?)
-        })
+        .run(move |connection| -> ApiResult<Vec<UserRankDto>> { Ok(my_ranks_of(connection, user_id, visibility)?) })
         .await?;
-    Ok(Json(
-        given
-            .into_iter()
-            .map(|(user_id, serie_id, rank_id)| UserRankDto {
-                user_id,
-                serie_id,
-                rank_id,
-            })
-            .collect(),
-    ))
+    Ok(Json(given))
+}
+
+/// The ranks `user_id` gave to the series `visibility` shows, by serie. The API's list and the web UI's pages both
+/// read through it.
+pub(crate) fn my_ranks_of(
+    connection: &mut SqliteConnection,
+    user_id: i64,
+    visibility: Visibility,
+) -> QueryResult<Vec<UserRankDto>> {
+    let given: Vec<(i64, i64, i64)> = user_ranks::table
+        .filter(user_ranks::user_id.eq(user_id))
+        .filter(user_ranks::serie_id.eq_any(visible_serie_ids(visibility)))
+        .order(user_ranks::serie_id)
+        .select((user_ranks::user_id, user_ranks::serie_id, user_ranks::rank_id))
+        .load(connection)?;
+    Ok(given
+        .into_iter()
+        .map(|(user_id, serie_id, rank_id)| UserRankDto {
+            user_id,
+            serie_id,
+            rank_id,
+        })
+        .collect())
+}
+
+/// The scale, lowest value first.
+pub(crate) fn scale(connection: &mut SqliteConnection) -> QueryResult<Vec<RankDto>> {
+    Ok(ranks::table
+        .order(ranks::value)
+        .select(Rank::as_select())
+        .load(connection)?
+        .into_iter()
+        .map(Rank::into_dto)
+        .collect())
 }
 
 /// Replaces the rank the caller gave the serie, if any. 404 for an unknown or hidden serie, or an unknown rank.

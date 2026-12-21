@@ -1,0 +1,13 @@
+<h1>{{ lang.t("Ranks") }}</h1>
+<span hidden data-live="series images ranks"></span>
+{% if groups.is_empty() %}
+<p class="muted">{{ lang.t("You have not ranked any series yet.") }}</p>
+{% endif %}
+{% for group in groups %}
+<section>
+  <h2>{{ group.name }}</h2>
+  <div class="grid">
+    {% for card in group.series %}{% include "card.html" %}{% endfor %}
+  </div>
+</section>
+{% endfor %}

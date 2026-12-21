@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
@@ -251,16 +251,69 @@ pub fn media_type_of(name: &str) -> &'static str {
     }
 }
 
-/// Written beside the file then moved over it, so that whoever reads it meanwhile gets the old content or the new one.
-/// The caller holds the file, so that no other writes beside it. Blocking.
-pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    // Always the same name: one left by a crash is overwritten by the next write.
-    let temporary = path.with_added_extension("tmp");
-    std::fs::write(&temporary, bytes)
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&temporary);
-        })
+/// Written beside the file then moved over it, so that whoever reads it meanwhile gets the old content or the new one,
+/// and that a power cut leaves one of them whole. The caller holds the file, so that no other writes beside it. Blocking.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    Staged::write(path, bytes, false)?.commit()
+}
+
+/// [`write_atomically`], for a file the server alone may read, from its creation on.
+pub fn write_private_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    Staged::write(path, bytes, true)?.commit()
+}
+
+/// The next content of a file, on the disk beside it until [`commit`](Self::commit); removed if that never comes.
+pub struct Staged {
+    path: PathBuf,
+    /// Always the same name for a file: one left by a crash is overwritten by the next write.
+    temporary: PathBuf,
+    committed: bool,
+}
+
+impl Staged {
+    /// Blocking. The caller holds the file until the commit.
+    pub fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<Self> {
+        let staged = Self {
+            path: path.to_owned(),
+            temporary: path.with_added_extension("tmp"),
+            committed: false,
+        };
+        let mut options = File::options();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if private {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        let mut file = options.open(&staged.temporary)?;
+        file.write_all(bytes)?;
+        // Before the move: the name could otherwise reach the disk without the content.
+        file.sync_all()?;
+        Ok(staged)
+    }
+
+    /// Moves it over the file. Blocking.
+    pub fn commit(mut self) -> io::Result<()> {
+        std::fs::rename(&self.temporary, &self.path)?;
+        self.committed = true;
+        // The move itself. Without it a power cut brings the previous file back, whole; not every file system can.
+        if cfg!(unix)
+            && let Some(folder) = self.path.parent()
+            && let Err(error) = File::open(folder).and_then(|folder| folder.sync_all())
+        {
+            tracing::debug!(%error, "cannot flush a folder");
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.temporary);
+        }
+    }
 }
 
 /// Posters have no extension: their format is read from their first bytes.
@@ -511,6 +564,37 @@ mod tests {
             names,
             ["1.webp", "001.webp", "2.webp", "10.webp", "page 1.png", "page 02.png"]
         );
+    }
+
+    #[test]
+    fn a_file_is_replaced_by_the_commit_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.cbz");
+        write_atomically(&path, b"old").unwrap();
+
+        let staged = Staged::write(&path, b"new", false).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        drop(staged);
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "nothing is left beside"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+
+        Staged::write(&path, b"new", false).unwrap().commit().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_readable_by_the_server_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.json");
+        write_private_atomically(&path, b"key").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

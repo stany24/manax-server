@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use axum::http::StatusCode;
 use manax_library::ErrorCode;
@@ -13,10 +13,13 @@ use serde_json::{Value, json};
 
 use crate::data_folder::DataFile;
 use crate::error::{ApiError, ApiResult};
+use crate::files;
 
 pub struct Features {
     path: PathBuf,
     enabled: RwLock<BTreeMap<i32, bool>>,
+    /// Held by a change until it is on the disk, which the readers of `enabled` do not wait for.
+    writing: Mutex<()>,
 }
 
 /// The entries of the file (`[{"key":3,"value":true}]`).
@@ -62,6 +65,7 @@ impl Features {
         Ok(Self {
             path,
             enabled: RwLock::new(enabled),
+            writing: Mutex::new(()),
         })
     }
 
@@ -98,7 +102,8 @@ impl Features {
 
     /// Blocking: writes and applies the features, and returns those that changed. Unwritten features change nothing.
     pub fn set(&self, wanted: &[Feature]) -> io::Result<Vec<Feature>> {
-        let mut enabled = self.enabled.write().unwrap();
+        let _writing = self.writing.lock().unwrap();
+        let enabled = self.enabled.read().unwrap().clone();
         let mut next = enabled.clone();
         for feature in wanted {
             next.insert(feature.key as i32, feature.value);
@@ -114,21 +119,18 @@ impl Features {
             return Ok(changed);
         }
         save(&self.path, &next)?;
-        *enabled = next;
+        *self.enabled.write().unwrap() = next;
         Ok(changed)
     }
 }
 
-/// Written aside then renamed, so an interrupted write leaves the previous file whole.
 fn save(path: &Path, enabled: &BTreeMap<i32, bool>) -> io::Result<()> {
     let stored: Vec<Value> = enabled
         .iter()
         .map(|(key, value)| json!({"key": key, "value": value}))
         .collect();
     let json = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
-    let partial = path.with_extension("json.partial");
-    std::fs::write(&partial, json)?;
-    std::fs::rename(&partial, path)
+    files::write_atomically(path, &json)
 }
 
 #[cfg(test)]

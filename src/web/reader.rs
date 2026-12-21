@@ -10,45 +10,30 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use diesel::prelude::*;
-use manax_library::ErrorCode;
 use manax_library::dto::chapter::PageSizeDto;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::read::{ReadCreateDto, start_page};
+use manax_library::dto::read::ReadCreateDto;
 use manax_library::reading::{ReadingMode, spreads};
 use serde::Serialize;
 
+use super::access::OpenChapter;
 use super::lang::Lang;
 use super::request::Ctx;
-use super::series::{ChaptersPart, chapter_list};
+use super::series::{ChapterList, ChaptersPart};
 use super::session::WebUser;
 use super::{WebError, Who, html, part};
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiError;
 use crate::query;
 use crate::rate_limit::PagesPermit;
 use crate::routes::chapters::{serve_page, sizes_of};
-use crate::routes::reads::{forget, record, record_before, unsigned};
-use crate::schema::{chapters, reads, series};
+use crate::routes::reads::{forget, record, record_before};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_serie_ids};
 
 #[derive(Template)]
 #[template(path = "reader.html")]
 struct Reader {
     lang: Lang,
-    id: i64,
-    serie_id: i64,
-    /// None for a user who may read chapters but not series.
-    serie_title: Option<String>,
-    number: i64,
-    title: Option<String>,
-    pages: i64,
-    /// The page to open on, from 0.
-    start: u32,
-    /// Whether the user's progress is recorded: they may write reads.
-    report: bool,
-    previous: Option<i64>,
-    next: Option<i64>,
+    chapter: OpenChapter,
 }
 
 /// `GET /web/chapters/{id}`: the reader. 404 for a chapter that does not exist or that the caller may not see.
@@ -62,70 +47,17 @@ pub async fn reader(
     let who = Who::of(&user, &state);
     let access = user.access(&state);
     access.require(Permission::ReadChapters)?;
-    let page = state
+    let chapter = state
         .db
-        .run(move |connection| -> ApiResult<Reader> {
-            let (serie_id, serie_title, number, title, pages): (i64, String, i64, Option<String>, i64) =
-                chapters::table
-                    .inner_join(series::table)
-                    .filter(chapters::id.eq(id))
-                    .filter(chapters::serie_id.eq_any(visible_serie_ids(access.visibility())))
-                    .select((
-                        chapters::serie_id,
-                        series::title,
-                        chapters::number,
-                        chapters::title,
-                        chapters::number_of_pages,
-                    ))
-                    .first(connection)
-                    .optional()?
-                    .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
-            // Where the user stopped, unless the chapter is finished: then it is read again from its start.
-            let start = if access.holds(Permission::ReadChapterRead) {
-                let read: Option<i64> = reads::table
-                    .find((id, access.user_id()))
-                    .select(reads::page)
-                    .first(connection)
-                    .optional()?;
-                start_page(read.map(unsigned), unsigned(pages))
-            } else {
-                0
-            };
-            let previous = chapters::table
-                .filter(chapters::serie_id.eq(serie_id))
-                .filter(chapters::number.lt(number))
-                .order(chapters::number.desc())
-                .select(chapters::id)
-                .first(connection)
-                .optional()?;
-            let next = chapters::table
-                .filter(chapters::serie_id.eq(serie_id))
-                .filter(chapters::number.gt(number))
-                .order(chapters::number.asc())
-                .select(chapters::id)
-                .first(connection)
-                .optional()?;
-            Ok(Reader {
-                lang,
-                id,
-                serie_id,
-                serie_title: access.holds(Permission::ReadSeries).then_some(serie_title),
-                number,
-                title,
-                pages,
-                start,
-                report: access.holds(Permission::WriteChapterRead),
-                previous,
-                next,
-            })
-        })
-        .await?;
-    let chapter = format!("{} {}", lang.t("Chapter"), page.number);
-    let heading = match &page.serie_title {
-        Some(serie) => format!("{serie} · {chapter}"),
-        None => chapter,
+        .run(move |connection| access.chapter(connection, id).map_err(ApiError::from))
+        .await?
+        .ok_or(WebError(StatusCode::NOT_FOUND))?;
+    let place = format!("{} {}", lang.t("Chapter"), chapter.number);
+    let heading = match &chapter.serie_title {
+        Some(serie) => format!("{serie} · {place}"),
+        None => place,
     };
-    Ok(html(&ctx, Some(&who), &heading, &page))
+    Ok(html(&ctx, Some(&who), &heading, &Reader { lang, chapter }))
 }
 
 /// How the script lays a chapter out.
@@ -247,29 +179,20 @@ async fn mark(ctx: Ctx, state: AppState, user: WebUser, id: i64, how: Mark) -> R
         Mark::Unread => forget(&state, visibility, user_id, id).await?,
         Mark::Before => record_before(&state, visibility, user_id, id).await?,
     }
-    // A chapter that is not read is a chapter that may be gone: its serie is looked up as the API looks it up.
-    let lang = ctx.lang;
+    if !access.holds(Permission::ReadChapters) {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    // Forgetting the read of a chapter that is not there is no error: its serie tells.
     let list = state
         .db
-        .run(move |connection| -> ApiResult<_> {
-            let serie_id = chapter_serie(connection, visibility, id)?;
-            Ok(chapter_list(connection, &access, lang, serie_id)?)
-        })
-        .await?;
-    Ok(match list {
-        Some(list) => part(&ChaptersPart { lang, list }),
-        None => StatusCode::NO_CONTENT.into_response(),
-    })
-}
-
-fn chapter_serie(connection: &mut SqliteConnection, visibility: Visibility, id: i64) -> ApiResult<i64> {
-    chapters::table
-        .find(id)
-        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-        .select(chapters::serie_id)
-        .first(connection)
-        .optional()?
-        .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
+        .run(move |connection| access.chapters_beside(connection, id).map_err(ApiError::from))
+        .await?
+        .ok_or(WebError(StatusCode::NOT_FOUND))?;
+    let lang = ctx.lang;
+    Ok(part(&ChaptersPart {
+        lang,
+        list: ChapterList::of(list, lang),
+    }))
 }
 
 pub async fn mark_read(

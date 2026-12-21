@@ -5,15 +5,12 @@ use askama::Template;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Utc};
-use diesel::prelude::*;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::read::{ChapterProgress, is_finished, reading_position};
 use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieRelationType, Status};
 use manax_library::dto::volume::volume_range;
 
-use super::access::{Access, Card, Credit, Linked, TagLabel};
+use super::access::{Card, Chapters, Credit, Linked, Next, ReadState, TagLabel, Volume};
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::request::Ctx;
@@ -21,10 +18,8 @@ use super::session::WebUser;
 use super::{Tab, WebError, Who, html, part};
 use crate::error::ApiError;
 use crate::query;
-use crate::routes::reads::unsigned;
 use crate::routes::serie_search::{Order, OrderKey, Wanted};
 use crate::routes::series::{Image, image};
-use crate::schema::{chapters, reads, volumes};
 use crate::state::AppState;
 
 /// Series on a page of a list.
@@ -360,10 +355,11 @@ fn named(found: Vec<(i64, String)>, chosen: &[i64]) -> Vec<Pick> {
         .collect()
 }
 
-struct Volume {
+/// The heading of a volume.
+struct Heading {
     title: String,
-    from: i64,
-    to: i64,
+    from: u32,
+    to: u32,
 }
 
 struct Related {
@@ -383,11 +379,11 @@ impl Related {
     }
 }
 
-pub(super) struct ChapterRow {
+struct ChapterRow {
     id: i64,
-    number: i64,
+    number: u32,
     title: Option<String>,
-    pages: u64,
+    pages: u32,
     /// When it was added.
     added: String,
     /// Whether chapters come before it: they can be marked read up to it.
@@ -396,22 +392,20 @@ pub(super) struct ChapterRow {
     state: Option<ReadState>,
 }
 
+impl ChapterRow {
+    fn is_finished(&self) -> bool {
+        matches!(self.state, Some(ReadState::Finished))
+    }
+}
+
 /// Chapters in a row under the same volume, or under none.
 struct ChapterGroup {
     /// None for the chapters no volume holds.
-    volume: Option<Volume>,
+    volume: Option<Heading>,
     /// How many are read, once one is.
     progress: Option<String>,
     all_read: bool,
     rows: Vec<ChapterRow>,
-}
-
-/// The chapter to go on with, as the client's button names it.
-struct Next {
-    id: i64,
-    number: i64,
-    /// Whether the user read any of the serie.
-    started: bool,
 }
 
 /// The chapters of a serie as the serie page lists them, with the marks the user may make on them.
@@ -433,147 +427,64 @@ pub(super) struct ChaptersPart {
     pub list: ChapterList,
 }
 
-/// The chapters of a serie in order, under their volumes, each with how far the user is in it: what of it they may see,
-/// none without `ReadChapters`.
-pub(super) fn chapter_list(
-    connection: &mut SqliteConnection,
-    access: &Access,
-    lang: Lang,
-    serie_id: i64,
-) -> QueryResult<Option<ChapterList>> {
-    /// A chapter, its pages, when it was added, and the page the user reached and when.
-    type Row = (
-        i64,
-        i64,
-        Option<String>,
-        i64,
-        DateTime<Utc>,
-        Option<(i64, DateTime<Utc>)>,
-    );
-    if !access.holds(Permission::ReadChapters) {
-        return Ok(None);
-    }
-    let shows_reads = access.holds(Permission::ReadChapterRead);
-    let found: Vec<Row> = chapters::table
-        .left_join(
-            reads::table.on(reads::chapter_id
-                .eq(chapters::id)
-                .and(reads::user_id.eq(access.user_id()))),
-        )
-        .filter(chapters::serie_id.eq(serie_id))
-        .order(chapters::number)
-        .select((
-            chapters::id,
-            chapters::number,
-            chapters::title,
-            chapters::number_of_pages,
-            chapters::creation,
-            (reads::page, reads::date).nullable(),
-        ))
-        .load(connection)?;
-    let volumes: Vec<(String, i64, i64)> = if access.holds(Permission::ReadVolumes) {
-        volumes::table
-            .filter(volumes::serie_id.eq(serie_id))
-            .order(volumes::start_index)
-            .select((volumes::title, volumes::start_index, volumes::end_index))
-            .load(connection)?
-    } else {
-        Vec::new()
-    };
-    let next = if shows_reads { next_chapter(&found) } else { None };
-
-    let numbers: Vec<u32> = found.iter().map(|row| unsigned(row.1)).collect();
-    let ranges: Vec<(u32, u32)> = volumes
-        .iter()
-        .map(|(_, from, to)| (unsigned(*from), unsigned(*to)))
-        .collect();
-    let mut left = found.into_iter().enumerate();
-    let groups = volume_range::runs(&numbers, &ranges)
-        .into_iter()
-        .map(|run| {
-            let rows: Vec<ChapterRow> = left
-                .by_ref()
-                .take(run.chapters.len())
-                .map(|(index, (id, number, title, pages, added, read))| ChapterRow {
-                    id,
-                    number,
-                    title: title.filter(|title| !title.trim().is_empty()),
-                    pages: pages.max(0) as u64,
-                    added: lang.date(added),
-                    follows: index > 0,
-                    state: shows_reads.then(|| match read {
-                        None => ReadState::Unread,
-                        Some((page, _)) if is_finished(unsigned(page), unsigned(pages)) => ReadState::Finished,
-                        Some((page, _)) => ReadState::Started(page + 1),
-                    }),
-                })
-                .collect();
-            let read = rows.iter().filter(|row| row.is_finished()).count();
-            let all_read = read == rows.len();
-            ChapterGroup {
-                volume: run.volume.map(|place| {
-                    let (title, from, to) = &volumes[place];
-                    Volume {
-                        title: title.trim().to_owned(),
-                        from: *from,
-                        to: *to,
-                    }
-                }),
-                progress: (read > 0).then(|| {
-                    if all_read {
-                        lang.t("All read").to_owned()
-                    } else {
-                        lang.t("{} of {} read").replacen("{}", &read.to_string(), 1).replacen(
-                            "{}",
-                            &rows.len().to_string(),
-                            1,
-                        )
-                    }
-                }),
-                all_read,
-                rows,
-            }
-        })
-        .collect();
-    return Ok(Some(ChapterList {
-        groups,
-        headed: !volumes.is_empty(),
-        volumes: volumes.len() as u64,
-        next,
-        marks: access.holds(Permission::WriteChapterRead),
-    }));
-
-    /// The library's rule, as the client's button follows it; none when every chapter is read.
-    fn next_chapter(found: &[Row]) -> Option<Next> {
-        let progress: Vec<ChapterProgress> = found
-            .iter()
-            .map(|(id, _, _, pages, _, read)| ChapterProgress {
-                chapter_id: *id,
-                number_of_pages: unsigned(*pages),
-                read: read.map(|(page, date)| (unsigned(page), date)),
+impl ChapterList {
+    pub(super) fn of(list: Chapters, lang: Lang) -> Self {
+        let numbers: Vec<u32> = list.chapters.iter().map(|chapter| chapter.number).collect();
+        let ranges: Vec<(u32, u32)> = list.volumes.iter().map(|volume| volume.range).collect();
+        let mut left = list.chapters.into_iter().enumerate();
+        let groups = volume_range::runs(&numbers, &ranges)
+            .into_iter()
+            .map(|run| {
+                let rows = left
+                    .by_ref()
+                    .take(run.chapters.len())
+                    .map(|(index, chapter)| ChapterRow {
+                        id: chapter.id,
+                        number: chapter.number,
+                        title: chapter.title.filter(|title| !title.trim().is_empty()),
+                        pages: chapter.pages,
+                        added: lang.date(chapter.added),
+                        follows: index > 0,
+                        state: chapter.state,
+                    })
+                    .collect();
+                ChapterGroup::of(run.volume.map(|place| &list.volumes[place]), rows, lang)
             })
             .collect();
-        let position = reading_position(&progress);
-        let id = position.next?;
-        Some(Next {
-            id,
-            number: found.iter().find(|row| row.0 == id)?.1,
-            started: position.last_read.is_some(),
-        })
+        Self {
+            groups,
+            headed: !list.volumes.is_empty(),
+            volumes: list.volumes.len() as u64,
+            next: list.next,
+            marks: list.marks,
+        }
     }
 }
 
-impl ChapterRow {
-    fn is_finished(&self) -> bool {
-        matches!(self.state, Some(ReadState::Finished))
+impl ChapterGroup {
+    fn of(volume: Option<&Volume>, rows: Vec<ChapterRow>, lang: Lang) -> Self {
+        let read = rows.iter().filter(|row| row.is_finished()).count();
+        let all_read = read == rows.len();
+        let progress = (read > 0).then(|| {
+            if all_read {
+                lang.t("All read").to_owned()
+            } else {
+                lang.t("{} of {} read")
+                    .replacen("{}", &read.to_string(), 1)
+                    .replacen("{}", &rows.len().to_string(), 1)
+            }
+        });
+        Self {
+            volume: volume.map(|volume| Heading {
+                title: volume.title.trim().to_owned(),
+                from: volume.range.0,
+                to: volume.range.1,
+            }),
+            progress,
+            all_read,
+            rows,
+        }
     }
-}
-
-enum ReadState {
-    Unread,
-    /// The page reached, from 1.
-    Started(i64),
-    Finished,
 }
 
 /// What the serie page shows under the serie, by tab.
@@ -720,7 +631,7 @@ pub async fn serie(
                 related,
                 similar,
                 rank: access.rank_of(connection, &serie)?,
-                chapters: chapter_list(connection, &access, lang, id)?,
+                chapters: access.chapters(connection, id)?.map(|list| ChapterList::of(list, lang)),
                 title: serie.title,
                 description: serie.description,
                 alternative_titles: serie

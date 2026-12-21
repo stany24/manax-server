@@ -8,12 +8,11 @@ use axum::extract::State;
 use axum::response::Response;
 use manax_library::dto::permission::Permission;
 
+use super::WebError;
 use super::access::Cover;
 use super::lang::Lang;
 use super::live::{Live, Part};
-use super::request::Ctx;
-use super::session::WebUser;
-use super::{WebError, Who};
+use super::visit::Visit;
 use crate::error::ApiError;
 use crate::routes::ranks::{my_ranks_of, scale};
 use crate::state::AppState;
@@ -32,10 +31,8 @@ struct Ranks {
 }
 
 /// `GET /web/ranks`: 403 without `ReadRanks` or with `Ranks` off, as `api/me/ranks`.
-pub async fn page(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Result<Response, WebError> {
-    let lang = ctx.lang;
-    let who = Who::of(&user, &state);
-    let access = user.access(&state);
+pub async fn page(State(state): State<AppState>, visit: Visit) -> Result<Response, WebError> {
+    let (lang, access) = (visit.lang, visit.access.clone());
     access.require(Permission::ReadRanks)?;
     let groups = state
         .db
@@ -65,5 +62,5 @@ pub async fn page(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
         live: Live::of(&[Part::RankNames, Part::Covers]),
         groups,
     };
-    Ok(super::html(&ctx, Some(&who), lang.t("Ranks"), &page))
+    Ok(visit.page(lang.t("Ranks"), &page))
 }

@@ -16,12 +16,12 @@ use manax_library::dto::read::ReadCreateDto;
 use manax_library::reading::{ReadingMode, spreads};
 use serde::Serialize;
 
+use super::WebError;
 use super::access::OpenChapter;
 use super::lang::Lang;
-use super::request::Ctx;
 use super::series::{ChapterList, ChaptersPart};
 use super::session::WebUser;
-use super::{WebError, Who, html, part};
+use super::visit::{Visit, part};
 use crate::error::ApiError;
 use crate::query;
 use crate::rate_limit::PagesPermit;
@@ -37,15 +37,8 @@ struct Reader {
 }
 
 /// `GET /web/chapters/{id}`: the reader. 404 for a chapter that does not exist or that the caller may not see.
-pub async fn reader(
-    ctx: Ctx,
-    State(state): State<AppState>,
-    user: WebUser,
-    Path(id): Path<i64>,
-) -> Result<Response, WebError> {
-    let lang = ctx.lang;
-    let who = Who::of(&user, &state);
-    let access = user.access(&state);
+pub async fn reader(State(state): State<AppState>, visit: Visit, Path(id): Path<i64>) -> Result<Response, WebError> {
+    let (lang, access) = (visit.lang, visit.access.clone());
     access.require(Permission::ReadChapters)?;
     let chapter = state
         .db
@@ -57,7 +50,7 @@ pub async fn reader(
         Some(serie) => format!("{serie} · {place}"),
         None => place,
     };
-    Ok(html(&ctx, Some(&who), &heading, &Reader { lang, chapter }))
+    Ok(visit.page(&heading, &Reader { lang, chapter }))
 }
 
 /// How the script lays a chapter out.
@@ -157,8 +150,8 @@ pub enum Mark {
 
 /// `POST /web/chapters/{id}/mark-…`: marks, then answers the chapter list of the serie, which the page swaps in place;
 /// nothing (204) to a user who may not read chapters.
-async fn mark(ctx: Ctx, state: AppState, user: WebUser, id: i64, how: Mark) -> Result<Response, WebError> {
-    let caller = &user.caller;
+async fn mark(state: AppState, visit: Visit, id: i64, how: Mark) -> Result<Response, WebError> {
+    let caller = &visit.user.caller;
     match how {
         Mark::Read => {
             // Past the last page is the last page: the chapter is finished. Marked, not read: no history.
@@ -174,7 +167,7 @@ async fn mark(ctx: Ctx, state: AppState, user: WebUser, id: i64, how: Mark) -> R
         Mark::Unread => forget(&state, caller, id).await?,
         Mark::Before => record_before(&state, caller, id).await?,
     }
-    let access = user.access(&state);
+    let access = visit.access;
     if !access.holds(Permission::ReadChapters) {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
@@ -184,36 +177,29 @@ async fn mark(ctx: Ctx, state: AppState, user: WebUser, id: i64, how: Mark) -> R
         .run(move |connection| access.chapters_beside(connection, id).map_err(ApiError::from))
         .await?
         .ok_or(WebError(StatusCode::NOT_FOUND))?;
-    let lang = ctx.lang;
+    let lang = visit.lang;
     Ok(part(&ChaptersPart {
         lang,
         list: ChapterList::of(list, lang),
     }))
 }
 
-pub async fn mark_read(
-    ctx: Ctx,
-    State(state): State<AppState>,
-    user: WebUser,
-    Path(id): Path<i64>,
-) -> Result<Response, WebError> {
-    mark(ctx, state, user, id, Mark::Read).await
+pub async fn mark_read(State(state): State<AppState>, visit: Visit, Path(id): Path<i64>) -> Result<Response, WebError> {
+    mark(state, visit, id, Mark::Read).await
 }
 
 pub async fn mark_unread(
-    ctx: Ctx,
     State(state): State<AppState>,
-    user: WebUser,
+    visit: Visit,
     Path(id): Path<i64>,
 ) -> Result<Response, WebError> {
-    mark(ctx, state, user, id, Mark::Unread).await
+    mark(state, visit, id, Mark::Unread).await
 }
 
 pub async fn mark_before(
-    ctx: Ctx,
     State(state): State<AppState>,
-    user: WebUser,
+    visit: Visit,
     Path(id): Path<i64>,
 ) -> Result<Response, WebError> {
-    mark(ctx, state, user, id, Mark::Before).await
+    mark(state, visit, id, Mark::Before).await
 }

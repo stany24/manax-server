@@ -1,15 +1,18 @@
 //! Who a web request is from: the user of the session its cookie names. Read per request, as the OPDS catalog's
 //! Basic sign-in is (permissions and age rating as stored, no snapshot), so a change applies at once.
 
+use std::sync::Arc;
+
 use axum::extract::FromRequestParts;
 use axum::http::header::LOCATION;
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use diesel::prelude::*;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::user::UserRole;
+use tokio::sync::OnceCell;
 
 use super::access::Access;
 use super::request::session_cookie;
@@ -24,7 +27,44 @@ use crate::visibility::visibility_of;
 
 const LOGIN: &str = "/web/login";
 
+/// The session a request names, read from the database when first asked for, once for the whole request.
+#[derive(Clone)]
+pub struct Session(Arc<Lookup>);
+
+struct Lookup {
+    token: Option<String>,
+    user: OnceCell<Option<WebUser>>,
+}
+
+impl Session {
+    pub fn of(headers: &HeaderMap) -> Self {
+        Self(Arc::new(Lookup {
+            token: session_cookie(headers),
+            user: OnceCell::new(),
+        }))
+    }
+
+    /// Its user, `None` when nobody is signed in.
+    pub async fn user(&self, state: &AppState) -> ApiResult<Option<&WebUser>> {
+        let Lookup { token, user } = &*self.0;
+        let Some(token) = token else {
+            return Ok(None);
+        };
+        Ok(user.get_or_try_init(|| find(state, token)).await?.as_ref())
+    }
+}
+
+/// As the guard made it.
+impl FromRequestParts<AppState> for Session {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, Self::Rejection> {
+        parts.extensions.get().cloned().ok_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
 /// The signed-in user of a web request.
+#[derive(Clone)]
 pub struct WebUser {
     pub caller: Caller,
     pub session_id: i64,
@@ -43,7 +83,7 @@ impl WebUser {
 }
 
 /// The user of the session a cookie token belongs to, `None` when it is unknown, expired or its user is gone.
-pub async fn find(state: &AppState, token: &str) -> ApiResult<Option<WebUser>> {
+async fn find(state: &AppState, token: &str) -> ApiResult<Option<WebUser>> {
     let tokens = state.tokens.clone();
     let token = token.to_owned();
     let found = state
@@ -77,7 +117,7 @@ pub async fn find(state: &AppState, token: &str) -> ApiResult<Option<WebUser>> {
                 user_id: session.user_id,
                 session_id: session.id,
                 username,
-                permissions: std::sync::Arc::new(codes.into_iter().filter_map(Permission::from_code).collect()),
+                permissions: Arc::new(codes.into_iter().filter_map(Permission::from_code).collect()),
                 expiry: Utc::now() + chrono::Duration::minutes(1),
             },
             visibility,
@@ -112,13 +152,14 @@ impl FromRequestParts<AppState> for WebUser {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        let user = match session_cookie(&parts.headers) {
-            Some(token) => find(state, &token)
-                .await
-                .map_err(|error| error.status.into_response())?,
-            None => None,
-        };
-        user.ok_or_else(|| {
+        let session = Session::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let user = session
+            .user(state)
+            .await
+            .map_err(|error| error.status.into_response())?;
+        user.cloned().ok_or_else(|| {
             let next = (parts.method == Method::GET).then(|| parts.uri.path_and_query().map(|p| p.as_str()));
             Unsigned {
                 to: match next.flatten().and_then(safe_next) {

@@ -212,17 +212,12 @@
 
   // ---- navigation --------------------------------------------------------------------------------------------
 
-  // The entry a path is under: the rule of `section` in `mod.rs`, for the pages htmx swaps in.
-  function section(path) {
-    const own = /^\/web\/(categories|ranks|stats|settings)$/.exec(path);
-    if (own) return own[1];
-    return /^\/web(\/series(\/.+)?|\/chapters\/.+)?$/.test(path) ? 'home' : '';
-  }
-
+  // A page htmx swapped in tells the entry it is under; one loaded whole has it marked already.
   function markSection() {
-    const current = section(location.pathname);
+    const at = document.querySelector('#content > [data-at]');
+    if (!at) return;
     for (const link of document.querySelectorAll('[data-section]')) {
-      if (link.dataset.section === current) link.setAttribute('aria-current', 'page');
+      if (link.dataset.section === at.dataset.at) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
   }
@@ -311,9 +306,7 @@
     if (root && !turning) turning = turnFeatured(root);
   }
 
-  // After the swap and after the address changed, whichever comes last.
   document.addEventListener('htmx:afterSettle', scan);
-  document.addEventListener('htmx:pushedIntoHistory', markSection);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan);
   else scan();
 })();

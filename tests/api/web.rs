@@ -398,6 +398,10 @@ async fn an_htmx_request_gets_the_content_alone_and_going_back_the_whole_page() 
     let fragment = browser.get_with("/web", &[("hx-request", "true")]).await;
     let text = fragment.text();
     assert!(text.starts_with("<title>Home · Manax</title>"), "{text}");
+    assert!(
+        text.contains(r#"data-at="home""#),
+        "the script marks the navigation with it"
+    );
     assert!(!text.contains("<html") && !text.contains("<body"));
     assert!(text.contains("Latest updated"));
 
@@ -579,6 +583,10 @@ async fn refusals_are_pages_in_the_layout() {
     let fragment = browser.get_with("/web/nothing", &[("hx-request", "true")]).await;
     assert_eq!(fragment.status, StatusCode::NOT_FOUND);
     assert!(fragment.text().starts_with("<title>Page not found"));
+    assert!(
+        fragment.text().contains(r#"data-at="""#),
+        "under no entry of the navigation"
+    );
 
     // Unreadable forms too.
     let bad = browser
@@ -958,7 +966,10 @@ async fn a_serie_hidden_by_age_rating_is_not_listed_and_has_no_page() {
     ] {
         let hidden = kid.get(&path).await;
         assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{path}");
-        assert!(is_page(&hidden), "{path}");
+        // A picture is refused without a page.
+        let picture = path.ends_with("er");
+        assert_eq!(is_page(&hidden), !picture, "{path}");
+        assert_eq!(hidden.body.is_empty(), picture, "{path}");
     }
     assert_eq!(grown.get(&format!("/web/series/{adult}")).await.status, StatusCode::OK);
     // The search cannot find it either.
@@ -1132,11 +1143,12 @@ async fn posters_and_banners_are_the_apis_with_the_cookie() {
         )
         .await;
     assert_eq!(again.status, StatusCode::NOT_MODIFIED);
-    assert_eq!(
-        browser.get(&format!("/web/series/{serie}/banner")).await.status,
-        StatusCode::NOT_FOUND,
-        "no banner stored"
-    );
+    // No banner stored: an <img> asked, so the refusal has no page, nor the API's JSON.
+    let missing = browser.get(&format!("/web/series/{serie}/banner")).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert!(missing.body.is_empty(), "{}", missing.text());
+    assert!(!missing.headers.contains_key("content-type"));
+    assert_eq!(missing.header("x-content-type-options"), "nosniff");
     set_feature(&server, FeatureType::Banners, false);
     assert_eq!(
         browser.get(&format!("/web/series/{serie}/banner")).await.status,
@@ -1488,6 +1500,7 @@ async fn pages_are_rate_limited_and_the_reader_is_told_when_to_come_back() {
     let refused = browser.get(&path).await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(refused.header("retry-after"), "1");
+    assert!(refused.body.is_empty(), "{}", refused.text());
     // The sizes and the page of the reader are not counted against the rate of the pages.
     assert_eq!(
         browser.get(&format!("/web/chapters/{chapter}/layout")).await.status,

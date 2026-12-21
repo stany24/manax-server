@@ -2,14 +2,11 @@
 //! (the language in a cookie, the rest in `localStorage`, read and applied by `ui.js`): the server stores none of it.
 
 use askama::Template;
-use axum::extract::State;
 use axum::response::Response;
 
+use super::assets;
 use super::lang::Lang;
-use super::request::Ctx;
-use super::session::WebUser;
-use super::{Who, assets};
-use crate::state::AppState;
+use super::visit::Visit;
 
 /// The accents offered, the first by default: those of the client's `theme.rs`.
 const ACCENTS: [&str; 8] = [
@@ -26,12 +23,12 @@ struct Settings {
 }
 
 /// `GET /web/settings`: open to every signed-in user.
-pub async fn page(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Response {
-    let lang = ctx.lang;
+pub async fn page(visit: Visit) -> Response {
+    let lang = visit.lang;
     let page = Settings {
         lang,
         accents: ACCENTS,
         cover: &assets::urls().icon,
     };
-    super::html(&ctx, Some(&Who::of(&user, &state)), lang.t("UI settings"), &page)
+    visit.page(lang.t("UI settings"), &page)
 }

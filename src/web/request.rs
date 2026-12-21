@@ -75,17 +75,12 @@ impl Ctx {
     }
 }
 
+/// As the guard read it.
 impl FromRequestParts<AppState> for Ctx {
     type Rejection = StatusCode;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        let peer = peer(parts).await;
-        Ok(Self::of(
-            peer,
-            parts.uri.path(),
-            &parts.headers,
-            &state.config.trusted_proxies,
-        ))
+    async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, Self::Rejection> {
+        parts.extensions.get().cloned().ok_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 }
 

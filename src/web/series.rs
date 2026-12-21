@@ -13,9 +13,9 @@ use manax_library::dto::volume::volume_range;
 use super::access::{Card, Chapters, Credit, Linked, Next, ReadState, TagLabel, Volume};
 use super::lang::Lang;
 use super::live::{Live, Part};
-use super::request::Ctx;
 use super::session::WebUser;
-use super::{Tab, WebError, Who, html, part};
+use super::visit::{Visit, part};
+use super::{Tab, WebError};
 use crate::error::ApiError;
 use crate::query;
 use crate::routes::serie_search::{Order, OrderKey, Wanted};
@@ -218,7 +218,7 @@ struct ListPage<'a> {
     live: Live,
     tabs: Vec<Tab>,
     listing: &'a Listing,
-    results: &'a str,
+    results: Results<'a>,
     tags: &'a [Pick],
     chosen_tags: usize,
     sorts: Vec<Choice>,
@@ -227,15 +227,8 @@ struct ListPage<'a> {
 
 /// `GET /web/series`: the series the caller may see, searched, filtered and sorted. A whole page, the content of it,
 /// the results alone (the form swapping them) or the cards of one more page (the end of the list coming into view).
-pub async fn list(
-    ctx: Ctx,
-    State(state): State<AppState>,
-    user: WebUser,
-    RawQuery(raw): RawQuery,
-) -> Result<Response, WebError> {
-    let lang = ctx.lang;
-    let who = Who::of(&user, &state);
-    let access = user.access(&state);
+pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): RawQuery) -> Result<Response, WebError> {
+    let (lang, access) = (visit.lang, visit.access.clone());
     access.require(Permission::ReadSeries)?;
     let listing = Listing::parse(raw.as_deref());
     let wanted = Wanted {
@@ -248,7 +241,7 @@ pub async fn list(
         count: PAGE_SIZE as i64,
         ..Wanted::default()
     };
-    let more_target = ctx.target.as_deref().is_some_and(|id| id.starts_with("more-"));
+    let more_target = visit.part.as_deref().is_some_and(|id| id.starts_with("more-"));
     let (shown, total, libraries, tag_picks, person_picks) = {
         let listing = listing.clone();
         state
@@ -268,7 +261,7 @@ pub async fn list(
             })
             .await?
     };
-    let results_alone = ctx.fragment && ctx.target.as_deref() == Some("results");
+    let results_alone = visit.part.as_deref() == Some("results");
     let chosen_tags = tag_picks.iter().filter(|tag| tag.checked).count();
     let summary = (listing.page == 1).then(|| Summary {
         chips: chips(&listing, &tag_picks, &person_picks),
@@ -285,23 +278,17 @@ pub async fn list(
         cards: &shown,
         summary,
     };
-    if results_alone || (ctx.fragment && more_target) {
+    if results_alone || more_target {
         return Ok(part(&results));
     }
-    let rendered = results.render().map_err(|error| {
-        tracing::error!(%error, "a page could not be rendered");
-        WebError(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
-    })?;
-    Ok(html(
-        &ctx,
-        Some(&who),
+    Ok(visit.page(
         lang.t("Series"),
         &ListPage {
             lang,
             live: Live::of(&[Part::LibraryTabs, Part::TagChoice, Part::PersonChips, Part::Cards]),
             tabs: library_tabs(lang, libraries, &Shown::List(listing.library)),
             listing: &listing,
-            results: &rendered,
+            results,
             tags: &tag_picks,
             chosen_tags,
             sorts: SORTS
@@ -593,15 +580,12 @@ fn relation_label(lang: Lang, relation: SerieRelationType) -> &'static str {
 
 /// `GET /web/series/{id}`: 404 for a serie that does not exist or that the caller may not see.
 pub async fn serie(
-    ctx: Ctx,
     State(state): State<AppState>,
-    user: WebUser,
+    visit: Visit,
     Path(id): Path<i64>,
     RawQuery(raw): RawQuery,
 ) -> Result<Response, WebError> {
-    let lang = ctx.lang;
-    let who = Who::of(&user, &state);
-    let access = user.access(&state);
+    let (lang, access) = (visit.lang, visit.access.clone());
     access.require(Permission::ReadSeries)?;
     let page = state
         .db
@@ -650,7 +634,7 @@ pub async fn serie(
         .find_map(|(key, value)| (key == "tab").then_some(value));
     page.open(asked.as_deref());
     let title = page.title.clone();
-    Ok(html(&ctx, Some(&who), &title, &page))
+    Ok(visit.page(&title, &page))
 }
 
 /// `GET /web/series/{id}/poster`: the API's, with the cookie.

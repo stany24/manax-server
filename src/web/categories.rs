@@ -10,9 +10,8 @@ use manax_library::dto::permission::Permission;
 use super::access::Card;
 use super::lang::Lang;
 use super::live::{Live, Part};
-use super::request::Ctx;
-use super::session::WebUser;
-use super::{Tab, WebError, Who};
+use super::visit::Visit;
+use super::{Tab, WebError};
 use crate::error::ApiError;
 use crate::query;
 use crate::routes::user_categories::categories_of;
@@ -31,15 +30,8 @@ struct Categories {
 
 /// `GET /web/categories`: the category asked for (`category`), else the first. 403 without `ReadMyCategories` or with
 /// `UserCategories` off, as `api/me/categories`.
-pub async fn page(
-    ctx: Ctx,
-    State(state): State<AppState>,
-    user: WebUser,
-    RawQuery(raw): RawQuery,
-) -> Result<Response, WebError> {
-    let lang = ctx.lang;
-    let who = Who::of(&user, &state);
-    let access = user.access(&state);
+pub async fn page(State(state): State<AppState>, visit: Visit, RawQuery(raw): RawQuery) -> Result<Response, WebError> {
+    let (lang, access) = (visit.lang, visit.access.clone());
     access.require(Permission::ReadMyCategories)?;
     let asked: Option<i64> = query::pairs(raw.as_deref().unwrap_or_default())
         .into_iter()
@@ -74,5 +66,5 @@ pub async fn page(
         tabs,
         series,
     };
-    Ok(super::html(&ctx, Some(&who), lang.t("Categories"), &page))
+    Ok(visit.page(lang.t("Categories"), &page))
 }

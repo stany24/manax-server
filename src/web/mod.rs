@@ -4,8 +4,9 @@
 //! API: they live outside `routes/`, out of `ApiDoc`.
 //!
 //! Every answer goes through [`guard`]: the feature gate, the CSRF check of requests that change something, the
-//! security headers, and HTML pages for the refusals (a handler answers a bare status, which the guard turns into a
-//! page in the layout).
+//! security headers, and the refusals (a handler answers a bare status, which the guard turns into a page in the
+//! layout, or leaves bare where an image or a script asked). It reads the request once ([`Ctx`]) and the session at
+//! most once ([`Session`]), for the handler and the refusal alike. A page handler takes a [`visit::Visit`].
 
 mod access;
 mod assets;
@@ -23,6 +24,7 @@ mod series;
 pub mod session;
 mod settings;
 mod stats;
+mod visit;
 
 use askama::Template;
 use axum::Router;
@@ -33,12 +35,12 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{any, get, post};
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
-use manax_library::dto::permission::Permission;
-use manax_library::dto::user::UserRole;
 use tower_http::catch_panic::CatchPanicLayer;
 
 use self::lang::Lang;
-use self::request::{Ctx, peer, session_cookie};
+use self::request::{Ctx, peer};
+use self::session::Session;
+use self::visit::page_for;
 use crate::error::{Answered, ApiError};
 use crate::state::AppState;
 
@@ -46,17 +48,21 @@ use crate::state::AppState;
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; \
     connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
+/// How the paths of a router are refused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refusals {
+    /// By a page of the web UI: someone looks at the answer.
+    Pages,
+    /// By the status alone: the answer goes to an `<img>` or a script.
+    Bare,
+}
+
 pub fn routes(state: AppState) -> Router<AppState> {
-    let web = Router::new()
+    let pages = Router::new()
         .route("/web", get(pages::home))
         .route("/web/series", get(series::list))
         .route("/web/series/{id}", get(series::serie))
-        .route("/web/series/{id}/poster", get(series::poster))
-        .route("/web/series/{id}/banner", get(series::banner))
         .route("/web/chapters/{id}", get(reader::reader))
-        .route("/web/chapters/{id}/layout", get(reader::layout))
-        .route("/web/chapters/{id}/pages/{number}", get(reader::page))
-        .route("/web/chapters/{id}/progress", post(reader::progress))
         .route("/web/chapters/{id}/mark-read", post(reader::mark_read))
         .route("/web/chapters/{id}/mark-unread", post(reader::mark_unread))
         .route("/web/chapters/{id}/mark-before", post(reader::mark_before))
@@ -64,47 +70,28 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/ranks", get(ranks::page))
         .route("/web/stats", get(stats::page))
         .route("/web/settings", get(settings::page))
-        .route("/web/push", get(push::connect))
         .route("/web/login", get(login::page).post(login::submit))
         .route("/web/logout", post(login::sign_out))
         .route("/web/language", post(language::choose))
-        .route("/web/static/{version}/{name}", get(assets::serve))
         .route("/web/", any(not_found))
-        .route("/web/{*path}", any(not_found))
-        .layer(CatchPanicLayer::custom(panicked))
-        .layer(axum::middleware::from_fn_with_state(state, guard));
-    Router::new().route("/", get(root)).merge(web)
-}
-
-/// The signed-in user as the layout shows them: their name, and which of the pages of their own the navigation
-/// offers (each needs its feature on and its permission held, as the API route of it does).
-pub struct Who {
-    pub username: String,
-    /// The first letter of the name, in the round beside it.
-    pub initial: String,
-    pub role: UserRole,
-    pub categories: bool,
-    pub ranks: bool,
-    pub stats: bool,
-}
-
-impl Who {
-    pub fn of(user: &session::WebUser, state: &AppState) -> Self {
-        let access = user.access(state);
-        Self {
-            username: user.username().to_owned(),
-            initial: user
-                .username()
-                .chars()
-                .next()
-                .map(|first| first.to_uppercase().collect())
-                .unwrap_or_default(),
-            role: user.role,
-            categories: access.holds(Permission::ReadMyCategories),
-            ranks: access.holds(Permission::ReadRanks),
-            stats: access.holds(Permission::ReadSelfStats),
-        }
-    }
+        .route("/web/{*path}", any(not_found));
+    let files = Router::new()
+        .route("/web/series/{id}/poster", get(series::poster))
+        .route("/web/series/{id}/banner", get(series::banner))
+        .route("/web/chapters/{id}/layout", get(reader::layout))
+        .route("/web/chapters/{id}/pages/{number}", get(reader::page))
+        .route("/web/chapters/{id}/progress", post(reader::progress))
+        .route("/web/push", get(push::connect))
+        .route("/web/static/{version}/{name}", get(assets::serve));
+    let guarded = |router: Router<AppState>, refusals: Refusals| {
+        router
+            .layer(CatchPanicLayer::custom(panicked))
+            .layer(axum::middleware::from_fn_with_state((state.clone(), refusals), guard))
+    };
+    Router::new()
+        .route("/", get(root))
+        .merge(guarded(pages, Refusals::Pages))
+        .merge(guarded(files, Refusals::Bare))
 }
 
 /// An underlined tab over a page, as the client's: a link to what it shows.
@@ -112,19 +99,6 @@ pub struct Tab {
     pub name: String,
     pub href: String,
     pub selected: bool,
-}
-
-/// The entry of the navigation a path is under, empty for none. `ui.js` has the same rule for the pages htmx swaps in.
-fn section(path: &str) -> &'static str {
-    match path {
-        "/web/categories" => "categories",
-        "/web/ranks" => "ranks",
-        "/web/stats" => "stats",
-        "/web/settings" => "settings",
-        "/web" | "/web/series" => "home",
-        path if path.starts_with("/web/series/") || path.starts_with("/web/chapters/") => "home",
-        _ => "",
-    }
 }
 
 /// A refusal of a handler: a bare status, which [`guard`] turns into a page.
@@ -163,14 +137,14 @@ fn panicked(payload: Box<dyn std::any::Any + Send + 'static>) -> Response {
     response
 }
 
-async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+async fn guard(State((state, refusals)): State<(AppState, Refusals)>, request: Request, next: Next) -> Response {
     if !state.features.is_enabled(FeatureType::WebUi) {
         return gone();
     }
     let (mut parts, body) = request.into_parts();
     let peer = peer(&mut parts).await;
     let ctx = Ctx::of(peer, parts.uri.path(), &parts.headers, &state.config.trusted_proxies);
-    let cookie = session_cookie(&parts.headers);
+    let session = Session::of(&parts.headers);
     let changes = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
     let mut response = if changes && !ctx.same_origin(&parts.headers) {
         tracing::warn!(
@@ -180,14 +154,20 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
         );
         StatusCode::FORBIDDEN.into_response()
     } else {
+        parts.extensions.insert(ctx.clone());
+        parts.extensions.insert(session.clone());
         next.run(Request::from_parts(parts, body)).await
     };
 
-    let failed = response.status().is_client_error() || response.status().is_server_error();
-    if failed && !is_html(response.headers()) {
-        response = refusal_page(&state, &ctx, cookie.as_deref(), response).await;
-    }
-    if failed {
+    if response.status().is_client_error() || response.status().is_server_error() {
+        response = match refusals {
+            Refusals::Bare => with_body(response, StatusCode::OK.into_response()),
+            Refusals::Pages if is_html(response.headers()) => response,
+            Refusals::Pages => {
+                let page = refusal_page(&state, &ctx, &session, response.status()).await;
+                with_body(response, page)
+            }
+        };
         // The pipeline leaves what is marked as answered: its own refusals are JSON.
         response.extensions_mut().insert(Answered);
     }
@@ -213,14 +193,20 @@ fn is_html(headers: &HeaderMap) -> bool {
         .is_some_and(|kind| kind.as_bytes().starts_with(b"text/html"))
 }
 
-/// The page for a refusal, in the layout and the language of the request; the status stays.
-async fn refusal_page(state: &AppState, ctx: &Ctx, cookie: Option<&str>, mut response: Response) -> Response {
-    let status = response.status();
-    let user = match cookie {
-        Some(token) => session::find(state, token).await.ok().flatten(),
-        None => None,
-    };
-    let who = user.as_ref().map(|user| Who::of(user, state));
+/// The refusal with the body of `other` for its own; its status and what else it says stay.
+fn with_body(mut refusal: Response, other: Response) -> Response {
+    let (other, body) = other.into_parts();
+    refusal.headers_mut().remove(header::CONTENT_LENGTH);
+    refusal.headers_mut().remove(header::CONTENT_TYPE);
+    refusal.headers_mut().extend(other.headers);
+    *refusal.body_mut() = body;
+    refusal
+}
+
+/// The page for a refusal, in the layout and the language of the request.
+async fn refusal_page(state: &AppState, ctx: &Ctx, session: &Session, status: StatusCode) -> Response {
+    let user = session.user(state).await.ok().flatten();
+    let access = user.map(|user| user.access(state));
     let lang = ctx.lang;
     let (heading, message) = match status {
         StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => {
@@ -237,15 +223,12 @@ async fn refusal_page(state: &AppState, ctx: &Ctx, cookie: Option<&str>, mut res
         ),
         _ => (lang.t("Request refused"), lang.t("The request could not be used.")),
     };
-    let page = html(ctx, who.as_ref(), heading, &ErrorPage { lang, heading, message });
-    let (page, body) = page.into_parts();
-    response.headers_mut().remove(header::CONTENT_LENGTH);
-    response.headers_mut().remove(header::CONTENT_TYPE);
-    response.headers_mut().extend(page.headers);
-    response.extensions_mut().insert(Answered);
-    let mut response = Response::from_parts(response.into_parts().0, body);
-    *response.status_mut() = status;
-    response
+    page_for(
+        ctx,
+        user.zip(access.as_ref()),
+        heading,
+        &ErrorPage { lang, heading, message },
+    )
 }
 
 #[derive(Template)]
@@ -254,79 +237,6 @@ struct ErrorPage {
     lang: Lang,
     heading: &'static str,
     message: &'static str,
-}
-
-#[derive(Template)]
-#[template(path = "layout.html")]
-struct Layout<'a> {
-    lang: Lang,
-    title: &'a str,
-    who: Option<&'a Who>,
-    content: &'a str,
-    section: &'static str,
-    /// What the events of the push channel change.
-    events: &'static str,
-    urls: &'a assets::Urls,
-}
-
-/// A page: the content in the layout, or the content alone (with its title, which htmx takes) for an htmx request.
-pub fn html<T: Template>(ctx: &Ctx, who: Option<&Who>, title: &str, content: &T) -> Response {
-    let rendered = content.render().and_then(|content| {
-        if ctx.fragment {
-            Ok(format!("<title>{} · Manax</title>{content}", escape(title)))
-        } else {
-            Layout {
-                lang: ctx.lang,
-                title,
-                who,
-                content: &content,
-                section: section(&ctx.path),
-                events: live::events(),
-                urls: assets::urls(),
-            }
-            .render()
-        }
-    });
-    match rendered {
-        Ok(body) => (
-            [(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            )],
-            body,
-        )
-            .into_response(),
-        Err(error) => {
-            tracing::error!(%error, "a page could not be rendered");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
-}
-
-/// A part of a page, swapped into it: no title, no layout.
-pub fn part<T: Template>(content: &T) -> Response {
-    match content.render() {
-        Ok(body) => (
-            [(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            )],
-            body,
-        )
-            .into_response(),
-        Err(error) => {
-            tracing::error!(%error, "a page could not be rendered");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
 }
 
 #[cfg(test)]

@@ -9,10 +9,9 @@ use manax_library::dto::permission::Permission;
 use super::access::{Access, Card, TagLabel};
 use super::lang::Lang;
 use super::live::{Live, Part};
-use super::request::Ctx;
 use super::series::{Shown, library_tabs};
-use super::session::WebUser;
-use super::{Tab, WebError, Who};
+use super::visit::Visit;
+use super::{Tab, WebError};
 use crate::error::ApiError;
 use crate::routes::serie_search::{Order, OrderKey, Wanted};
 use crate::state::AppState;
@@ -60,11 +59,9 @@ struct Home {
     latest: Vec<Card>,
 }
 
-pub async fn home(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Result<Response, WebError> {
-    let lang = ctx.lang;
+pub async fn home(State(state): State<AppState>, visit: Visit) -> Result<Response, WebError> {
+    let (lang, access) = (visit.lang, visit.access.clone());
     let live = Live::of(&[Part::LibraryTabs, Part::Featured, Part::ContinueReading, Part::Cards]);
-    let who = Who::of(&user, &state);
-    let access = user.access(&state);
     if !access.holds(Permission::ReadSeries) {
         let page = Home {
             lang,
@@ -76,7 +73,7 @@ pub async fn home(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
             reading: Vec::new(),
             latest: Vec::new(),
         };
-        return Ok(super::html(&ctx, Some(&who), lang.t("Home"), &page));
+        return Ok(visit.page(lang.t("Home"), &page));
     }
     let banners = access.banners();
     let (libraries, featured, reading, latest) = state
@@ -113,7 +110,7 @@ pub async fn home(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
         reading,
         latest,
     };
-    Ok(super::html(&ctx, Some(&who), lang.t("Home"), &page))
+    Ok(visit.page(lang.t("Home"), &page))
 }
 
 /// The first series of a list of them all, the greatest first.

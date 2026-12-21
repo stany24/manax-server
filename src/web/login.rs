@@ -3,14 +3,15 @@
 use axum::Form;
 use axum::extract::{Query, State};
 use axum::http::header::{LOCATION, SET_COOKIE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use manax_library::logging::LogName;
 use serde::Deserialize;
 
 use super::WebError;
-use super::request::{COOKIE_NAME, Ctx, session_cookie};
-use super::session::{self, WebUser, safe_next};
+use super::request::{COOKIE_NAME, Ctx};
+use super::session::{Session, WebUser, safe_next};
+use super::visit::page_for;
 use crate::address::ClientAddress;
 use crate::auth::lockout::{self, AttemptKind};
 use crate::auth::sign_in::{is_unclaimed, sign_in};
@@ -55,13 +56,11 @@ pub struct LoginForm {
 pub async fn page(
     State(state): State<AppState>,
     ctx: Ctx,
-    headers: HeaderMap,
+    session: Session,
     Query(query): Query<NextQuery>,
 ) -> Result<Response, WebError> {
     let next = query.next.as_deref().and_then(safe_next).unwrap_or_default();
-    if let Some(token) = session_cookie(&headers)
-        && session::find(&state, &token).await?.is_some()
-    {
+    if session.user(&state).await?.is_some() {
         return Ok(redirect(if next.is_empty() { "/web" } else { next }, None));
     }
     let claimable = state
@@ -73,7 +72,7 @@ pub async fn page(
 
 fn form(ctx: &Ctx, status: StatusCode, next: &str, problem: Option<Problem>, claimable: bool) -> Response {
     let lang = ctx.lang;
-    let mut response = super::html(
+    let mut response = page_for(
         ctx,
         None,
         lang.t("Sign in"),

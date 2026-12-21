@@ -19,7 +19,7 @@ use manax_library::dto::stats::{RankCountDto, ServerStatsDto, UserStatsDto};
 
 use crate::auth::Caller;
 use crate::error::ApiResult;
-use crate::routes::reads::unsigned;
+use crate::reads::unsigned;
 use crate::schema::{chapters, history, ranks, reads, save_points, series, user_ranks, users};
 use crate::state::AppState;
 use crate::storage::{deletion, disk};

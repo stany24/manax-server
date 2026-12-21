@@ -16,6 +16,7 @@ pub mod opds;
 pub mod pipeline;
 pub mod query;
 pub mod rate_limit;
+pub mod reads;
 pub mod routes;
 pub mod schema;
 pub mod serie;

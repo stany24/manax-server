@@ -18,7 +18,7 @@ use manax_library::dto::search::{ReadStatus, Search};
 use crate::auth::Caller;
 use crate::db::lowercase;
 use crate::error::{ApiError, ApiResult};
-use crate::routes::reads::unsigned;
+use crate::reads::unsigned;
 use crate::schema::{alternative_titles, chapters, reads, serie_persons, serie_tags, series, user_ranks};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_series, visible_tag_ids};

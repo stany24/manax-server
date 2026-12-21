@@ -22,7 +22,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::auth::Caller;
 use crate::error::ApiError;
-use crate::hub::{Hub, MAX_CONNECTIONS_PER_USER};
+use crate::hub::{Hub, Kind, MAX_CONNECTIONS_PER_USER};
 use crate::state::AppState;
 
 /// Above any control frame (125 bytes of payload at most).
@@ -58,8 +58,14 @@ impl Drop for Registration {
     security(("bearer" = [])),
 )]
 async fn connect(State(state): State<AppState>, caller: Caller, upgrade: WebSocketUpgrade) -> Response {
+    open(state, &caller, Kind::Client, upgrade)
+}
+
+/// Registers a connection of the caller's session and upgrades the request. Shared with the web UI's `/web/push`,
+/// which differs by how the caller signed in and by the kind of connection only.
+pub fn open(state: AppState, caller: &Caller, kind: Kind, upgrade: WebSocketUpgrade) -> Response {
     // Registered before `Connected` is written, so nothing raised after it is missed.
-    let Some((id, frames)) = state.hub.register(caller.user_id(), caller.token.session_id) else {
+    let Some((id, frames)) = state.hub.register(caller.user_id(), caller.token.session_id, kind) else {
         tracing::warn!(
             "Hub connection of {} refused: {MAX_CONNECTIONS_PER_USER} open already",
             caller.log_name()
@@ -67,7 +73,7 @@ async fn connect(State(state): State<AppState>, caller: Caller, upgrade: WebSock
         return ApiError::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyRequests).into_response();
     };
     let registration = Registration { hub: state.hub, id };
-    tracing::info!("Hub connected: {id}, User: {}", caller.log_name());
+    tracing::info!("Hub connected: {id} ({kind:?}), User: {}", caller.log_name());
     upgrade
         .max_message_size(MAX_MESSAGE_SIZE)
         .max_frame_size(MAX_MESSAGE_SIZE)

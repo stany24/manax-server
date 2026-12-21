@@ -8,7 +8,7 @@ mod history;
 mod issues;
 mod libraries;
 mod limits;
-mod notifications;
+pub(crate) mod notifications;
 mod opds;
 mod openapi;
 pub(crate) mod persons;

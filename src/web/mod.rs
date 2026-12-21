@@ -11,6 +11,7 @@ mod assets;
 pub mod lang;
 mod login;
 mod pages;
+mod push;
 mod reader;
 pub mod request;
 mod series;
@@ -50,6 +51,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/chapters/{id}/mark-read", post(reader::mark_read))
         .route("/web/chapters/{id}/mark-unread", post(reader::mark_unread))
         .route("/web/chapters/{id}/mark-before", post(reader::mark_before))
+        .route("/web/push", get(push::connect))
         .route("/web/login", get(login::page).post(login::sign_in))
         .route("/web/logout", post(login::sign_out))
         .route("/web/static/{version}/{name}", get(assets::serve))
@@ -200,9 +202,7 @@ struct Layout<'a> {
     title: &'a str,
     username: Option<&'a str>,
     content: &'a str,
-    css: &'a str,
-    htmx: &'a str,
-    reader: &'a str,
+    urls: &'a assets::Urls,
 }
 
 /// A page: the content in the layout, or the content alone (with its title, which htmx takes) for an htmx request.
@@ -211,15 +211,12 @@ pub fn html<T: Template>(ctx: &Ctx, username: Option<&str>, title: &str, content
         if ctx.fragment {
             Ok(format!("<title>{} · Manax</title>{content}", escape(title)))
         } else {
-            let (css, htmx, reader) = assets::urls();
             Layout {
                 lang: ctx.lang,
                 title,
                 username,
                 content: &content,
-                css,
-                htmx,
-                reader,
+                urls: assets::urls(),
             }
             .render()
         }

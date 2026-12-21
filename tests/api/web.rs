@@ -1477,3 +1477,336 @@ async fn chapters_are_marked_read_unread_and_read_up_to_here_in_place() {
     assert_eq!(foreign.status, StatusCode::FORBIDDEN);
     assert_eq!(server.stored_read(two, user).await, None);
 }
+
+// Live updates: `/web/push`, the push channel of the pages. The script that turns the events into refreshes has no
+// browser test harness here; what the server must give it is tested.
+
+mod live {
+    use axum::http::{StatusCode, header};
+    use manax_library::dto::feature::FeatureType;
+    use manax_library::dto::permission::Permission;
+    use manax_library::notification::{Notification, NotificationType};
+    use manax_server::hub::{Audience, MAX_CONNECTIONS_PER_USER};
+    use serde_json::json;
+    use std::net::SocketAddr;
+    use tokio_tungstenite::tungstenite::Error;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    use super::{reader, set_feature};
+    use crate::common::{Browser, PASSWORD, Server, png};
+    use crate::push::{Socket, connect as connect_client, next};
+
+    /// A page opening its socket: the cookie and the `Origin` a browser sends from a page of the server.
+    async fn connect_with(address: SocketAddr, cookie: Option<&str>, origin: Option<&str>) -> Result<Socket, Error> {
+        let mut request = format!("ws://{address}/web/push").into_client_request().unwrap();
+        if let Some(cookie) = cookie {
+            let cookie = format!("manax_web_session={cookie}").parse().unwrap();
+            request.headers_mut().insert(header::COOKIE, cookie);
+        }
+        if let Some(origin) = origin {
+            request.headers_mut().insert(header::ORIGIN, origin.parse().unwrap());
+        }
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await?;
+        assert_eq!(
+            next(&mut socket).await.map(|n| n.kind()),
+            Some(NotificationType::Connected)
+        );
+        Ok(socket)
+    }
+
+    async fn page(address: SocketAddr, browser: &Browser<'_>) -> Result<Socket, Error> {
+        connect_with(address, browser.cookie().as_deref(), Some(&format!("http://{address}"))).await
+    }
+
+    fn refused(result: Result<Socket, Error>) -> StatusCode {
+        match result {
+            Err(Error::Http(response)) => response.status(),
+            Err(error) => panic!("{error}"),
+            Ok(_) => panic!("connected"),
+        }
+    }
+
+    /// The events of a connection up to the marker `PersonDeleted(0)`; the connection's user must be sent one.
+    async fn until_marker(socket: &mut Socket) -> Vec<NotificationType> {
+        let mut kinds = Vec::new();
+        loop {
+            let event = next(socket).await.expect("closed before the marker");
+            if matches!(event, Notification::PersonDeleted(0)) {
+                return kinds;
+            }
+            kinds.push(event.kind());
+        }
+    }
+
+    /// Whether the server closes the connection, whatever it sends before.
+    async fn is_closed(socket: &mut Socket) -> bool {
+        while let Some(_event) = next(socket).await {}
+        true
+    }
+
+    async fn user<'a>(server: &'a Server, name: &str) -> (Browser<'a>, i64) {
+        let id = server
+            .add_user(name, PASSWORD, "Adult", &[Permission::ReadSeries])
+            .await;
+        let browser = Browser::new(server);
+        assert_eq!(browser.sign_in(name, PASSWORD).await.status, StatusCode::SEE_OTHER);
+        (browser, id)
+    }
+
+    #[tokio::test]
+    async fn the_socket_of_a_page_takes_the_cookie_and_the_origin_of_the_server() {
+        let server = Server::with_web().await;
+        let address = server.listen().await;
+        let browser = Browser::new(&server);
+        browser.sign_in("reader", PASSWORD).await;
+        let cookie = browser.cookie().unwrap();
+        let own = format!("http://{address}");
+
+        assert!(connect_with(address, Some(&cookie), Some(&own)).await.is_ok());
+        // No cookie: the sign-in page, which a socket does not follow.
+        assert_eq!(
+            refused(connect_with(address, None, Some(&own)).await),
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            refused(connect_with(address, Some("nonsense"), Some(&own)).await),
+            StatusCode::SEE_OTHER
+        );
+        // A page of another site gets no socket with the user's cookie, nor does a client sending no origin.
+        for origin in [Some("http://evil.test"), Some("http://127.0.0.1:1"), None] {
+            assert_eq!(
+                refused(connect_with(address, Some(&cookie), origin).await),
+                StatusCode::FORBIDDEN,
+                "{origin:?}"
+            );
+        }
+
+        // The channels are kept apart: a token is no use here, and the cookie is none on the API's.
+        let token = server.sign_in("reader", PASSWORD).await.access_token;
+        let mut request = format!("ws://{address}/web/push").into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        request.headers_mut().insert(header::ORIGIN, own.parse().unwrap());
+        let Err(Error::Http(response)) = tokio_tungstenite::connect_async(request).await else {
+            panic!("a token opened a page's socket")
+        };
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let mut request = format!("ws://{address}{}", manax_library::notification::PATH)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert(header::COOKIE, format!("manax_web_session={cookie}").parse().unwrap());
+        let Err(Error::Http(response)) = tokio_tungstenite::connect_async(request).await else {
+            panic!("the cookie opened the API's socket")
+        };
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        // Off, the path is 404 as every other of the web UI.
+        set_feature(&server, FeatureType::WebUi, false);
+        assert_eq!(
+            refused(connect_with(address, Some(&cookie), Some(&own)).await),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_is_pushed_what_its_user_is_and_signing_out_closes_its_socket() {
+        let server = Server::with_web().await;
+        let serie = server.add_serie("Serie", None).await;
+        let address = server.listen().await;
+        let (browser, id) = user(&server, "someone").await;
+        let mut socket = page(address, &browser).await.unwrap();
+
+        server.hub.series_updated(vec![serie]);
+        server.hub.notify(Audience::User(id), Notification::ReadDeleted(7));
+        server.hub.notify(
+            Audience::User(id),
+            Notification::PermissionModified(vec![Permission::ReadSeries]),
+        );
+        server.hub.notify(Audience::User(id), Notification::PersonDeleted(0));
+        assert_eq!(
+            until_marker(&mut socket).await,
+            [
+                NotificationType::SerieUpdated,
+                NotificationType::ReadDeleted,
+                NotificationType::PermissionModified
+            ]
+        );
+
+        // A hidden serie is a deletion, as for every reader.
+        let hidden = server.add_serie("Hidden", Some("Adult")).await;
+        let kid = server
+            .add_user("kid", PASSWORD, "Everyone", &[Permission::ReadSeries])
+            .await;
+        let child = Browser::new(&server);
+        child.sign_in("kid", PASSWORD).await;
+        let mut kid_socket = page(address, &child).await.unwrap();
+        server.hub.series_updated(vec![hidden]);
+        server.hub.notify(Audience::User(kid), Notification::PersonDeleted(0));
+        let first = next(&mut kid_socket).await.unwrap();
+        assert!(
+            matches!(first, Notification::SerieDeleted(gone) if gone == hidden),
+            "{first:?}"
+        );
+
+        // Another session of the same user keeps its socket.
+        let other = Browser::new(&server);
+        other.sign_in("someone", PASSWORD).await;
+        let mut other_socket = page(address, &other).await.unwrap();
+        let out = browser.post("/web/logout", &[]).await;
+        assert_eq!(out.status, StatusCode::SEE_OTHER);
+        assert!(is_closed(&mut socket).await);
+        server.hub.notify(Audience::User(id), Notification::PersonDeleted(0));
+        assert!(until_marker(&mut other_socket).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_ends_the_session_ends_the_socket() {
+        let server = Server::with_web().await;
+        let address = server.listen().await;
+        let (browser, _id) = user(&server, "someone").await;
+        let mut socket = page(address, &browser).await.unwrap();
+        let token = server.sign_in("someone", PASSWORD).await;
+        let out = server
+            .call(
+                axum::http::Method::POST,
+                "/api/auth/logout-everywhere",
+                Some(&token.access_token),
+                None,
+            )
+            .await;
+        assert!(out.status.is_success(), "{}", out.text());
+        assert!(is_closed(&mut socket).await);
+    }
+
+    #[tokio::test]
+    async fn a_user_has_eight_connections_whichever_kind_and_a_ninth_page_is_told_429() {
+        let server = Server::with_web().await;
+        let address = server.listen().await;
+        let (browser, _id) = user(&server, "someone").await;
+        let token = server.sign_in("someone", PASSWORD).await.access_token;
+        let client = connect_client(address, &token).await;
+        let mut pages = Vec::new();
+        for _ in 1..MAX_CONNECTIONS_PER_USER {
+            pages.push(page(address, &browser).await.unwrap());
+        }
+        assert_eq!(refused(page(address, &browser).await), StatusCode::TOO_MANY_REQUESTS);
+        // A client past it is refused the same.
+        let mut request = format!("ws://{address}{}", manax_library::notification::PATH)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        let Err(Error::Http(response)) = tokio_tungstenite::connect_async(request).await else {
+            panic!("a ninth connection")
+        };
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        drop(client);
+        // Another user is not counted.
+        let (other, _) = user(&server, "another").await;
+        assert!(page(address, &other).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_feature_changing_is_told_to_every_page_and_the_web_ui_off_closes_them() {
+        let server = Server::with_web().await;
+        let address = server.listen().await;
+        let (browser, _) = user(&server, "someone").await;
+        let mut socket = page(address, &browser).await.unwrap();
+        // The same user's client does not read features: it is not told.
+        let token = server.sign_in("someone", PASSWORD).await.access_token;
+        let mut client = connect_client(address, &token).await;
+        // The owner reads them: told on every connection, once.
+        let owner = Browser::new(&server);
+        owner.sign_in("owner", PASSWORD).await;
+        let mut owner_page = page(address, &owner).await.unwrap();
+        let owner_token = server.sign_in("owner", PASSWORD).await.access_token;
+        let mut owner_client = connect_client(address, &owner_token).await;
+        let marker = || {
+            server.hub.notify(
+                Audience::Permission(Permission::ReadSeries),
+                Notification::PersonDeleted(0),
+            )
+        };
+        let set = async |feature: &str, on: bool| {
+            let answer = server
+                .call(
+                    axum::http::Method::PUT,
+                    &format!("/api/features/{feature}"),
+                    Some(&owner_token),
+                    Some(json!(on)),
+                )
+                .await;
+            assert!(answer.status.is_success(), "{}", answer.text());
+        };
+
+        set("Ranks", true).await;
+        marker();
+        let told = [NotificationType::FeatureModified];
+        assert_eq!(until_marker(&mut socket).await, told);
+        assert_eq!(until_marker(&mut owner_page).await, told);
+        assert_eq!(until_marker(&mut owner_client).await, told);
+        assert!(until_marker(&mut client).await.is_empty());
+
+        // Turned off, the pages have nothing to ask: their sockets are closed, the clients' are not.
+        set("WebUi", false).await;
+        assert!(is_closed(&mut socket).await);
+        assert!(is_closed(&mut owner_page).await);
+        marker();
+        assert_eq!(
+            until_marker(&mut owner_client).await,
+            [NotificationType::FeatureModified]
+        );
+        assert!(until_marker(&mut client).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_pages_say_where_they_are_live_and_load_the_script() {
+        let server = Server::with_web().await;
+        let serie = server.add_serie("Serie", None).await;
+        let (browser, _) = user(&server, "someone").await;
+
+        let login = Browser::new(&server).get("/web/login").await.text();
+        assert!(!login.contains("data-push"), "nobody to push to before signing in");
+        let home = browser.get("/web").await.text();
+        assert!(home.contains(r#"data-push="/web/push""#), "{home}");
+        assert!(home.contains(r#"<span id="live" hidden"#));
+        let script = home
+            .split(r#"<script src=""#)
+            .map(|rest| rest.split('"').next().unwrap())
+            .find(|source| source.ends_with("/live.js"))
+            .expect("live.js is loaded")
+            .to_owned();
+        let asset = browser.get(&script).await;
+        assert_eq!(asset.status, StatusCode::OK);
+        assert!(asset.header("content-type").starts_with("text/javascript"));
+        assert!(asset.text().contains("dataset.push"));
+
+        // What each page shows, and so what changes it.
+        assert!(home.contains(r#"data-live="series images chapters reads""#));
+        let list = browser.get("/web/series").await.text();
+        assert!(list.contains(r#"data-live="series images chapters libraries tags persons""#));
+        let page = browser.get(&format!("/web/series/{serie}")).await.text();
+        assert!(page.contains(&format!(r#"data-live-serie="{serie}""#)), "{page}");
+        // The reader is no page to refresh under the reader's hands.
+        let chapter = server.add_chapter(serie, 1, &[("0.png", png(1, 1))]).await;
+        let (writer, _) = reader(&server, "reading", "Adult").await;
+        let reading = writer.get(&format!("/web/chapters/{chapter}")).await.text();
+        assert!(!reading.contains("data-live="), "{reading}");
+        // A fragment is the content alone, with the region in it for the script to find after a swap.
+        let fragment = browser
+            .get_with(
+                &format!("/web/series/{serie}"),
+                &[("hx-request", "true"), ("hx-target", "content")],
+            )
+            .await
+            .text();
+        assert!(
+            fragment.contains("data-live=") && !fragment.contains("<html"),
+            "{fragment}"
+        );
+    }
+}

@@ -31,6 +31,13 @@ const BACKLOG: usize = 256;
 /// Connections a user may have open at once: a few devices, each with a connection or two while it reconnects.
 pub const MAX_CONNECTIONS_PER_USER: usize = 8;
 
+/// What a connection is for: a client of the API (Bearer) or a page of the web UI (cookie).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Client,
+    Web,
+}
+
 /// Who gets an event.
 #[derive(Debug)]
 pub enum Audience {
@@ -40,6 +47,9 @@ pub enum Audience {
     Owner,
     /// The users holding the permission.
     Permission(Permission),
+    /// The users holding the permission, on every connection, and every other user on the connections of web pages:
+    /// what a page needs to know to stay right (a feature turned on or off) though its user may not read it.
+    PermissionAndWeb(Permission),
     /// The users holding the permission who may see the content, at its stored age rating when the event goes out.
     /// The others get `hidden`, if there is one, and so does everyone once the content is gone.
     Rated {
@@ -77,6 +87,7 @@ enum Job {
 struct Registered {
     user_id: i64,
     session_id: i64,
+    kind: Kind,
     frames: mpsc::Sender<Utf8Bytes>,
 }
 
@@ -134,7 +145,7 @@ impl Hub {
 
     /// Adds a connection: its id, and the frames to write to it. The queue ends once it is dropped.
     /// None when the user has [`MAX_CONNECTIONS_PER_USER`] open already.
-    pub fn register(&self, user_id: i64, session_id: i64) -> Option<(u64, mpsc::Receiver<Utf8Bytes>)> {
+    pub fn register(&self, user_id: i64, session_id: i64, kind: Kind) -> Option<(u64, mpsc::Receiver<Utf8Bytes>)> {
         let mut connections = self.connections();
         let open = connections
             .values()
@@ -150,6 +161,7 @@ impl Hub {
             Registered {
                 user_id,
                 session_id,
+                kind,
                 frames,
             },
         );
@@ -166,6 +178,11 @@ impl Hub {
             .retain(|_, connection| connection.session_id != session_id);
     }
 
+    /// Closes the connections of web pages, whoever's: the web UI is turned off.
+    pub fn disconnect_web(&self) {
+        self.connections().retain(|_, connection| connection.kind != Kind::Web);
+    }
+
     /// Closes every connection of the user.
     pub fn disconnect_user(&self, user_id: i64) {
         self.connections().retain(|_, connection| connection.user_id != user_id);
@@ -179,6 +196,8 @@ impl Hub {
 /// The events of some users, in order. Nobody is in two of them for the same job.
 struct Outgoing {
     users: HashSet<i64>,
+    /// The connections that get them: all of the users' when `None`.
+    only: Option<Kind>,
     notifications: Vec<Notification>,
 }
 
@@ -208,9 +227,14 @@ async fn work(inner: Weak<Inner>, mut jobs: mpsc::UnboundedReceiver<Job>, db: Da
         .await;
         match loaded {
             Ok(Ok(outgoing)) => {
-                for Outgoing { users, notifications } in outgoing {
+                for Outgoing {
+                    users,
+                    only,
+                    notifications,
+                } in outgoing
+                {
                     for notification in notifications {
-                        send(&inner, &users, &notification);
+                        send(&inner, &users, only, &notification);
                     }
                 }
             }
@@ -231,7 +255,7 @@ fn job_kind(job: &Job) -> NotificationType {
 }
 
 /// Serialized once, handed to the connections of its users without waiting for them to be written.
-fn send(inner: &Inner, users: &HashSet<i64>, notification: &Notification) {
+fn send(inner: &Inner, users: &HashSet<i64>, only: Option<Kind>, notification: &Notification) {
     if users.is_empty() {
         return;
     }
@@ -245,7 +269,7 @@ fn send(inner: &Inner, users: &HashSet<i64>, notification: &Notification) {
     };
     let mut count = 0;
     inner.connections.lock().unwrap().retain(|id, connection| {
-        if !users.contains(&connection.user_id) {
+        if !users.contains(&connection.user_id) || only.is_some_and(|kind| kind != connection.kind) {
             return true;
         }
         match connection.frames.try_send(frame.clone()) {
@@ -344,6 +368,7 @@ fn per_visibility(
     for (visibility, users) in by_visibility(connection, features, &readers)? {
         outgoing.push(Outgoing {
             users,
+            only: None,
             notifications: events(connection, visibility)?,
         });
     }
@@ -364,6 +389,22 @@ fn resolve_send(
             .select(users::id)
             .load(connection)?,
         Audience::Permission(permission) => holding(connection, permission, users)?,
+        Audience::PermissionAndWeb(permission) => {
+            let holders = holding(connection, permission, users)?;
+            let others = users.iter().copied().filter(|user| !holders.contains(user)).collect();
+            return Ok(vec![
+                Outgoing {
+                    users: holders.into_iter().collect(),
+                    only: None,
+                    notifications: vec![notification.clone()],
+                },
+                Outgoing {
+                    users: others,
+                    only: Some(Kind::Web),
+                    notifications: vec![notification],
+                },
+            ]);
+        }
         Audience::Rated {
             permission,
             content,
@@ -382,6 +423,7 @@ fn resolve_send(
     };
     Ok(vec![Outgoing {
         users: users.into_iter().collect(),
+        only: None,
         notifications: vec![notification],
     }])
 }

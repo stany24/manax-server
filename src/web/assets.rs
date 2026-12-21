@@ -1,4 +1,4 @@
-//! The files the pages load, embedded in the binary: the stylesheet, the reader's script and the vendored htmx (its licence is
+//! The files the pages load, embedded in the binary: the stylesheet, the reader's and the live updates' scripts and the vendored htmx (its licence is
 //! `static/htmx-LICENSE`). They are served under a path that carries a version taken from their content, so a browser
 //! may keep them for good and a new build is fetched anew.
 
@@ -18,8 +18,9 @@ struct Asset {
 const CSS: &str = "app.css";
 const HTMX: &str = "htmx-2.0.11.min.js";
 const READER: &str = "reader.js";
+const LIVE: &str = "live.js";
 
-const ASSETS: [Asset; 3] = [
+const ASSETS: [Asset; 4] = [
     Asset {
         name: CSS,
         content_type: "text/css; charset=utf-8",
@@ -34,6 +35,11 @@ const ASSETS: [Asset; 3] = [
         name: READER,
         content_type: "text/javascript; charset=utf-8",
         bytes: include_bytes!("static/reader.js"),
+    },
+    Asset {
+        name: LIVE,
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("static/live.js"),
     },
 ];
 
@@ -59,10 +65,22 @@ fn url(name: &str) -> String {
     format!("/web/static/{}/{name}", version())
 }
 
-/// Where the stylesheet, htmx and the reader are served.
-pub fn urls() -> &'static (String, String, String) {
-    static URLS: OnceLock<(String, String, String)> = OnceLock::new();
-    URLS.get_or_init(|| (url(CSS), url(HTMX), url(READER)))
+/// Where the stylesheet, htmx and the scripts are served.
+pub struct Urls {
+    pub css: String,
+    pub htmx: String,
+    pub reader: String,
+    pub live: String,
+}
+
+pub fn urls() -> &'static Urls {
+    static URLS: OnceLock<Urls> = OnceLock::new();
+    URLS.get_or_init(|| Urls {
+        css: url(CSS),
+        htmx: url(HTMX),
+        reader: url(READER),
+        live: url(LIVE),
+    })
 }
 
 pub async fn serve(Path((requested, name)): Path<(String, String)>) -> Response {

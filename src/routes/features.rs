@@ -118,10 +118,15 @@ async fn set(state: AppState, caller: Caller, wanted: Vec<Feature>) -> ApiResult
                 );
             }
             for feature in changed {
+                // The pages are told too: what they show depends on the features, whoever the user.
                 state.hub.notify(
-                    Audience::Permission(Permission::ReadFeatures),
+                    Audience::PermissionAndWeb(Permission::ReadFeatures),
                     Notification::FeatureModified(feature),
                 );
+                // Off, the pages are gone: their next request is 404, and no socket is kept for them.
+                if feature.key == FeatureType::WebUi && !feature.value {
+                    state.hub.disconnect_web();
+                }
             }
             Ok(())
         })

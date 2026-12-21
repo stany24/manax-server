@@ -1,5 +1,6 @@
 /* The "Ink" style of the client (manax-client: ui/theme.slint for the sizes, src/theme.rs for the colours of each
-   scheme, those of the accent worked out from its default one). */
+   scheme, those of the accent worked out from its default one). `ui.js` sets those of another accent, and the series
+   previews chosen in the settings. */
 
 @font-face {
   font-family: "Inter";
@@ -36,6 +37,9 @@
   --danger: light-dark(#b81d2c, #ff7b7f);
   --warning: light-dark(#855100, #f0b03f);
   --success: light-dark(#146c43, #4cc38a);
+  /* Of the series previews: the width chosen, and the most lines of a title. */
+  --preview-width: 130px;
+  --title-lines: 2;
   --shadow: #00000080;
   --scrim: #000000a0;
 
@@ -467,6 +471,7 @@ select {
 
 input[type="text"],
 input[type="password"],
+input[type="number"],
 .search,
 .select select {
   height: var(--control-height);
@@ -476,7 +481,8 @@ input[type="password"],
 }
 
 input[type="text"],
-input[type="password"] {
+input[type="password"],
+input[type="number"] {
   width: 100%;
   padding: 0 12px;
 }
@@ -488,6 +494,7 @@ input::placeholder {
 
 input[type="text"]:focus,
 input[type="password"]:focus,
+input[type="number"]:focus,
 .search:focus-within,
 .select select:focus-visible {
   outline: none;
@@ -684,7 +691,7 @@ progress::-moz-progress-bar {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(117px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(0.9 * var(--preview-width), 100%), 1fr));
   gap: 18px 14px;
 }
 
@@ -726,8 +733,8 @@ progress::-moz-progress-bar {
   border-radius: inherit;
 }
 
-.poster-card:hover .cover,
-.poster-card:focus-visible .cover {
+a.poster-card:hover .cover,
+a.poster-card:focus-visible .cover {
   transform: translateY(-3px);
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -801,6 +808,58 @@ progress::-moz-progress-bar {
   margin-top: 1px;
   font-size: var(--text-small);
   color: var(--muted);
+}
+
+.preview {
+  position: relative;
+  isolation: isolate;
+  transition: transform 120ms ease-out;
+}
+
+.caption {
+  display: grid;
+}
+
+.preview .card-title {
+  -webkit-line-clamp: var(--title-lines);
+  line-clamp: var(--title-lines);
+}
+
+:root[data-chapter-count="off"] .preview .card-meta {
+  display: none;
+}
+
+/* The texts over the bottom of the cover, in the same colours whatever the cover and the scheme. */
+:root[data-titles="over"] .preview .cover {
+  margin-bottom: 0;
+  transform: none;
+}
+
+:root[data-titles="over"] .preview .caption {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  max-height: 100%;
+  padding: 24px 8px 8px;
+  overflow: hidden;
+  border-radius: 0 0 var(--radius) var(--radius);
+  background: linear-gradient(180deg, #00000000 0%, #000000b0 40%, #000000e6 100%);
+  color: #fff;
+}
+
+:root[data-titles="over"] .preview .card-meta {
+  color: #d0d0d0;
+}
+
+/* The whole card rises, not its cover alone; the progress stays over the caption. */
+:root[data-titles="over"] a.preview:hover,
+:root[data-titles="over"] a.preview:focus-visible {
+  transform: translateY(-3px);
+}
+
+:root[data-titles="over"] .preview progress {
+  z-index: 1;
 }
 
 /* ---- home ---- */
@@ -1563,6 +1622,114 @@ progress::-moz-progress-bar {
   font-variant-numeric: tabular-nums;
 }
 
+/* ---- the settings of the look ---- */
+
+.settings {
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+.settings > .column {
+  display: grid;
+  gap: 16px;
+}
+
+/* The gap of the card is enough. */
+.page.settings > section > h2 {
+  margin-bottom: 0;
+}
+
+.settings .card,
+.previews .column {
+  display: grid;
+  gap: 8px;
+}
+
+.previews {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.previews .column {
+  flex: 1 1 170px;
+}
+
+.sample {
+  flex: none;
+  width: var(--preview-width);
+  max-width: 100%;
+}
+
+.settings input[type="color"] {
+  width: 100%;
+  height: 56px;
+  padding: 4px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  background: var(--field);
+  cursor: pointer;
+}
+
+.settings ::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.settings ::-webkit-color-swatch {
+  border: 0;
+  border-radius: var(--radius-small);
+}
+
+.settings ::-moz-color-swatch {
+  border: 0;
+  border-radius: var(--radius-small);
+}
+
+.accents {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.accents button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-small);
+  background: none;
+  cursor: pointer;
+}
+
+.accents button[aria-pressed="true"] {
+  border: 3px solid var(--foreground);
+}
+
+.accents svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
 /* ---- signing in ---- */
 
 .welcome {
@@ -1720,8 +1887,8 @@ progress::-moz-progress-bar {
   }
 
   .sidebar nav a {
+    flex: 0 1 44px;
     justify-content: center;
-    width: 44px;
     height: 40px;
     padding: 0;
   }
@@ -1866,8 +2033,16 @@ progress::-moz-progress-bar {
   }
 }
 
+/* The home entry is enough where the navigation needs the room. */
+@media (max-width: 28rem) {
+  .brand {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .cover {
+  .cover,
+  .preview {
     transition: none;
   }
 }

@@ -26,6 +26,8 @@
     {% if who.ranks || who.stats %}<p class="nav-heading">{{ lang.t("Manage") }}</p>{% endif %}
     {% if who.ranks %}<a href="/web/ranks" data-section="ranks"{% if section == "ranks" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg><span>{{ lang.t("Ranks") }}</span></a>{% endif %}
     {% if who.stats %}<a href="/web/stats" data-section="stats"{% if section == "stats" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-bars"/></svg><span>{{ lang.t("Statistics") }}</span></a>{% endif %}
+    <p class="nav-heading">{{ lang.t("Settings") }}</p>
+    <a href="/web/settings" data-section="settings"{% if section == "settings" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span>{{ lang.t("UI settings") }}</span></a>
   </nav>
   <div class="account">
     <details class="drop">

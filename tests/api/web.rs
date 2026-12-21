@@ -1239,7 +1239,7 @@ async fn the_covers_show_what_is_left_to_read() {
 
     let page = browser.get("/web/series").await.text();
     let card = |serie: i64| {
-        let start = format!(r#"<a class="poster-card" href="/web/series/{serie}">"#);
+        let start = format!(r#"<a class="poster-card preview" href="/web/series/{serie}">"#);
         page.split(&start).nth(1).unwrap().split("</a>").next().unwrap()
     };
     assert!(card(going).contains("</span>2</span>") && card(going).contains(r#"<progress max="3" value="1""#));
@@ -2034,7 +2034,7 @@ async fn the_navigation_offers_the_pages_of_the_user_their_feature_and_permissio
     assert!(home.contains(r#"data-section="home" aria-current="page""#));
     let ranks = all.get("/web/ranks").await.text();
     assert!(ranks.contains(r#"data-section="ranks" aria-current="page""#));
-    assert_eq!(ranks.matches("data-section=").count(), 4);
+    assert_eq!(ranks.matches("data-section=").count(), 5);
     // Refusals carry the navigation too.
     let missing = all.get("/web/nowhere").await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
@@ -2254,4 +2254,34 @@ async fn the_stats_page_shows_the_figures_of_the_api() {
     let refused = bare.get("/web/stats").await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
     assert!(is_page(&refused));
+}
+
+#[tokio::test]
+async fn the_settings_page_is_open_to_every_signed_in_user() {
+    let server = Server::with_web().await;
+    let unsigned = Browser::new(&server).get("/web/settings").await;
+    assert_eq!(unsigned.status, StatusCode::SEE_OTHER);
+    assert_eq!(unsigned.header("location"), "/web/login?next=%2Fweb%2Fsettings");
+
+    // No permission is asked: the browser keeps the choices.
+    let (bare, _) = own(&server, "bare", "Everyone", &[]).await;
+    let page = bare.get("/web/settings").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(is_page(&page));
+    let text = page.text();
+    assert!(
+        text.contains(r#"data-section="settings" aria-current="page""#),
+        "{text}"
+    );
+    assert_eq!(text.matches("data-accent=\"#").count(), 8);
+    for setting in [
+        "previewWidth",
+        "previewTitleLines",
+        "previewChapterCount",
+        "previewTitleOverCover",
+    ] {
+        assert!(text.contains(&format!(r#"data-setting="{setting}""#)), "{setting}");
+    }
+    // The policy lets no `style` attribute through.
+    assert!(!text.contains("style=\""));
 }

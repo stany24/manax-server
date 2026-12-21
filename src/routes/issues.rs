@@ -70,7 +70,7 @@ fn read_access(caller: &Caller, state: &AppState, feature: FeatureType) -> ApiRe
     path = "/api/issues/chapters/automatic",
     operation_id = "issues_automatic_chapters",
     tag = "issues",
-    description = "automatic_chapters",
+    description = "The problems the server found in the chapters the caller may see, by chapter.",
     responses((status = 200, body = Vec<IssueChapterAutomaticDto>)),
     security(("bearer" = [])),
 )]
@@ -113,7 +113,7 @@ async fn automatic_chapters(
     path = "/api/issues/series/automatic",
     operation_id = "issues_automatic_series",
     tag = "issues",
-    description = "automatic_series",
+    description = "The problems the server found in the series the caller may see, by serie.",
     responses((status = 200, body = Vec<IssueSerieAutomaticDto>)),
     security(("bearer" = [])),
 )]
@@ -155,7 +155,7 @@ async fn automatic_series(
     path = "/api/issues/chapters/reported",
     operation_id = "issues_reported_chapters",
     tag = "issues",
-    description = "reported_chapters",
+    description = "The problems users reported on the chapters the caller may see, oldest first.",
     responses((status = 200, body = Vec<IssueChapterReportedDto>)),
     security(("bearer" = [])),
 )]
@@ -201,7 +201,7 @@ async fn reported_chapters(
     path = "/api/issues/series/reported",
     operation_id = "issues_reported_series",
     tag = "issues",
-    description = "reported_series",
+    description = "The problems users reported on the series the caller may see, oldest first.",
     responses((status = 200, body = Vec<IssueSerieReportedDto>)),
     security(("bearer" = [])),
 )]
@@ -244,7 +244,7 @@ async fn reported_series(State(state): State<AppState>, caller: Caller) -> ApiRe
     path = "/api/issues/chapters/reported/types",
     operation_id = "issues_chapter_types",
     tag = "issues",
-    description = "chapter_types",
+    description = "The problems a user may report on a chapter.",
     responses((status = 200, body = Vec<IssueReportedTypeDto>)),
     security(("bearer" = [])),
 )]
@@ -271,7 +271,7 @@ async fn chapter_types(State(state): State<AppState>, caller: Caller) -> ApiResu
     path = "/api/issues/series/reported/types",
     operation_id = "issues_serie_types",
     tag = "issues",
-    description = "serie_types",
+    description = "The problems a user may report on a serie.",
     responses((status = 200, body = Vec<IssueReportedTypeDto>)),
     security(("bearer" = [])),
 )]
@@ -302,7 +302,7 @@ async fn serie_types(State(state): State<AppState>, caller: Caller) -> ApiResult
     tag = "issues",
     description = "Returns the id of the report. 404 for a chapter hidden from the caller or a type that does not exist, 409 when the caller reported this problem on this chapter already.",
     request_body = IssueChapterReportedCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn report_chapter(
@@ -390,7 +390,7 @@ async fn report_chapter(
     tag = "issues",
     description = "Returns the id of the report. 404 for a serie hidden from the caller or a type that does not exist, 409 when the caller reported this problem on this serie already.",
     request_body = IssueSerieReportedCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn report_serie(

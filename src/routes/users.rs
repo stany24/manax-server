@@ -103,7 +103,7 @@ fn refused_role() -> ApiError {
     path = "/api/users",
     operation_id = "users_user_ids",
     tag = "users",
-    description = "user_ids",
+    description = "The ids of every user.",
     responses((status = 200, body = Vec<i64>)),
     security(("bearer" = [])),
 )]
@@ -127,7 +127,7 @@ async fn user_ids(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
     path = "/api/users/{id}",
     operation_id = "users_user",
     tag = "users",
-    description = "user",
+    description = "404 for an unknown user.",
     params(("id" = i64, Path)),
     responses((status = 200, body = UserDto)),
     security(("bearer" = [])),
@@ -146,7 +146,7 @@ async fn user(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
     tag = "users",
     description = "Answers the id of the new user, who gets the default permissions of their role.",
     request_body = UserCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn create(
@@ -233,7 +233,7 @@ async fn create(
     description = "The username, role and, while the age rating feature is on, age rating. A new age rating drops the user's access tokens.",
     params(("id" = i64, Path)),
     request_body = UserUpdateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn update(
@@ -354,7 +354,7 @@ async fn reset_password(
     path = "/api/users/{id}",
     operation_id = "users_delete",
     tag = "users",
-    description = "delete",
+    description = "Their sessions end. 403 for the caller's own account, or a user of a role they do not manage.",
     params(("id" = i64, Path)),
     responses((status = 204)),
     security(("bearer" = [])),
@@ -399,7 +399,7 @@ async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
     path = "/api/users/{id}/permissions",
     operation_id = "users_user_permissions",
     tag = "users",
-    description = "user_permissions",
+    description = "404 for an unknown user.",
     params(("id" = i64, Path)),
     responses((status = 200, body = Vec<Permission>)),
     security(("bearer" = [])),
@@ -425,7 +425,7 @@ async fn user_permissions(
     path = "/api/me/permissions",
     operation_id = "users_my_permissions",
     tag = "users",
-    description = "my_permissions",
+    description = "The caller's own permissions.",
     responses((status = 200, body = Vec<Permission>)),
     security(("bearer" = [])),
 )]
@@ -449,7 +449,7 @@ async fn my_permissions(State(state): State<AppState>, caller: Caller) -> ApiRes
     description = "Replaces the permissions of a user. `WritePermissions` is never given this way. The user's access tokens are dropped, so their next request refreshes them with the new permissions.",
     params(("id" = i64, Path)),
     request_body = Vec<i32>,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn set_permissions(

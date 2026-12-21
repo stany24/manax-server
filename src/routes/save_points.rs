@@ -55,7 +55,7 @@ impl SavePoint {
     path = "/api/save-points",
     operation_id = "save_points_list",
     tag = "save_points",
-    description = "list",
+    description = "The ids of the save points. The owner alone.",
     responses((status = 200, body = Vec<i64>)),
     security(("bearer" = [])),
 )]
@@ -78,7 +78,7 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     path = "/api/save-points/{id}",
     operation_id = "save_points_read",
     tag = "save_points",
-    description = "read",
+    description = "The owner alone. 404 for an unknown save point.",
     params(("id" = i64, Path)),
     responses((status = 200, body = SavePointDto)),
     security(("bearer" = [])),
@@ -149,7 +149,7 @@ async fn deletion_preview(
     tag = "save_points",
     description = "Starts moving the series of the save point to the others, after which it is deleted. A 202 means started: the progress and the outcome are notified. 400 with the reason when refused, 409 while another deletion runs.",
     params(("id" = i64, Path)),
-    responses((status = 204)),
+    responses((status = 202)),
     security(("bearer" = [])),
 )]
 async fn delete(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
@@ -256,7 +256,7 @@ async fn check_deletion(state: &AppState, id: i64, measure_refused: bool) -> Api
     tag = "save_points",
     description = "400 when the folder does not exist or the path is relative (it would depend on the server's working folder), 409 when it is a save point already or lies inside or around one.",
     request_body = SavePointCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn create(

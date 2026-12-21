@@ -192,7 +192,7 @@ fn trade(
     path = "/api/auth/refresh",
     operation_id = "auth_refresh",
     tag = "auth",
-    description = "refresh",
+    description = "Trades a refresh token for a new pair and the user. 401 `InvalidToken` when it is refused; one presented a second time ends its session.",
     request_body = TokenRefreshRequestDto,
     responses((status = 200, body = UserLoginResultDto)),
 )]

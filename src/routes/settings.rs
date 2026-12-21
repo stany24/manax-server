@@ -21,7 +21,7 @@ pub fn routes() -> Router<AppState> {
     path = "/api/settings",
     operation_id = "settings_read",
     tag = "settings",
-    description = "read",
+    description = "What uploads must match, for uploaders too.",
     responses((status = 200, body = SettingsDataDto)),
     security(("bearer" = [])),
 )]
@@ -39,7 +39,7 @@ async fn read(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<S
     path = "/api/settings",
     operation_id = "settings_write",
     tag = "settings",
-    description = "write",
+    description = "Replaces them all, then checks what is stored against them again. 400 `InvalidSettings` for a value out of its bounds.",
     request_body = SettingsDataDto,
     responses((status = 200)),
     security(("bearer" = [])),

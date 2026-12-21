@@ -84,7 +84,7 @@ fn existing_rating(connection: &mut SqliteConnection, rating: Option<i64>) -> Qu
     path = "/api/libraries",
     operation_id = "libraries_list",
     tag = "libraries",
-    description = "list",
+    description = "The ids of the libraries the caller may see.",
     responses((status = 200, body = Vec<i64>)),
     security(("bearer" = [])),
 )]
@@ -108,7 +108,7 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     path = "/api/libraries/{id}",
     operation_id = "libraries_read",
     tag = "libraries",
-    description = "read",
+    description = "404 for a library hidden from the caller.",
     params(("id" = i64, Path)),
     responses((status = 200, body = LibraryDto)),
     security(("bearer" = [])),
@@ -131,7 +131,7 @@ async fn read(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
     tag = "libraries",
     description = "Returns the id of the new library. 400 for a blank name, 409 when another library has it.",
     request_body = LibraryCreateDto,
-    responses((status = 200)),
+    responses((status = 201, body = i64)),
     security(("bearer" = [])),
 )]
 async fn create(
@@ -196,7 +196,7 @@ async fn create(
     description = "400 for a blank name, 404 for a library hidden from the caller, 409 when another library has the name.",
     params(("id" = i64, Path)),
     request_body = LibraryUpdateDto,
-    responses((status = 204)),
+    responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn update(

@@ -1,5 +1,5 @@
 <h1 class="visually-hidden">{{ lang.t("Series") }}</h1>
-<span hidden data-live="series images chapters libraries tags persons"></span>
+{% include "live.html" %}
 {% let tabs_label = lang.t("Library") %}{% include "tabs.html" %}
 <div class="page">
 <form class="filters" method="get" action="/web/series" hx-get="/web/series" hx-target="#results" hx-swap="innerHTML" hx-push-url="true" hx-trigger="submit, change, keyup changed delay:300ms from:find [name=q]">

@@ -512,6 +512,32 @@ async fn series_sort_by_what_the_reader_asks() {
 }
 
 #[tokio::test]
+async fn titles_ignore_the_case_of_accented_letters_and_ties_follow_the_order() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    for title in ["Été", "écran", "École", "same", "Same"] {
+        server.add_serie(title, None).await;
+    }
+    let titles = async |order: &str| {
+        server
+            .feed(
+                &format!("/opds/v1.2/series?sort=title&order={order}"),
+                "owner",
+                ATOM_ACQUISITION,
+            )
+            .await
+            .titles()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let mut expected = ["same", "Same", "École", "écran", "Été"];
+    assert_eq!(titles("asc").await, expected);
+    expected.reverse();
+    assert_eq!(titles("desc").await, expected, "the same list from its end");
+}
+
+#[tokio::test]
 async fn search_and_filters_narrow_the_series_and_keep_to_the_next_pages() {
     let server = Server::start().await;
     server.sign_in("owner", PASSWORD).await;

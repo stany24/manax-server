@@ -7,6 +7,7 @@ use axum::response::Response;
 use manax_library::dto::permission::Permission;
 
 use super::lang::Lang;
+use super::live::{Live, Part};
 use super::request::Ctx;
 use super::session::WebUser;
 use super::{WebError, Who};
@@ -17,6 +18,7 @@ use crate::state::AppState;
 #[template(path = "stats.html")]
 struct Stats {
     lang: Lang,
+    live: Live,
     stats: manax_library::dto::stats::UserStatsDto,
     /// The series of the rank given most, the full length of a bar.
     most_ranked: i32,
@@ -37,6 +39,7 @@ pub async fn page(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
     let most_ranked = stats.ranks.iter().map(|item| item.count).max().unwrap_or(0);
     let page = Stats {
         lang,
+        live: Live::of(&[Part::Stats]),
         stats,
         most_ranked,
     };

@@ -1,5 +1,5 @@
 //! The series pages of the web UI: the lists with their search and filters, the serie page, and the posters and banners
-//! it shows. Every page reads through what the API reads through (`load_series`, `serie_search::filtered`, the
+//! it shows. Every page reads through what the API reads through (`load_series`, `serie_search::page`, the
 //! visibility of the caller), and a part needs its permission and its feature as the API route of it does: without
 //! one the part is left out, not refused.
 
@@ -19,61 +19,48 @@ use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieRelationType, Status};
 
 use super::lang::Lang;
-use super::request::{Ctx, query_pairs};
-use super::session::{WebUser, encode};
+use super::live::{Live, Part};
+use super::request::Ctx;
+use super::session::WebUser;
 use super::{Tab, WebError, Who, html, part};
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
+use crate::query;
 use crate::routes::reads::{progress_of, unsigned};
-use crate::routes::serie_search::filtered;
+use crate::routes::serie_search::{self, Order, OrderKey, Wanted};
 use crate::routes::series::{Image, image};
-use crate::schema::{chapters, libraries, person_roles, persons, ranks, reads, series, tags, user_ranks, volumes};
-use crate::serie::load_series;
+use crate::schema::{chapters, libraries, person_roles, persons, ranks, reads, tags, user_ranks, volumes};
+use crate::serie::{load_series, person_name};
 use crate::state::AppState;
 use crate::visibility::{ReadContext, Visibility, visible_libraries, visible_tags};
 
 /// Series on a page of a list.
 pub const PAGE_SIZE: usize = 24;
 
-/// How a list is ordered, as the client's sort buttons: by name, by the date of the last change, by the date of
-/// creation, by the number of chapters.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Sort {
-    #[default]
-    Name,
-    Updated,
-    Created,
-    Chapters,
+/// How a list may be ordered, as the client's sort buttons.
+const SORTS: [OrderKey; 4] = [
+    OrderKey::Title,
+    OrderKey::Updated,
+    OrderKey::Created,
+    OrderKey::Chapters,
+];
+
+/// The name of an order in the address of a list.
+fn sort_key(sort: OrderKey) -> &'static str {
+    match sort {
+        OrderKey::Title => "name",
+        OrderKey::Updated => "updated",
+        OrderKey::Created => "created",
+        OrderKey::Chapters => "chapters",
+    }
 }
 
-impl Sort {
-    const ALL: [Self; 4] = [Self::Name, Self::Updated, Self::Created, Self::Chapters];
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Name => "name",
-            Self::Updated => "updated",
-            Self::Created => "created",
-            Self::Chapters => "chapters",
-        }
-    }
-
-    fn label(self, lang: Lang) -> &'static str {
-        match self {
-            Self::Name => lang.t("Name"),
-            Self::Updated => lang.t("Last updated"),
-            Self::Created => lang.t("Date added"),
-            Self::Chapters => lang.t("Chapter count"),
-        }
-    }
-
-    fn parse(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|sort| sort.key() == key)
-    }
-
-    /// Names read from A to Z, the rest from the most to the least.
-    fn natural_descending(self) -> bool {
-        self != Self::Name
+fn sort_label(lang: Lang, sort: OrderKey) -> &'static str {
+    match sort {
+        OrderKey::Title => lang.t("Name"),
+        OrderKey::Updated => lang.t("Last updated"),
+        OrderKey::Created => lang.t("Date added"),
+        OrderKey::Chapters => lang.t("Chapter count"),
     }
 }
 
@@ -84,7 +71,7 @@ pub struct Listing {
     pub library: Option<i64>,
     pub tags: Vec<i64>,
     pub persons: Vec<i64>,
-    pub sort: Sort,
+    pub sort: OrderKey,
     pub descending: bool,
     /// From 1.
     pub page: usize,
@@ -97,13 +84,18 @@ impl Listing {
             ..Self::default()
         };
         let mut order = None;
-        for (key, value) in query_pairs(raw.unwrap_or_default()) {
+        for (key, value) in query::pairs(raw.unwrap_or_default()) {
             match key.as_str() {
                 "q" => listing.query = value.trim().chars().take(200).collect(),
                 "library" => listing.library = value.parse().ok(),
                 "tag" => listing.tags.extend(value.parse::<i64>().ok()),
                 "person" => listing.persons.extend(value.parse::<i64>().ok()),
-                "sort" => listing.sort = Sort::parse(&value).unwrap_or_default(),
+                "sort" => {
+                    listing.sort = SORTS
+                        .into_iter()
+                        .find(|sort| sort_key(*sort) == value)
+                        .unwrap_or_default()
+                }
                 "order" => order = Some(value == "desc"),
                 "page" => listing.page = value.parse().ok().filter(|page| *page > 0).unwrap_or(1),
                 _ => {}
@@ -113,15 +105,16 @@ impl Listing {
         listing.tags.dedup();
         listing.persons.sort_unstable();
         listing.persons.dedup();
-        listing.descending = order.unwrap_or_else(|| listing.sort.natural_descending());
+        // Names read from A to Z, the rest from the most to the least.
+        listing.descending = order.unwrap_or(listing.sort != OrderKey::Title);
         listing
     }
 
     /// The address of a page of this list.
     pub fn link(&self, page: usize) -> String {
-        let mut link = format!("/web/series?sort={}&order={}", self.sort.key(), self.order());
+        let mut link = format!("/web/series?sort={}&order={}", sort_key(self.sort), self.order());
         if !self.query.is_empty() {
-            link.push_str(&format!("&q={}", encode(&self.query)));
+            link.push_str(&format!("&q={}", query::encode(&self.query)));
         }
         if let Some(library) = self.library {
             link.push_str(&format!("&library={library}"));
@@ -296,64 +289,19 @@ pub(super) fn tag_labels(
         .collect())
 }
 
-/// The ids of the page, and how many series the list has. Sorted as asked, ties by id.
-fn page_of(
+/// The first series of a list of them all, the greatest first: what the home page shows.
+pub(super) fn first_by(
     connection: &mut SqliteConnection,
     caller: &Caller,
-    search: &Search,
-    listing: &Listing,
-) -> QueryResult<(Vec<i64>, usize)> {
-    let mut rows: Vec<(i64, String, DateTime<Utc>, DateTime<Utc>)> =
-        filtered(caller.visibility, search, caller.user_id())
-            .select((series::id, series::title, series::creation, series::last_modification))
-            .load(connection)?;
-    let counts: HashMap<i64, i64> = if listing.sort == Sort::Chapters {
-        chapters::table
-            .group_by(chapters::serie_id)
-            .select((chapters::serie_id, diesel::dsl::count_star()))
-            .load::<(i64, i64)>(connection)?
-            .into_iter()
-            .collect()
-    } else {
-        HashMap::new()
+    key: OrderKey,
+    count: i64,
+) -> QueryResult<Vec<i64>> {
+    let wanted = Wanted {
+        order: Order { key, descending: true },
+        count,
+        ..Wanted::default()
     };
-    rows.sort_by(|a, b| {
-        let order = match listing.sort {
-            Sort::Name => a.1.to_lowercase().cmp(&b.1.to_lowercase()),
-            Sort::Updated => a.3.cmp(&b.3),
-            Sort::Created => a.2.cmp(&b.2),
-            Sort::Chapters => counts
-                .get(&a.0)
-                .copied()
-                .unwrap_or(0)
-                .cmp(&counts.get(&b.0).copied().unwrap_or(0)),
-        };
-        order.then(a.0.cmp(&b.0))
-    });
-    if listing.descending {
-        rows.reverse();
-    }
-    let first = (listing.page - 1).saturating_mul(PAGE_SIZE);
-    let total = rows.len();
-    let ids = rows.into_iter().skip(first).take(PAGE_SIZE).map(|row| row.0).collect();
-    Ok((ids, total))
-}
-
-/// The newest changes first: what the home page shows.
-pub const LATEST: i64 = 20;
-
-pub fn latest(
-    connection: &mut SqliteConnection,
-    caller: &Caller,
-    context: &ReadContext,
-    reader: Option<i64>,
-) -> ApiResult<Vec<Card>> {
-    let ids: Vec<i64> = crate::visibility::visible_series(caller.visibility)
-        .order((series::last_modification.desc(), series::id.desc()))
-        .select(series::id)
-        .limit(LATEST)
-        .load(connection)?;
-    cards(connection, context, &ids, reader)
+    Ok(serie_search::page(connection, caller.visibility, caller.user_id(), &wanted)?.ids)
 }
 
 #[derive(Template)]
@@ -398,6 +346,7 @@ struct Choice {
 #[template(path = "series.html")]
 struct ListPage<'a> {
     lang: Lang,
+    live: Live,
     tabs: Vec<Tab>,
     listing: &'a Listing,
     results: &'a str,
@@ -423,7 +372,16 @@ pub async fn list(
         return Err(WebError(axum::http::StatusCode::FORBIDDEN));
     }
     let persons_on = may(&caller, &state, Permission::ReadPersons);
-    let search = listing.search(persons_on);
+    let wanted = Wanted {
+        search: listing.search(persons_on),
+        order: Order {
+            key: listing.sort,
+            descending: listing.descending,
+        },
+        first: i64::try_from((listing.page - 1).saturating_mul(PAGE_SIZE)).unwrap_or(i64::MAX),
+        count: PAGE_SIZE as i64,
+        ..Wanted::default()
+    };
     let context = caller.read_context(&state.features);
     let reader = progress_reader(&caller, &state);
     let more_target = ctx.target.as_deref().is_some_and(|id| id.starts_with("more-"));
@@ -437,8 +395,9 @@ pub async fn list(
         state
             .db
             .run(move |connection| -> Result<_, ApiError> {
-                let (ids, total) = page_of(connection, &caller, &search, &listing)?;
-                let shown = cards(connection, &context, &ids, reader)?;
+                let found = serie_search::page(connection, caller.visibility, caller.user_id(), &wanted)?;
+                let total = usize::try_from(found.total).unwrap_or(0);
+                let shown = cards(connection, &context, &found.ids, reader)?;
                 if more_target {
                     return Ok((shown, total, Vec::new(), Vec::new(), Vec::new()));
                 }
@@ -492,16 +451,17 @@ pub async fn list(
         lang.t("Series"),
         &ListPage {
             lang,
+            live: Live::of(&[Part::LibraryTabs, Part::TagChoice, Part::PersonChips, Part::Cards]),
             tabs: library_tabs(lang, libraries, &Shown::List(listing.library)),
             listing: &listing,
             results: &rendered,
             tags: &tag_picks,
             chosen_tags,
-            sorts: Sort::ALL
+            sorts: SORTS
                 .into_iter()
                 .map(|sort| Choice {
-                    key: sort.key(),
-                    label: sort.label(lang),
+                    key: sort_key(sort),
+                    label: sort_label(lang, sort),
                     selected: sort == listing.sort,
                 })
                 .collect(),
@@ -546,15 +506,6 @@ fn named(found: Vec<(i64, String)>, chosen: &[i64]) -> Vec<Pick> {
             name,
         })
         .collect()
-}
-
-/// A person as people name them: the pseudonym, else the first and last names.
-fn person_name(first: &str, last: &str, pseudonym: &str) -> String {
-    if pseudonym.trim().is_empty() {
-        format!("{first} {last}").trim().to_owned()
-    } else {
-        pseudonym.trim().to_owned()
-    }
 }
 
 pub(super) fn person_names(connection: &mut SqliteConnection, ids: &[i64]) -> QueryResult<Vec<(i64, String)>> {
@@ -825,6 +776,7 @@ impl Panel {
 #[template(path = "serie.html")]
 struct SeriePage {
     lang: Lang,
+    live: Live,
     id: i64,
     title: String,
     description: String,
@@ -1005,6 +957,7 @@ pub async fn serie(
             let (related, similar) = linked.into_iter().partition(|link| link.relation.is_some());
             Ok(Some(SeriePage {
                 lang,
+                live: Live::of(&[Part::Serie, Part::ChapterList]).about(id),
                 id,
                 title: serie.title,
                 description: serie.description,
@@ -1030,7 +983,7 @@ pub async fn serie(
         })
         .await?;
     let mut page = page.ok_or(WebError(axum::http::StatusCode::NOT_FOUND))?;
-    let asked = query_pairs(raw.as_deref().unwrap_or_default())
+    let asked = query::pairs(raw.as_deref().unwrap_or_default())
         .into_iter()
         .find_map(|(key, value)| (key == "tab").then_some(value));
     page.open(asked.as_deref());

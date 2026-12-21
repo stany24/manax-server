@@ -8,25 +8,29 @@ use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 
 use super::lang::Lang;
+use super::live::{Live, Part};
 use super::request::Ctx;
 use super::series::{
-    Card, Shown, TagLabel, latest, library_names, library_tabs, may, person_names, progress_reader, tag_labels,
+    Card, Shown, TagLabel, cards, first_by, library_names, library_tabs, may, person_names, progress_reader, tag_labels,
 };
 use super::session::WebUser;
 use super::{Tab, WebError, Who};
 use crate::auth::Caller;
 use crate::error::ApiError;
 use crate::routes::reads::continue_reading_of;
-use crate::schema::series;
+use crate::routes::serie_search::OrderKey;
 use crate::serie::load_series;
 use crate::state::AppState;
-use crate::visibility::{ReadContext, visible_series};
+use crate::visibility::ReadContext;
 
 /// Series shown under "continue reading", as the API's default count.
 const CONTINUE_READING: usize = 20;
 
 /// Series added last that take turns at the top, as in the client.
 const FEATURED: i64 = 10;
+
+/// Series shown under "latest updated".
+const LATEST: i64 = 20;
 
 struct Featured {
     id: i64,
@@ -51,6 +55,7 @@ struct Reading {
 #[template(path = "home.html")]
 struct Home {
     lang: Lang,
+    live: Live,
     /// A user with no `ReadSeries` sees nothing to read.
     series_allowed: bool,
     tabs: Vec<Tab>,
@@ -63,11 +68,13 @@ struct Home {
 
 pub async fn home(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Result<Response, WebError> {
     let lang = ctx.lang;
+    let live = Live::of(&[Part::LibraryTabs, Part::Featured, Part::ContinueReading, Part::Cards]);
     let who = Who::of(&user, &state);
     let caller = user.caller;
     if caller.allow(&state.features, Permission::ReadSeries).is_err() {
         let page = Home {
             lang,
+            live,
             series_allowed: false,
             tabs: Vec::new(),
             featured: Vec::new(),
@@ -109,16 +116,18 @@ pub async fn home(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
                     });
                 }
             }
+            let latest = first_by(connection, &caller, OrderKey::Updated, LATEST)?;
             Ok((
                 library_names(connection, &caller, libraries_on)?,
                 featured(connection, &caller, &context, tags_on, persons_on)?,
                 reading,
-                latest(connection, &caller, &context, reader)?,
+                cards(connection, &context, &latest, reader)?,
             ))
         })
         .await?;
     let page = Home {
         lang,
+        live,
         series_allowed: true,
         tabs: library_tabs(lang, libraries, &Shown::Home),
         featured,
@@ -137,11 +146,7 @@ fn featured(
     tags: bool,
     persons: bool,
 ) -> QueryResult<Vec<Featured>> {
-    let ids: Vec<i64> = visible_series(caller.visibility)
-        .order((series::creation.desc(), series::id.desc()))
-        .select(series::id)
-        .limit(FEATURED)
-        .load(connection)?;
+    let ids = first_by(connection, caller, OrderKey::Created, FEATURED)?;
     let mut found = load_series(connection, context, &ids)?;
     found.sort_by_key(|serie| ids.iter().position(|id| *id == serie.id));
     found

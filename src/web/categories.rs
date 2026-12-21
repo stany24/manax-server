@@ -1,5 +1,6 @@
 //! The user's categories: their own, in their order, with their series (hidden ones left out, as in the API). Read
-//! only. No push event is sent for categories, so the page is not live.
+//! only. No push event is sent for
+//! categories: the page is live for the series on it, not for the categories themselves.
 
 use askama::Template;
 use axum::extract::{RawQuery, State};
@@ -8,11 +9,13 @@ use axum::response::Response;
 use manax_library::dto::permission::Permission;
 
 use super::lang::Lang;
-use super::request::{Ctx, query_pairs};
+use super::live::{Live, Part};
+use super::request::Ctx;
 use super::series::{Card, cards, progress_reader};
 use super::session::WebUser;
 use super::{Tab, WebError, Who};
 use crate::error::ApiError;
+use crate::query;
 use crate::routes::user_categories::categories_of;
 use crate::state::AppState;
 
@@ -20,6 +23,7 @@ use crate::state::AppState;
 #[template(path = "categories.html")]
 struct Categories {
     lang: Lang,
+    live: Live,
     /// One per category, as in the client.
     tabs: Vec<Tab>,
     /// The series of the one shown; none without a category.
@@ -40,7 +44,7 @@ pub async fn page(
     caller
         .allow(&state.features, Permission::ReadMyCategories)
         .map_err(|_| WebError(StatusCode::FORBIDDEN))?;
-    let asked: Option<i64> = query_pairs(raw.as_deref().unwrap_or_default())
+    let asked: Option<i64> = query::pairs(raw.as_deref().unwrap_or_default())
         .into_iter()
         .find_map(|(key, value)| (key == "category").then(|| value.parse().ok())?);
     let context = caller.read_context(&state.features);
@@ -69,6 +73,11 @@ pub async fn page(
             Ok((tabs, series))
         })
         .await?;
-    let page = Categories { lang, tabs, series };
+    let page = Categories {
+        lang,
+        live: Live::of(&[Part::Cards]),
+        tabs,
+        series,
+    };
     Ok(super::html(&ctx, Some(&who), lang.t("Categories"), &page))
 }

@@ -15,6 +15,7 @@ use super::request::session_cookie;
 use crate::auth::Caller;
 use crate::auth::tokens::AccessToken;
 use crate::error::{ApiError, ApiResult};
+use crate::query::encode;
 use crate::routes::auth::role_of;
 use crate::schema::{user_permissions, users};
 use crate::state::AppState;
@@ -141,19 +142,6 @@ pub fn web_path(next: &str) -> Option<&str> {
     (inside && plain && !next.starts_with("/web//")).then_some(next)
 }
 
-/// Percent-encoded for a query value.
-pub fn encode(text: &str) -> String {
-    let mut encoded = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
-}
-
 impl From<ApiError> for super::WebError {
     fn from(error: ApiError) -> Self {
         Self(error.status)
@@ -185,14 +173,5 @@ mod tests {
         ] {
             assert_eq!(safe_next(next), None, "{next:?}");
         }
-    }
-
-    #[test]
-    fn a_query_value_is_percent_encoded() {
-        assert_eq!(
-            encode("/web/series?page=2&q=é"),
-            "%2Fweb%2Fseries%3Fpage%3D2%26q%3D%C3%A9"
-        );
-        assert_eq!(encode("a-b_c.d~e"), "a-b_c.d~e");
     }
 }

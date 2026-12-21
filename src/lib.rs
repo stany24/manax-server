@@ -14,6 +14,7 @@ pub mod issues;
 pub mod logging;
 pub mod opds;
 pub mod pipeline;
+pub mod query;
 pub mod rate_limit;
 pub mod routes;
 pub mod schema;

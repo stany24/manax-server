@@ -1,12 +1,14 @@
-//! `POST api/series/search`. Tags hidden from the caller match no filter. Rank filters
+//! `POST api/series/search`, and [`page`]: the lists of series of the catalog and the web UI, filtered by the same
+//! search, ordered and cut into pages here. Tags hidden from the caller match no filter. Rank filters
 //! are the caller's own ranks.
 
 use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::State;
-use diesel::dsl::count_star;
+use diesel::dsl::{count_star, sql};
 use diesel::prelude::*;
+use diesel::sql_types::BigInt;
 use diesel::sqlite::Sqlite;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
@@ -14,6 +16,7 @@ use manax_library::dto::read::is_finished;
 use manax_library::dto::search::{ReadStatus, Search};
 
 use crate::auth::Caller;
+use crate::db::lowercase;
 use crate::error::{ApiError, ApiResult};
 use crate::routes::reads::unsigned;
 use crate::schema::{alternative_titles, chapters, reads, serie_persons, serie_tags, series, user_ranks};
@@ -65,9 +68,145 @@ fn matching(
     by_chapters(connection, search, user_id, ids)
 }
 
+/// What a list of series is ordered by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum OrderKey {
+    /// Case ignored.
+    #[default]
+    Title,
+    /// The date of the last change.
+    Updated,
+    Created,
+    /// How many chapters it has.
+    Chapters,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Order {
+    pub key: OrderKey,
+    pub descending: bool,
+}
+
+/// Persons asked for in a role, as `(role, person)`. The persons given for one role keep the series having any of them,
+/// and the roles all have to be met.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RoleCredits {
+    pub included: Vec<(i64, i64)>,
+    pub excluded: Vec<(i64, i64)>,
+}
+
+/// A page of a list of series.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Wanted {
+    pub search: Search,
+    pub credits: RoleCredits,
+    pub order: Order,
+    /// The place of its first serie in the list, from 0.
+    pub first: i64,
+    /// Its series, at most.
+    pub count: i64,
+}
+
+pub(crate) struct Page {
+    /// In order.
+    pub ids: Vec<i64>,
+    /// How many series the whole list has.
+    pub total: i64,
+}
+
+/// The visible series passing the search and the credits, the page asked for.
+pub(crate) fn page(
+    connection: &mut SqliteConnection,
+    visibility: Visibility,
+    user_id: i64,
+    wanted: &Wanted,
+) -> QueryResult<Page> {
+    let search = &wanted.search;
+    let by_sql = || with_credits(filtered(visibility, search, user_id), &wanted.credits);
+    let counted = if counts_chapters(search) {
+        let ids = by_sql().select(series::id).load(connection)?;
+        Some(by_chapters(connection, search, user_id, ids)?)
+    } else {
+        None
+    };
+    let selected = || match &counted {
+        Some(ids) => visible_series(visibility).filter(series::id.eq_any(ids.clone())),
+        None => by_sql(),
+    };
+    Ok(Page {
+        total: selected().count().get_result(connection)?,
+        ids: ordered(selected(), wanted.order)
+            .select(series::id)
+            .offset(wanted.first)
+            .limit(wanted.count)
+            .load(connection)?,
+    })
+}
+
+/// Ties are broken by the id, in the direction of the order, so that a serie is never on two pages, or on none, while
+/// the list is being paged.
+fn ordered(query: series::BoxedQuery<'static, Sqlite>, order: Order) -> series::BoxedQuery<'static, Sqlite> {
+    let title = || lowercase(series::title);
+    let chapters = || sql::<BigInt>("(SELECT COUNT(*) FROM chapters WHERE chapters.serie_id = series.id)");
+    let query = match (order.key, order.descending) {
+        (OrderKey::Title, false) => query.order(title().asc()),
+        (OrderKey::Title, true) => query.order(title().desc()),
+        (OrderKey::Updated, false) => query.order(series::last_modification.asc()),
+        (OrderKey::Updated, true) => query.order(series::last_modification.desc()),
+        (OrderKey::Created, false) => query.order(series::creation.asc()),
+        (OrderKey::Created, true) => query.order(series::creation.desc()),
+        (OrderKey::Chapters, false) => query.order(chapters().asc()),
+        (OrderKey::Chapters, true) => query.order(chapters().desc()),
+    };
+    if order.descending {
+        query.then_order_by(series::id.desc())
+    } else {
+        query.then_order_by(series::id.asc())
+    }
+}
+
+/// The series having a credit of the persons asked for in each role, and none of those excluded: a person asked in a role
+/// the serie gives them elsewhere is not enough.
+fn with_credits(
+    mut query: series::BoxedQuery<'static, Sqlite>,
+    credits: &RoleCredits,
+) -> series::BoxedQuery<'static, Sqlite> {
+    let by_role = |credits: &[(i64, i64)]| {
+        let mut roles: Vec<(i64, Vec<i64>)> = Vec::new();
+        for (role, person) in credits {
+            match roles.iter_mut().find(|(id, _)| id == role) {
+                Some((_, people)) => people.push(*person),
+                None => roles.push((*role, vec![*person])),
+            }
+        }
+        roles
+    };
+    for (role, people) in by_role(&credits.included) {
+        query = query.filter(
+            series::id.eq_any(
+                serie_persons::table
+                    .filter(serie_persons::person_role_id.eq(role))
+                    .filter(serie_persons::person_id.eq_any(people))
+                    .select(serie_persons::serie_id),
+            ),
+        );
+    }
+    for (role, people) in by_role(&credits.excluded) {
+        query = query.filter(
+            series::id.ne_all(
+                serie_persons::table
+                    .filter(serie_persons::person_role_id.eq(role))
+                    .filter(serie_persons::person_id.eq_any(people))
+                    .select(serie_persons::serie_id),
+            ),
+        );
+    }
+    query
+}
+
 /// The visible series passing every filter that SQL alone decides: all but the chapter counts and read statuses, which
 /// [`by_chapters`] applies.
-pub(crate) fn filtered(visibility: Visibility, search: &Search, user_id: i64) -> series::BoxedQuery<'static, Sqlite> {
+fn filtered(visibility: Visibility, search: &Search, user_id: i64) -> series::BoxedQuery<'static, Sqlite> {
     let mut query = visible_series(visibility);
     if !search.included_libraries.is_empty() {
         query = query.filter(series::library_id.eq_any(search.included_libraries.clone()));
@@ -175,7 +314,7 @@ pub(crate) fn filtered(visibility: Visibility, search: &Search, user_id: i64) ->
 }
 
 /// Keeps of `ids` those within the chapter bounds and read statuses of the search.
-pub(super) fn by_chapters(
+fn by_chapters(
     connection: &mut SqliteConnection,
     search: &Search,
     user_id: i64,
@@ -235,7 +374,7 @@ fn per_serie(rows: Vec<(i64, i64)>) -> HashMap<i64, i64> {
 }
 
 /// Whether a bound on the chapters or on what was read is set: by default every serie passes both.
-pub(super) fn counts_chapters(search: &Search) -> bool {
+fn counts_chapters(search: &Search) -> bool {
     let mut statuses = search.included_read_statuses.clone();
     statuses.sort_unstable_by_key(|status| *status as i32);
     statuses.dedup();

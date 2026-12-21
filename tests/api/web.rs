@@ -1361,7 +1361,7 @@ async fn a_hidden_or_missing_chapter_is_not_found_and_reading_needs_its_permissi
 
     for path in [
         format!("/web/chapters/{secret}"),
-        format!("/web/chapters/{secret}/sizes"),
+        format!("/web/chapters/{secret}/layout"),
         format!("/web/chapters/{secret}/pages/0"),
         "/web/chapters/9999".to_owned(),
     ] {
@@ -1395,7 +1395,7 @@ async fn a_hidden_or_missing_chapter_is_not_found_and_reading_needs_its_permissi
     shut.sign_in("shut", PASSWORD).await;
     for path in [
         format!("/web/chapters/{open}"),
-        format!("/web/chapters/{open}/sizes"),
+        format!("/web/chapters/{open}/layout"),
         format!("/web/chapters/{open}/pages/0"),
     ] {
         assert_eq!(shut.get(&path).await.status, StatusCode::FORBIDDEN, "{path}");
@@ -1407,7 +1407,7 @@ async fn a_hidden_or_missing_chapter_is_not_found_and_reading_needs_its_permissi
 }
 
 #[tokio::test]
-async fn the_reader_gets_the_pages_and_their_sizes_through_the_cookie() {
+async fn the_reader_gets_the_pages_and_their_layout_through_the_cookie() {
     let server = Server::with_web().await;
     let (browser, _) = writer(&server, "ada", "Adult").await;
     let serie = server.add_serie("Moon", None).await;
@@ -1415,11 +1415,15 @@ async fn the_reader_gets_the_pages_and_their_sizes_through_the_cookie() {
         .add_chapter(serie, 1, &[("1.png", png(10, 20)), ("2.png", png(30, 15))])
         .await;
 
-    let sizes = browser.get(&format!("/web/chapters/{chapter}/sizes")).await;
-    assert_eq!(sizes.status, StatusCode::OK);
+    let layout = browser.get(&format!("/web/chapters/{chapter}/layout")).await;
+    assert_eq!(layout.status, StatusCode::OK);
     assert_eq!(
-        sizes.json::<serde_json::Value>(),
-        serde_json::json!([{"width": 10, "height": 20}, {"width": 30, "height": 15}])
+        layout.json::<serde_json::Value>(),
+        serde_json::json!({
+            "sizes": [{"width": 10, "height": 20}, {"width": 30, "height": 15}],
+            "auto": "strip",
+            "spreads": [[0], [1]],
+        })
     );
     let page = browser.get(&format!("/web/chapters/{chapter}/pages/1")).await;
     assert_eq!(page.status, StatusCode::OK);
@@ -1438,6 +1442,32 @@ async fn the_reader_gets_the_pages_and_their_sizes_through_the_cookie() {
         browser.get(&format!("/web/chapters/{chapter}/pages/2")).await.status,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn the_reader_lays_a_chapter_out_as_the_client_does() {
+    let server = Server::with_web().await;
+    let (browser, _) = writer(&server, "ada", "Adult").await;
+    let serie = server.add_serie("Moon", None).await;
+    let layout = async |number: i64, width: u32, height: u32| {
+        let page = png(width, height);
+        let names = ["1.png", "2.png", "3.png", "4.png"];
+        let chapter = server
+            .add_chapter(serie, number, &names.map(|name| (name, page.clone())))
+            .await;
+        browser
+            .get(&format!("/web/chapters/{chapter}/layout"))
+            .await
+            .json::<serde_json::Value>()
+    };
+
+    let book = layout(1, 20, 30).await;
+    assert_eq!(book["auto"], "rtl", "a manga is read right to left");
+    assert_eq!(book["spreads"], serde_json::json!([[0], [1, 2], [3]]));
+    let tall = layout(2, 10, 40).await;
+    assert_eq!(tall["auto"], "strip");
+    let wide = layout(3, 30, 20).await;
+    assert_eq!(wide["spreads"], serde_json::json!([[0], [1], [2], [3]]));
 }
 
 #[tokio::test]
@@ -1465,7 +1495,7 @@ async fn pages_are_rate_limited_and_the_reader_is_told_when_to_come_back() {
     assert_eq!(refused.header("retry-after"), "1");
     // The sizes and the page of the reader are not counted against the rate of the pages.
     assert_eq!(
-        browser.get(&format!("/web/chapters/{chapter}/sizes")).await.status,
+        browser.get(&format!("/web/chapters/{chapter}/layout")).await.status,
         StatusCode::OK
     );
 }
@@ -1902,6 +1932,11 @@ mod live {
         let home = browser.get("/web").await.text();
         assert!(home.contains(r#"data-push="/web/push""#), "{home}");
         assert!(home.contains(r#"<span id="live" hidden"#));
+        assert!(
+            home.contains("data-events=\"{&#34;"),
+            "the script is told what each event changes"
+        );
+        assert!(!login.contains("data-events"));
         let script = home
             .split(r#"<script src=""#)
             .map(|rest| rest.split('"').next().unwrap())
@@ -1916,8 +1951,12 @@ mod live {
         // What each page shows, and so what changes it.
         assert!(home.contains(r#"data-live="series images chapters reads libraries tags persons""#));
         let list = browser.get("/web/series").await.text();
-        assert!(list.contains(r#"data-live="series images chapters libraries tags persons""#));
+        assert!(
+            list.contains(r#"data-live="series images chapters reads libraries tags persons""#),
+            "the covers show what is left to read"
+        );
         let page = browser.get(&format!("/web/series/{serie}")).await.text();
+        assert!(page.contains(r#"data-live="series images chapters volumes reads libraries tags persons ranks""#));
         assert!(page.contains(&format!(r#"data-live-serie="{serie}""#)), "{page}");
         // The reader is no page to refresh under the reader's hands.
         let chapter = server.add_chapter(serie, 1, &[("0.png", png(1, 1))]).await;
@@ -2059,6 +2098,10 @@ async fn the_categories_page_lists_the_users_own_in_order_without_the_hidden_ser
     add_category(&server, other, "Not yours", 0, &[first]).await;
 
     let page = browser.get("/web/categories").await;
+    assert!(
+        page.text().contains(r#"data-live="series images chapters reads""#),
+        "live for its series"
+    );
     assert_eq!(page.status, StatusCode::OK);
     let text = page.text();
     assert!(is_page(&page));

@@ -10,6 +10,7 @@ use axum::response::Response;
 use manax_library::dto::permission::Permission;
 
 use super::lang::Lang;
+use super::live::{Live, Part};
 use super::request::Ctx;
 use super::series::{Card, cards};
 use super::session::WebUser;
@@ -27,6 +28,7 @@ struct Group {
 #[template(path = "ranks.html")]
 struct Ranks {
     lang: Lang,
+    live: Live,
     groups: Vec<Group>,
 }
 
@@ -62,6 +64,10 @@ pub async fn page(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
             Ok(groups)
         })
         .await?;
-    let page = Ranks { lang, groups };
+    let page = Ranks {
+        lang,
+        live: Live::of(&[Part::RankNames, Part::Covers]),
+        groups,
+    };
     Ok(super::html(&ctx, Some(&who), lang.t("Ranks"), &page))
 }

@@ -43,6 +43,15 @@ impl Person {
     }
 }
 
+/// A person as readers name them: the pseudonym, else the first and last names.
+pub(crate) fn person_name(first: &str, last: &str, pseudonym: &str) -> String {
+    if pseudonym.trim().is_empty() {
+        format!("{first} {last}").trim().to_owned()
+    } else {
+        pseudonym.trim().to_owned()
+    }
+}
+
 /// These persons (every one for `None`), with their credits on the series the caller may see.
 pub(crate) fn load_persons(
     connection: &mut SqliteConnection,

@@ -1,5 +1,5 @@
 <h1 class="visually-hidden">{{ lang.t("Home") }}</h1>
-<span hidden data-live="series images chapters reads libraries tags persons"></span>
+{% include "live.html" %}
 {% if !series_allowed %}
 <div class="page"><p class="notice">{{ lang.t("You may not see any series.") }}</p></div>
 {% else %}

@@ -10,31 +10,10 @@
     return;
   }
 
-  // The topic of each event a page may show. A region of the page lists the topics it shows in `data-live`.
-  const TOPICS = {
-    SerieCreated: 'series',
-    SerieUpdated: 'series',
-    SerieDeleted: 'series',
-    PosterUpdated: 'images',
-    BannerUpdated: 'images',
-    ChapterAdded: 'chapters',
-    ChapterUpdated: 'chapters',
-    ChapterRemoved: 'chapters',
-    ReadCreated: 'reads',
-    ReadDeleted: 'reads',
-    LibraryUpdated: 'libraries',
-    LibraryDeleted: 'libraries',
-    TagUpdated: 'tags',
-    TagDeleted: 'tags',
-    PersonUpdated: 'persons',
-    RankCreated: 'ranks',
-    RankUpdated: 'ranks',
-    RankDeleted: 'ranks',
-  };
-  // What the navigation and the visible content depend on: the page is loaded again whole.
-  const RELOADS = ['PermissionModified', 'FeatureModified'];
-  // Topics that are about one serie, when the region is about one serie (`data-live-serie`).
-  const OF_A_SERIE = ['images', 'chapters'];
+  // What each event changes, by its name: `{ topic, serie }`, written by the server (`live.rs`). A region of the page
+  // lists the topics it shows in `data-live`; the topic `page` is the page whole. `serie` tells where the payload names
+  // the one serie the event is about.
+  const EVENTS = JSON.parse(document.getElementById('live').dataset.events);
   // Events for one burst of changes (a chapter upload sends many) are one refresh.
   const COALESCE = 300;
   const RETRY_AFTER = 1500;
@@ -55,19 +34,12 @@
   let wanted = false;
   let refreshing = false;
 
-  function serieOf(message) {
-    const payload = message.payload;
-    switch (message.type) {
-      case 'PosterUpdated':
-      case 'BannerUpdated':
-        return payload;
-      case 'ChapterAdded':
-      case 'ChapterUpdated':
-        return payload && payload.serieId;
-      default:
-        // A removed chapter is its id only.
-        return null;
+  // The one serie an event is about, null for none told.
+  function serieOf(event, payload) {
+    if (event.serie === 'payload') {
+      return payload;
     }
+    return (event.serie && payload && payload[event.serie]) ?? null;
   }
 
   function regions() {
@@ -75,26 +47,26 @@
     return content ? Array.from(content.querySelectorAll('[data-live]')) : [];
   }
 
-  function shows(message) {
-    const topic = TOPICS[message.type];
-    if (!topic) {
-      return false;
-    }
-    const serie = serieOf(message);
+  function shows(event, payload) {
+    const serie = serieOf(event, payload);
     return regions().some((region) => {
-      if (!region.dataset.live.split(' ').includes(topic)) {
+      if (!region.dataset.live.split(' ').includes(event.topic)) {
         return false;
       }
       const only = region.dataset.liveSerie;
-      return !only || !OF_A_SERIE.includes(topic) || serie === null || String(serie) === only;
+      return !only || serie === null || String(serie) === only;
     });
   }
 
   function onMessage(message) {
-    if (RELOADS.includes(message.type)) {
+    const event = EVENTS[message.type];
+    if (!event) {
+      return;
+    }
+    if (event.topic === 'page') {
       reload = true;
       schedule();
-    } else if (shows(message)) {
+    } else if (shows(event, message.payload)) {
       wanted = true;
       schedule();
     }

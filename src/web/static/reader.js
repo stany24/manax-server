@@ -1,10 +1,11 @@
 // The chapter reader of the web UI: paged (left to right, right to left), double page and long strip.
 // The server renders the page around `[data-reader]`; this file fills the stage, remembers the mode per serie in
-// localStorage, and reports how far the user got. No library, no inline script: the pages' CSP allows this file only.
-(() => {
-  'use strict';
+// localStorage, and reports how far the user got. Where the user is and what a move does is `pager.js`, the time read
+// `clock.js`: this file only draws and listens. No library, no inline script: the pages' CSP allows these files only.
+import { ReadingClock } from './clock.js';
+import { MODES, Pager } from './pager.js';
 
-  const MODES = ['ltr', 'rtl', 'double', 'double-rtl', 'strip'];
+(() => {
   // Pages kept loaded on each side of the current one; the rest is let go.
   const KEEP = 8;
   // Pages loaded ahead of the current one in the paged modes.
@@ -13,7 +14,6 @@
   const PARALLEL = 3;
   const REPORT_DELAY = 4000;
   const REPORT_EVERY = 30000;
-  const SWIPE = 50;
 
   let current = null;
 
@@ -53,16 +53,11 @@
     const base = '/web/chapters/' + chapter;
 
     let dead = false;
-    // What the server says of the pages: their sizes, the mode auto stands for and the pages paired. Until it does,
-    // and when it cannot, each page is alone in a strip.
-    let layout = { sizes: [], auto: 'strip', spreads: Array.from({ length: count }, (_, n) => [n]) };
-    let choice = storedMode(serie);
-    let mode = 'ltr';
-    // The page the user is on (the first of the view), and the page reached (the last of the view).
-    let page = Math.min(Math.max(Number(root.dataset.start) || 0, 0), Math.max(count - 1, 0));
-    let reached = page;
-    let views = [];
-    let viewIndex = 0;
+    // The size of every page, once the server told it.
+    let sizes = [];
+    const pager = new Pager(count, Number(root.dataset.start), storedMode(serie));
+    // Nothing moves before the pages are laid out.
+    let drawn = false;
     let swipedAt = 0;
     let observer = null;
     let strip = [];
@@ -171,15 +166,8 @@
 
     // ---- modes -----------------------------------------------------------------------------------------------
 
-    function forwardIsLeft() {
-      return mode === 'rtl' || mode === 'double-rtl';
-    }
-
     function updatePosition() {
-      if (!position) return;
-      const first = page + 1;
-      const last = reached + 1;
-      position.textContent = (first === last ? String(first) : first + '–' + last) + ' / ' + count;
+      if (position) position.textContent = pager.position;
     }
 
     function moved() {
@@ -193,65 +181,46 @@
         observer = null;
       }
       strip = [];
-      mode = choice === 'auto' ? layout.auto : choice;
+      drawn = true;
       stage.replaceChildren();
-      stage.className = 'reader-stage ' + (mode === 'strip' ? 'strip' : 'paged');
-      if (select) select.value = choice;
+      stage.className = 'reader-stage ' + (pager.strip ? 'strip' : 'paged');
+      if (select) select.value = pager.choice;
       if (count === 0) return;
-      if (mode === 'strip') {
+      if (pager.strip) {
         showStrip();
       } else {
-        views = mode === 'double' || mode === 'double-rtl' ? layout.spreads : Array.from({ length: count }, (_, i) => [i]);
-        viewIndex = Math.max(
-          0,
-          views.findIndex((view) => view.includes(page)),
-        );
         showView();
       }
     }
 
     function showView() {
-      const view = views[viewIndex];
-      page = view[0];
-      reached = view[view.length - 1];
-      const shown = forwardIsLeft() ? [...view].reverse() : view;
-      const wanted = () => !dead && views[viewIndex] === view && stage.isConnected;
+      const view = pager.view;
+      const wanted = () => !dead && pager.view === view && stage.isConnected;
       stage.replaceChildren();
       stage.classList.toggle('pair', view.length === 2);
       stage.scrollTop = 0;
-      for (const n of shown) {
+      for (const n of pager.shown) {
         const img = makeImage(n);
         stage.append(img);
         fill(img, n, wanted);
       }
       // The pages around come in without being asked for twice.
-      for (let k = 1; k <= AHEAD; k += 1) {
-        const ahead = views[viewIndex + k];
-        const behind = k === 1 ? views[viewIndex - 1] : undefined;
-        for (const view of [ahead, behind]) {
-          if (view) for (const n of view) fetchPage(n, () => !dead);
-        }
-      }
-      release(page - KEEP, reached + KEEP);
+      for (const n of pager.around(AHEAD)) fetchPage(n, () => !dead);
+      release(pager.page - KEEP, pager.reached + KEEP);
       moved();
     }
 
     function go(delta) {
-      if (mode === 'strip') return;
-      const target = viewIndex + delta;
-      if (target >= views.length) {
-        if (nextChapter) nextChapter.click();
-        return;
-      }
-      if (target < 0) return;
-      viewIndex = target;
-      showView();
+      if (!drawn) return;
+      const turned = pager.turn(delta);
+      if (turned === 'turned') showView();
+      else if (turned === 'end' && nextChapter) nextChapter.click();
     }
 
     function showStrip() {
       for (let n = 0; n < count; n += 1) {
         const img = makeImage(n);
-        const size = layout.sizes[n];
+        const size = sizes[n];
         img.style.aspectRatio = size && size.width > 0 && size.height > 0 ? size.width + ' / ' + size.height : '2 / 3';
         stage.append(img);
         strip.push(img);
@@ -273,14 +242,14 @@
         { root: stage, rootMargin: '150% 0px' },
       );
       for (const img of strip) observer.observe(img);
-      stage.scrollTop = strip[page] ? strip[page].offsetTop : 0;
+      stage.scrollTop = strip[pager.page] ? strip[pager.page].offsetTop : 0;
       stripPosition();
     }
 
     // The page at the middle of the screen, or the last one at the end.
     function stripPosition() {
       frame = 0;
-      if (mode !== 'strip' || strip.length === 0) return;
+      if (!pager.strip || strip.length === 0) return;
       const middle = stage.scrollTop + stage.clientHeight / 2;
       let low = 0;
       let high = strip.length - 1;
@@ -291,9 +260,7 @@
       }
       const atEnd = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 2;
       const now = atEnd ? strip.length - 1 : low;
-      if (now !== page || now !== reached) {
-        page = now;
-        reached = now;
+      if (pager.scrolled(now)) {
         const keepFrom = Math.max(0, now - KEEP * 2);
         const keepTo = now + KEEP * 2;
         const near = (n) => strip[n].dataset.near === '1';
@@ -309,65 +276,26 @@
 
     // ---- input -----------------------------------------------------------------------------------------------
 
-    function forward() {
-      go(1);
-    }
-
-    function backward() {
-      go(-1);
-    }
-
     function onKey(event) {
       if (event.ctrlKey || event.altKey || event.metaKey) return;
       if (event.target instanceof HTMLElement && ['SELECT', 'INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
-      if (mode === 'strip') return;
-      const left = forwardIsLeft() ? forward : backward;
-      const right = forwardIsLeft() ? backward : forward;
-      switch (event.key) {
-        case 'ArrowLeft':
-          left();
-          break;
-        case 'ArrowRight':
-          right();
-          break;
-        case 'ArrowDown':
-        case 'PageDown':
-        case 'Enter':
-          forward();
-          break;
-        case 'ArrowUp':
-        case 'PageUp':
-          backward();
-          break;
-        case ' ':
-          if (event.shiftKey) backward();
-          else forward();
-          break;
-        case 'Home':
-          viewIndex = 0;
-          showView();
-          break;
-        case 'End':
-          viewIndex = views.length - 1;
-          showView();
-          break;
-        default:
-          return;
-      }
+      const move = drawn ? pager.key(event.key, event.shiftKey) : null;
+      if (move === null) return;
       event.preventDefault();
+      if (typeof move === 'number') {
+        go(move);
+      } else if (count > 0) {
+        pager.show(move === 'first' ? 0 : pager.views.length - 1);
+        showView();
+      }
     }
 
     function onClick(event) {
       if (Date.now() - swipedAt < 400) return;
       const area = stage.getBoundingClientRect();
-      const x = (event.clientX - area.left) / area.width;
-      if (mode === 'strip' || (x >= 1 / 3 && x <= 2 / 3)) {
-        root.classList.toggle('bare');
-      } else if (x < 1 / 3) {
-        (forwardIsLeft() ? forward : backward)();
-      } else {
-        (forwardIsLeft() ? backward : forward)();
-      }
+      const turn = pager.tap((event.clientX - area.left) / area.width);
+      if (turn === null) root.classList.toggle('bare');
+      else go(turn);
     }
 
     let touch = null;
@@ -378,43 +306,31 @@
     }
 
     function onTouchEnd(event) {
-      if (!touch || mode === 'strip' || event.changedTouches.length !== 1) return;
-      const dx = event.changedTouches[0].clientX - touch.x;
-      const dy = event.changedTouches[0].clientY - touch.y;
+      if (!touch || event.changedTouches.length !== 1) return;
+      const { clientX, clientY } = event.changedTouches[0];
+      const turn = pager.swipe(clientX - touch.x, clientY - touch.y);
       touch = null;
-      if (Math.abs(dx) < SWIPE || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      if (turn === null) return;
       swipedAt = Date.now();
-      // A swipe to the left turns the page the way a finger on paper does: forward when read left to right.
-      const toLeft = dx < 0;
-      (toLeft === forwardIsLeft() ? backward : forward)();
+      go(turn);
     }
 
     // ---- progress --------------------------------------------------------------------------------------------
 
-    let reportedPage = -1;
-    let accumulated = 0;
-    let visibleSince = document.hidden ? null : performance.now();
+    const clock = new ReadingClock(() => performance.now(), !document.hidden);
     let timer = 0;
 
     function schedule() {
       if (canReport && !timer && !dead) timer = setTimeout(() => send(false), REPORT_DELAY);
     }
 
-    function visibleMilliseconds() {
-      return accumulated + (visibleSince === null ? 0 : performance.now() - visibleSince);
-    }
-
     function send(leaving) {
       clearTimeout(timer);
       timer = 0;
       if (!canReport) return;
-      const seconds = Math.floor(visibleMilliseconds() / 1000);
-      if (reached === reportedPage && seconds === 0) return;
-      // What was counted leaves; the fraction of a second stays for the next report.
-      accumulated = visibleMilliseconds() - seconds * 1000;
-      visibleSince = visibleSince === null ? null : performance.now();
-      reportedPage = reached;
-      const body = 'page=' + reached + '&seconds=' + seconds;
+      const report = clock.report(pager.reached);
+      if (!report) return;
+      const body = 'page=' + report.page + '&seconds=' + report.seconds;
       const url = base + '/progress';
       if (leaving) {
         const queued = navigator.sendBeacon && navigator.sendBeacon(url, new Blob([body], { type: 'application/x-www-form-urlencoded' }));
@@ -429,14 +345,12 @@
       }).catch(() => {});
     }
 
-    // The seconds read are those the page was visible: a tab left open in the background does not count.
     function onVisibility() {
       if (document.hidden) {
-        accumulated = visibleMilliseconds();
-        visibleSince = null;
+        clock.hide();
         send(true);
       } else {
-        visibleSince = performance.now();
+        clock.show();
       }
     }
 
@@ -474,8 +388,8 @@
     stage.addEventListener('touchend', onTouchEnd, { passive: true });
     if (select) {
       select.addEventListener('change', () => {
-        choice = MODES.includes(select.value) ? select.value : 'auto';
-        storeMode(serie, choice);
+        pager.choose(select.value);
+        storeMode(serie, pager.choice);
         select.blur();
         applyMode();
       });
@@ -487,7 +401,10 @@
       .catch(() => null)
       .then((found) => {
         // One of another number of pages is of a chapter replaced since the page was drawn.
-        if (found && found.sizes.length === count) layout = found;
+        if (found && found.sizes.length === count) {
+          sizes = found.sizes;
+          pager.lay(found);
+        }
         if (!dead) applyMode();
       });
     updatePosition();

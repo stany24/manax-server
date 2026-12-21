@@ -19,7 +19,7 @@ use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::schema::{series, user_categories, user_category_series};
 use crate::state::AppState;
-use crate::visibility::{visible_serie_ids, visible_series};
+use crate::visibility::{Visibility, visible_serie_ids, visible_series};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -63,34 +63,44 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     let categories = state
         .db
         .run(move |connection| -> ApiResult<Vec<UserCategoryDto>> {
-            let categories: Vec<(i64, String, i32)> = user_categories::table
-                .filter(user_categories::user_id.eq(user_id))
-                .order((user_categories::order, user_categories::id))
-                .select((user_categories::id, user_categories::name, user_categories::order))
-                .load(connection)?;
-            let ids: Vec<i64> = categories.iter().map(|category| category.0).collect();
-            let entries: Vec<(i64, i64)> = user_category_series::table
-                .filter(user_category_series::user_category_id.eq_any(ids))
-                .filter(user_category_series::serie_id.eq_any(visible_serie_ids(visibility)))
-                .order((user_category_series::added, user_category_series::serie_id))
-                .select((user_category_series::user_category_id, user_category_series::serie_id))
-                .load(connection)?;
-            Ok(categories
-                .into_iter()
-                .map(|(id, name, order)| UserCategoryDto {
-                    id,
-                    name,
-                    order,
-                    serie_ids: entries
-                        .iter()
-                        .filter(|entry| entry.0 == id)
-                        .map(|entry| entry.1)
-                        .collect(),
-                })
-                .collect())
+            Ok(categories_of(connection, user_id, visibility)?)
         })
         .await?;
     Ok(Json(categories))
+}
+
+/// The user's categories in their order, each with its series in the order they were added, the ones `visibility`
+/// hides left out. The API's list and the web UI's page both read through it.
+pub(crate) fn categories_of(
+    connection: &mut SqliteConnection,
+    user_id: i64,
+    visibility: Visibility,
+) -> QueryResult<Vec<UserCategoryDto>> {
+    let categories: Vec<(i64, String, i32)> = user_categories::table
+        .filter(user_categories::user_id.eq(user_id))
+        .order((user_categories::order, user_categories::id))
+        .select((user_categories::id, user_categories::name, user_categories::order))
+        .load(connection)?;
+    let ids: Vec<i64> = categories.iter().map(|category| category.0).collect();
+    let entries: Vec<(i64, i64)> = user_category_series::table
+        .filter(user_category_series::user_category_id.eq_any(ids))
+        .filter(user_category_series::serie_id.eq_any(visible_serie_ids(visibility)))
+        .order((user_category_series::added, user_category_series::serie_id))
+        .select((user_category_series::user_category_id, user_category_series::serie_id))
+        .load(connection)?;
+    Ok(categories
+        .into_iter()
+        .map(|(id, name, order)| UserCategoryDto {
+            id,
+            name,
+            order,
+            serie_ids: entries
+                .iter()
+                .filter(|entry| entry.0 == id)
+                .map(|entry| entry.1)
+                .collect(),
+        })
+        .collect())
 }
 
 /// Returns the id of the new category, placed after the others. 400 for a blank or too long name, 409 when taken.

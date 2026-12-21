@@ -11,16 +11,19 @@
 <script src="{{ urls.reader }}" defer></script>
 <script src="{{ urls.live }}" defer></script>
 </head>
-<body hx-boost="true" hx-target="#content" hx-swap="innerHTML show:window:top" hx-push-url="true"{% if username.is_some() %} data-push="/web/push"{% endif %}>
+<body hx-boost="true" hx-target="#content" hx-swap="innerHTML show:window:top" hx-push-url="true"{% if who.is_some() %} data-push="/web/push"{% endif %}>
 <header class="bar">
   <a class="brand" href="/web">Manax</a>
-  {% if let Some(name) = username %}
+  {% if let Some(who) = who %}
   <nav aria-label="{{ lang.t("Main navigation") }}">
     <a href="/web">{{ lang.t("Home") }}</a>
     <a href="/web/series">{{ lang.t("Series") }}</a>
+    {% if who.categories %}<a href="/web/categories">{{ lang.t("Categories") }}</a>{% endif %}
+    {% if who.ranks %}<a href="/web/ranks">{{ lang.t("Ranks") }}</a>{% endif %}
+    {% if who.stats %}<a href="/web/stats">{{ lang.t("Statistics") }}</a>{% endif %}
   </nav>
   <form class="signout" method="post" action="/web/logout" hx-boost="false">
-    <span class="who">{{ name }}</span>
+    <span class="who">{{ who.username }}</span>
     <button type="submit">{{ lang.t("Sign out") }}</button>
   </form>
   {% endif %}

@@ -6,11 +6,11 @@ use axum::response::Response;
 use manax_library::dto::action::Action;
 use manax_library::dto::permission::Permission;
 
-use super::WebError;
 use super::lang::Lang;
 use super::request::Ctx;
 use super::series::{Card, latest};
 use super::session::WebUser;
+use super::{WebError, Who};
 use crate::error::ApiError;
 use crate::routes::reads::continue_reading_of;
 use crate::serie::load_series;
@@ -40,7 +40,7 @@ struct Home {
 
 pub async fn home(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Result<Response, WebError> {
     let lang = ctx.lang;
-    let username = user.username().to_owned();
+    let who = Who::of(&user, &state);
     let caller = user.caller;
     if caller.allow(&state.features, Permission::ReadSeries).is_err() {
         let page = Home {
@@ -49,7 +49,7 @@ pub async fn home(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
             reading: Vec::new(),
             latest: Vec::new(),
         };
-        return Ok(super::html(&ctx, Some(&username), lang.t("Home"), &page));
+        return Ok(super::html(&ctx, Some(&who), lang.t("Home"), &page));
     }
     let continuing = caller.allow_action(&state.features, Action::ReadProgress).is_ok();
     let context = caller.read_context(&state.features);
@@ -86,5 +86,5 @@ pub async fn home(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
         reading,
         latest,
     };
-    Ok(super::html(&ctx, Some(&username), lang.t("Home"), &page))
+    Ok(super::html(&ctx, Some(&who), lang.t("Home"), &page))
 }

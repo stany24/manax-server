@@ -1,4 +1,4 @@
-<span hidden data-live="series images chapters reads libraries tags persons" data-live-serie="{{ id }}"></span>
+<span hidden data-live="series images chapters reads libraries tags persons ranks" data-live-serie="{{ id }}"></span>
 {% if banner %}<img class="banner" src="/web/series/{{ id }}/banner" alt="" loading="lazy">{% endif %}
 <article class="serie">
   <img class="serie-poster" src="/web/series/{{ id }}/poster" alt="" width="200" height="300">
@@ -13,6 +13,7 @@
     {% if !tags.is_empty() %}
     <p class="chips">{% for tag in tags %}<a class="chip" href="/web/series?tag={{ tag.0 }}">{{ tag.1 }}</a>{% endfor %}</p>
     {% endif %}
+    {% if let Some(rank) = rank %}<p class="muted">{{ lang.t("Your rank") }}: <a href="/web/ranks">{{ rank }}</a></p>{% endif %}
     {% if !description.is_empty() %}<p class="description">{{ description }}</p>{% endif %}
   </div>
 </article>

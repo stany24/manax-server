@@ -1,0 +1,31 @@
+<h1>{{ lang.t("Statistics") }}</h1>
+<span hidden data-live="series chapters reads ranks"></span>
+<section>
+  <h2>{{ lang.t("Series") }}</h2>
+  <dl class="stats">
+    <dt>{{ lang.t("Total") }}</dt><dd>{{ lang.number(*stats.series_total) }}</dd>
+    <dt>{{ lang.t("Completed") }}</dt><dd>{{ lang.number(*stats.series_completed) }}</dd>
+    <dt>{{ lang.t("In progress") }}</dt><dd>{{ lang.number(*stats.series_in_progress) }}</dd>
+    <dt>{{ lang.t("Remaining") }}</dt><dd>{{ lang.number(stats.series_remaining()) }}</dd>
+  </dl>
+</section>
+<section>
+  <h2>{{ lang.t("Chapters") }}</h2>
+  <dl class="stats">
+    <dt>{{ lang.t("Total") }}</dt><dd>{{ lang.number(*stats.chapters_total) }}</dd>
+    <dt>{{ lang.t("Read") }}</dt><dd>{{ lang.number(*stats.chapters_read) }}</dd>
+    <dt>{{ lang.t("Remaining") }}</dt><dd>{{ lang.number(stats.chapters_remaining()) }}</dd>
+  </dl>
+</section>
+<section>
+  <h2>{{ lang.t("Reading time") }}</h2>
+  <p class="stat-time">{{ stats.reading_time }}</p>
+</section>
+{% if !stats.ranks.is_empty() %}
+<section>
+  <h2>{{ lang.t("Ranks") }}</h2>
+  <dl class="stats">
+    {% for item in stats.ranks %}<dt>{{ item.rank.name }}</dt><dd>{{ lang.number(i64::from(*item.count)) }}</dd>{% endfor %}
+  </dl>
+</section>
+{% endif %}

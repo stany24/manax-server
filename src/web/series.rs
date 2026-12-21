@@ -11,6 +11,7 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::read::{ChapterProgress, is_finished, reading_position};
 use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieRelationType, Status};
+use manax_library::dto::volume::volume_range;
 
 use super::access::{Access, Card, Credit, Linked, TagLabel};
 use super::lang::Lang;
@@ -481,59 +482,59 @@ pub(super) fn chapter_list(
     };
     let next = if shows_reads { next_chapter(&found) } else { None };
 
-    let mut groups: Vec<ChapterGroup> = Vec::new();
-    // The volume of the last group, by its place.
-    let mut current: Option<Option<usize>> = None;
-    for (index, (id, number, title, pages, added, read)) in found.into_iter().enumerate() {
-        let volume = volumes
-            .partition_point(|volume| volume.1 <= number)
-            .checked_sub(1)
-            .filter(|place| number <= volumes[*place].2);
-        if current != Some(volume) {
-            groups.push(ChapterGroup {
-                volume: volume.map(|place| {
-                    let (title, from, to) = volumes[place].clone();
-                    Volume { title, from, to }
+    let numbers: Vec<u32> = found.iter().map(|row| unsigned(row.1)).collect();
+    let ranges: Vec<(u32, u32)> = volumes
+        .iter()
+        .map(|(_, from, to)| (unsigned(*from), unsigned(*to)))
+        .collect();
+    let mut left = found.into_iter().enumerate();
+    let groups = volume_range::runs(&numbers, &ranges)
+        .into_iter()
+        .map(|run| {
+            let rows: Vec<ChapterRow> = left
+                .by_ref()
+                .take(run.chapters.len())
+                .map(|(index, (id, number, title, pages, added, read))| ChapterRow {
+                    id,
+                    number,
+                    title: title.filter(|title| !title.trim().is_empty()),
+                    pages: pages.max(0) as u64,
+                    added: lang.date(added),
+                    follows: index > 0,
+                    state: shows_reads.then(|| match read {
+                        None => ReadState::Unread,
+                        Some((page, _)) if is_finished(unsigned(page), unsigned(pages)) => ReadState::Finished,
+                        Some((page, _)) => ReadState::Started(page + 1),
+                    }),
+                })
+                .collect();
+            let read = rows.iter().filter(|row| row.is_finished()).count();
+            let all_read = read == rows.len();
+            ChapterGroup {
+                volume: run.volume.map(|place| {
+                    let (title, from, to) = &volumes[place];
+                    Volume {
+                        title: title.trim().to_owned(),
+                        from: *from,
+                        to: *to,
+                    }
                 }),
-                progress: None,
-                all_read: false,
-                rows: Vec::new(),
-            });
-            current = Some(volume);
-        }
-        let row = ChapterRow {
-            id,
-            number,
-            title: title.filter(|title| !title.trim().is_empty()),
-            pages: pages.max(0) as u64,
-            added: lang.date(added),
-            follows: index > 0,
-            state: shows_reads.then(|| match read {
-                None => ReadState::Unread,
-                Some((page, _)) if is_finished(unsigned(page), unsigned(pages)) => ReadState::Finished,
-                Some((page, _)) => ReadState::Started(page + 1),
-            }),
-        };
-        if let Some(group) = groups.last_mut() {
-            group.rows.push(row);
-        }
-    }
-    for group in &mut groups {
-        let (read, all) = (
-            group.rows.iter().filter(|row| row.is_finished()).count(),
-            group.rows.len(),
-        );
-        group.all_read = read == all;
-        group.progress = (read > 0).then(|| {
-            if group.all_read {
-                lang.t("All read").to_owned()
-            } else {
-                lang.t("{} of {} read")
-                    .replacen("{}", &read.to_string(), 1)
-                    .replacen("{}", &all.to_string(), 1)
+                progress: (read > 0).then(|| {
+                    if all_read {
+                        lang.t("All read").to_owned()
+                    } else {
+                        lang.t("{} of {} read").replacen("{}", &read.to_string(), 1).replacen(
+                            "{}",
+                            &rows.len().to_string(),
+                            1,
+                        )
+                    }
+                }),
+                all_read,
+                rows,
             }
-        });
-    }
+        })
+        .collect();
     return Ok(Some(ChapterList {
         groups,
         headed: !volumes.is_empty(),

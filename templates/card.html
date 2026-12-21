@@ -1,0 +1,5 @@
+<a class="poster-card" href="/web/series/{{ card.id }}">
+  <img src="/web/series/{{ card.id }}/poster" alt="" loading="lazy" width="200" height="300">
+  <span class="card-title">{{ card.title }}</span>
+  <span class="muted card-meta">{{ card.chapters }} {{ lang.plural("chapter", "chapters", *card.chapters) }}</span>
+</a>

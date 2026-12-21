@@ -1,3 +1,30 @@
 <h1>{{ lang.t("Home") }}</h1>
-<p>{{ lang.t("Signed in as") }} <strong>{{ username }}</strong>.</p>
-<p class="muted">{{ lang.t("Nothing here yet.") }}</p>
+{% if !series_allowed %}
+<p class="notice">{{ lang.t("You may not see any series.") }}</p>
+{% else %}
+{% if !reading.is_empty() %}
+<section>
+  <h2>{{ lang.t("Continue reading") }}</h2>
+  <div class="grid">
+    {% for item in reading %}
+    <a class="poster-card" href="/web/series/{{ item.serie_id }}">
+      <img src="/web/series/{{ item.serie_id }}/poster" alt="" loading="lazy" width="200" height="300">
+      <span class="card-title">{{ item.title }}</span>
+      <span class="muted card-meta">{{ lang.t("Chapter") }} {{ item.number }}{% if let Some(page) = item.page %} · {{ lang.t("Page") }} {{ page }} / {{ item.pages }}{% endif %}</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+<section>
+  <h2>{{ lang.t("Latest updated") }}</h2>
+  {% if latest.is_empty() %}
+  <p class="muted">{{ lang.t("No series found.") }}</p>
+  {% else %}
+  <div class="grid">
+    {% for card in latest %}{% include "card.html" %}{% endfor %}
+  </div>
+  <p><a href="/web/series">{{ lang.t("All series") }}</a></p>
+  {% endif %}
+</section>
+{% endif %}

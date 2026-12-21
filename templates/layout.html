@@ -15,6 +15,7 @@
   {% if let Some(name) = username %}
   <nav aria-label="{{ lang.t("Main navigation") }}">
     <a href="/web">{{ lang.t("Home") }}</a>
+    <a href="/web/series">{{ lang.t("Series") }}</a>
   </nav>
   <form class="signout" method="post" action="/web/logout" hx-boost="false">
     <span class="who">{{ name }}</span>

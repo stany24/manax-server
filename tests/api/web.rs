@@ -5,11 +5,13 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Duration, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::feature::{Feature, FeatureType};
+use manax_library::dto::permission::Permission;
 use manax_server::db::DbError;
-use manax_server::schema::sessions;
 use manax_server::schema::users;
+use manax_server::schema::{reads, series, sessions, volumes};
 
-use crate::common::{Browser, PASSWORD, Server, Setup, WEB_HOST};
+use crate::common::{Browser, PASSWORD, Server, Setup, WEB_HOST, png};
 
 impl Server {
     /// The sessions stored: kind and expiry.
@@ -367,10 +369,10 @@ async fn after_signing_in_the_user_goes_where_they_were_going_and_nowhere_else()
     // An unsigned page request keeps where it was going, encoded.
     let browser = Browser::new(&server);
     let answer = browser.get("/web/series?page=2&q=a%20b").await;
+    assert_eq!(answer.status, StatusCode::SEE_OTHER);
     assert_eq!(
-        answer.status,
-        StatusCode::NOT_FOUND,
-        "no such page yet, and no sign-in asked for it"
+        answer.header("location"),
+        "/web/login?next=%2Fweb%2Fseries%3Fpage%3D2%26q%3Da%2520b"
     );
 }
 
@@ -395,7 +397,7 @@ async fn an_htmx_request_gets_the_content_alone_and_going_back_the_whole_page() 
     let text = fragment.text();
     assert!(text.starts_with("<title>Home · Manax</title>"), "{text}");
     assert!(!text.contains("<html") && !text.contains("<body"));
-    assert!(text.contains("reader"));
+    assert!(text.contains("Latest updated"));
 
     let back = browser
         .get_with(
@@ -689,4 +691,452 @@ async fn the_sweep_drops_expired_web_sessions() {
 async fn assert_ended(browser: &Browser<'_>) {
     let answer = browser.get("/web").await;
     assert_eq!(answer.status, StatusCode::SEE_OTHER, "still signed in");
+}
+
+const READER_PERMISSIONS: [Permission; 7] = [
+    Permission::ReadSeries,
+    Permission::ReadChapters,
+    Permission::ReadChapterRead,
+    Permission::ReadLibraries,
+    Permission::ReadTags,
+    Permission::ReadPersons,
+    Permission::ReadVolumes,
+];
+
+/// A signed-in browser of a user who reads everything the pages show.
+async fn reader<'a>(server: &'a Server, name: &str, rating: &str) -> (Browser<'a>, i64) {
+    let id = server.add_user(name, PASSWORD, rating, &READER_PERMISSIONS).await;
+    let browser = Browser::new(server);
+    assert_eq!(browser.sign_in(name, PASSWORD).await.status, StatusCode::SEE_OTHER);
+    (browser, id)
+}
+
+fn set_feature(server: &Server, key: FeatureType, value: bool) {
+    server.state.features.set(&[Feature { key, value }]).unwrap();
+}
+
+fn titles(page: &str) -> Vec<String> {
+    page.split("<span class=\"card-title\">")
+        .skip(1)
+        .map(|part| part.split("</span>").next().unwrap().to_owned())
+        .collect()
+}
+
+async fn touch(server: &Server, serie: i64, days_ago: i64) {
+    server
+        .insert_returning_id(move |c| {
+            diesel::update(series::table.find(serie))
+                .set(series::last_modification.eq(Utc::now() - Duration::days(days_ago)))
+                .execute(c)?;
+            Ok(0)
+        })
+        .await;
+}
+
+async fn add_read(server: &Server, user: i64, chapter: i64, page: i64) {
+    server
+        .insert_returning_id(move |c| {
+            diesel::insert_into(reads::table)
+                .values((
+                    reads::chapter_id.eq(chapter),
+                    reads::user_id.eq(user),
+                    reads::page.eq(page),
+                    reads::date.eq(Utc::now()),
+                ))
+                .execute(c)?;
+            Ok(0)
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn the_series_list_is_sorted_searched_and_filtered() {
+    let server = Server::with_web().await;
+    let (browser, _) = reader(&server, "ada", "Adult").await;
+    let beta = server.add_serie("beta", None).await;
+    let alpha = server.add_serie("Alpha", None).await;
+    let gamma = server.add_serie("Gamma", None).await;
+    touch(&server, beta, 1).await;
+    touch(&server, alpha, 3).await;
+    touch(&server, gamma, 2).await;
+    server.add_chapter(gamma, 1, &[("1.png", png(10, 10))]).await;
+    server
+        .add_chapter(gamma, 2, &[("1.png", png(10, 10)), ("2.png", png(10, 10))])
+        .await;
+    server.add_chapter(beta, 1, &[("1.png", png(10, 10))]).await;
+    let shelf = server.add_shelf("shelf", &[beta]).await;
+    let tag = server.add_tag("fun", &[alpha, gamma]).await;
+
+    let page = browser.get("/web/series").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(is_page(&page));
+    assert_eq!(
+        titles(&page.text()),
+        ["Alpha", "beta", "Gamma"],
+        "by name, case ignored"
+    );
+    assert!(
+        page.text()
+            .contains(&format!(r#"<option value="{shelf}">shelf</option>"#))
+    );
+
+    let updated = browser.get("/web/series?sort=updated").await;
+    assert_eq!(titles(&updated.text()), ["beta", "Gamma", "Alpha"], "latest first");
+    let oldest = browser.get("/web/series?sort=updated&order=asc").await;
+    assert_eq!(titles(&oldest.text()), ["Alpha", "Gamma", "beta"]);
+    let chapters = browser.get("/web/series?sort=chapters").await;
+    assert_eq!(titles(&chapters.text()), ["Gamma", "beta", "Alpha"]);
+    assert!(chapters.text().contains("2 chapters"));
+    assert!(chapters.text().contains("1 chapter<"));
+
+    let found = browser.get("/web/series?q=gam").await;
+    assert_eq!(titles(&found.text()), ["Gamma"]);
+    let none = browser.get("/web/series?q=zzz").await;
+    assert!(titles(&none.text()).is_empty());
+    assert!(none.text().contains("No series found."));
+    let library = browser.get(&format!("/web/series?library={shelf}")).await;
+    assert_eq!(titles(&library.text()), ["beta"]);
+    let tagged = browser.get(&format!("/web/series?tag={tag}")).await;
+    assert_eq!(titles(&tagged.text()), ["Alpha", "Gamma"]);
+    let escaped = browser.get("/web/series?q=%25").await;
+    assert!(titles(&escaped.text()).is_empty(), "a wildcard is matched literally");
+}
+
+#[tokio::test]
+async fn a_list_is_paged_and_each_page_comes_whole_or_as_a_fragment() {
+    let server = Server::with_web().await;
+    let (browser, _) = reader(&server, "ada", "Adult").await;
+    for number in 0..30 {
+        server.add_serie(&format!("serie {number:02}"), None).await;
+    }
+
+    let first = browser.get("/web/series").await;
+    assert_eq!(titles(&first.text()).len(), 24);
+    assert!(first.text().contains(r#"id="more-1""#));
+    assert!(first.text().contains("/web/series?sort=name&#38;order=asc&#38;page=2"));
+
+    // The end of the list coming into view asks for the cards alone.
+    let more = browser
+        .get_with(
+            "/web/series?sort=name&order=asc&page=2",
+            &[("hx-request", "true"), ("hx-target", "more-1")],
+        )
+        .await;
+    let text = more.text();
+    assert!(!text.contains("<html") && !text.contains("<title>"), "{text}");
+    assert_eq!(titles(&text).len(), 6);
+    assert!(!text.contains("more-"), "the last page links to none");
+    assert_eq!(more.header("vary"), "HX-Request, Accept-Language");
+
+    // The form swaps the results alone, a link the content with its title, a restore the whole page.
+    let results = browser
+        .get_with(
+            "/web/series?q=serie+0",
+            &[("hx-request", "true"), ("hx-target", "results")],
+        )
+        .await;
+    assert!(!results.text().contains("<h1>") && titles(&results.text()).len() == 10);
+    let content = browser
+        .get_with("/web/series", &[("hx-request", "true"), ("hx-target", "content")])
+        .await;
+    assert!(content.text().starts_with("<title>Series · Manax</title>"));
+    assert!(content.text().contains("<h1>Series</h1>") && !content.text().contains("<html"));
+    let restored = browser
+        .get_with(
+            "/web/series",
+            &[
+                ("hx-request", "true"),
+                ("hx-history-restore-request", "true"),
+                ("hx-target", "content"),
+            ],
+        )
+        .await;
+    assert!(restored.text().contains("<html"));
+
+    // Odd values fall back to the defaults.
+    let odd = browser
+        .get("/web/series?page=0&sort=nope&order=sideways&library=x&tag=y")
+        .await;
+    assert_eq!(odd.status, StatusCode::OK);
+    assert_eq!(titles(&odd.text()).len(), 24);
+    let past = browser.get("/web/series?page=9").await;
+    assert_eq!(past.status, StatusCode::OK);
+    assert!(titles(&past.text()).is_empty());
+}
+
+#[tokio::test]
+async fn a_serie_hidden_by_age_rating_is_not_listed_and_has_no_page() {
+    let server = Server::with_web().await;
+    let open = server.add_serie("Open", Some("Everyone")).await;
+    let adult = server.add_serie("Adult only", Some("Adult")).await;
+    let (kid, _) = reader(&server, "kid", "Everyone").await;
+    let (grown, _) = reader(&server, "grown", "Adult").await;
+
+    assert_eq!(titles(&kid.get("/web/series").await.text()), ["Open"]);
+    assert_eq!(titles(&kid.get("/web").await.text()), ["Open"]);
+    assert_eq!(titles(&grown.get("/web/series").await.text()), ["Adult only", "Open"]);
+    assert_eq!(kid.get(&format!("/web/series/{open}")).await.status, StatusCode::OK);
+    for path in [
+        format!("/web/series/{adult}"),
+        format!("/web/series/{adult}/poster"),
+        format!("/web/series/{adult}/banner"),
+        "/web/series/9999".to_owned(),
+    ] {
+        let hidden = kid.get(&path).await;
+        assert_eq!(hidden.status, StatusCode::NOT_FOUND, "{path}");
+        assert!(is_page(&hidden), "{path}");
+    }
+    assert_eq!(grown.get(&format!("/web/series/{adult}")).await.status, StatusCode::OK);
+    // The search cannot find it either.
+    assert!(titles(&kid.get("/web/series?q=Adult").await.text()).is_empty());
+}
+
+#[tokio::test]
+async fn the_serie_page_shows_its_parts_by_feature_and_permission() {
+    let server = Server::with_web().await;
+    let (browser, user) = reader(&server, "ada", "Adult").await;
+    let serie = server.add_serie("Moon <b>Walk</b>", None).await;
+    let other = server.add_serie("Sun", None).await;
+    server
+        .insert_returning_id(move |c| {
+            diesel::update(series::table.find(serie))
+                .set(series::description.eq("Line one\nLine two"))
+                .execute(c)?;
+            Ok(0)
+        })
+        .await;
+    let shelf = server.add_shelf("Main shelf", &[serie]).await;
+    let tag = server.add_tag("space", &[serie]).await;
+    let (_, person) = server.add_credit("Lovelace", "Countess", "author", &[serie]).await;
+    let first = server
+        .add_chapter(serie, 1, &[("1.png", png(10, 10)), ("2.png", png(10, 10))])
+        .await;
+    let second = server
+        .add_chapter(
+            serie,
+            2,
+            &[("1.png", png(10, 10)), ("2.png", png(10, 10)), ("3.png", png(10, 10))],
+        )
+        .await;
+    server.add_chapter(serie, 3, &[("1.png", png(10, 10))]).await;
+    add_read(&server, user, first, 1).await;
+    add_read(&server, user, second, 0).await;
+    server
+        .insert_returning_id(move |c| {
+            diesel::insert_into(volumes::table)
+                .values((
+                    volumes::serie_id.eq(serie),
+                    volumes::start_index.eq(1),
+                    volumes::end_index.eq(2),
+                    volumes::title.eq("Book one"),
+                ))
+                .returning(volumes::id)
+                .get_result(c)
+        })
+        .await;
+
+    let path = format!("/web/series/{serie}");
+    let page = browser.get(&path).await;
+    assert_eq!(page.status, StatusCode::OK);
+    let text = page.text();
+    assert!(is_page(&page));
+    assert!(text.contains("<h1>Moon &#60;b&#62;Walk&#60;/b&#62;</h1>"), "{text}");
+    assert!(text.contains("Line one\nLine two"));
+    assert!(text.contains(&format!(r#"src="/web/series/{serie}/poster""#)));
+    assert!(text.contains(&format!(r#"src="/web/series/{serie}/banner""#)));
+    assert!(text.contains(&format!(r#"href="/web/series?library={shelf}">Main shelf"#)));
+    assert!(text.contains(&format!(r#"href="/web/series?tag={tag}">space"#)));
+    assert!(text.contains(&format!(r#"href="/web/series?person={person}">Countess"#)));
+    assert!(text.contains("author"));
+    assert!(text.contains("Book one"));
+    assert!(text.contains("Chapter 1–2"));
+    assert!(text.contains("3 chapters"));
+    assert!(text.contains("Read</span>"), "chapter 1 reached its last page");
+    assert!(text.contains("Page 1 / 3"), "chapter 2 is started");
+    assert!(text.contains("Unread</span>"), "chapter 3");
+    assert!(!text.contains("Related series"), "RelatedSeries is off");
+    let fragment = browser
+        .get_with(&path, &[("hx-request", "true"), ("hx-target", "content")])
+        .await;
+    assert!(
+        fragment
+            .text()
+            .starts_with("<title>Moon &lt;b&gt;Walk&lt;/b&gt; · Manax</title>")
+    );
+
+    // Features off hide their parts.
+    set_feature(&server, FeatureType::Persons, false);
+    set_feature(&server, FeatureType::Volumes, false);
+    set_feature(&server, FeatureType::Banners, false);
+    let off = browser.get(&path).await.text();
+    assert!(!off.contains("Countess") && !off.contains("Book one") && !off.contains("/banner"));
+    assert!(off.contains("Chapter 1") && off.contains("space"));
+    set_feature(&server, FeatureType::Persons, true);
+    set_feature(&server, FeatureType::Volumes, true);
+    set_feature(&server, FeatureType::Banners, true);
+
+    // Related and similar series, when their feature is on.
+    set_feature(&server, FeatureType::RelatedSeries, true);
+    server
+        .insert_returning_id(move |c| {
+            use manax_server::schema::serie_relations;
+            diesel::insert_into(serie_relations::table)
+                .values((
+                    serie_relations::serie_id.eq(serie),
+                    serie_relations::related_serie_id.eq(other),
+                    serie_relations::relation_type.eq(1),
+                ))
+                .execute(c)?;
+            Ok(0)
+        })
+        .await;
+    let related = browser.get(&path).await.text();
+    assert!(related.contains("Related series") && related.contains(&format!(r#"href="/web/series/{other}">Sun"#)));
+    assert!(related.contains("Sequel"));
+
+    // Without the permission of a part, the part is left out and the page stays.
+    let partial = server
+        .add_user("partial", PASSWORD, "Adult", &[Permission::ReadSeries])
+        .await;
+    assert!(partial > 0);
+    let bare = Browser::new(&server);
+    bare.sign_in("partial", PASSWORD).await;
+    let text = bare.get(&path).await.text();
+    assert!(text.contains("<h1>Moon"));
+    for left_out in ["Main shelf", "space", "Countess", "Book one", "Chapters</h2>", "Unread"] {
+        assert!(!text.contains(left_out), "{left_out}");
+    }
+    // Chapters without the read marks show no state.
+    let marks = server
+        .add_user(
+            "nomarks",
+            PASSWORD,
+            "Adult",
+            &[Permission::ReadSeries, Permission::ReadChapters],
+        )
+        .await;
+    assert!(marks > 0);
+    let browser = Browser::new(&server);
+    browser.sign_in("nomarks", PASSWORD).await;
+    let text = browser.get(&path).await.text();
+    assert!(text.contains("Chapter 2") && !text.contains("Unread"));
+}
+
+#[tokio::test]
+async fn posters_and_banners_are_the_apis_with_the_cookie() {
+    let server = Server::with_web().await;
+    let (browser, _) = reader(&server, "ada", "Adult").await;
+    let serie = server.add_serie("With poster", None).await;
+    let folder = server.save_point.join(serie.to_string());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("poster"), png(20, 30)).unwrap();
+
+    let poster = browser.get(&format!("/web/series/{serie}/poster")).await;
+    assert_eq!(poster.status, StatusCode::OK);
+    assert_eq!(poster.header("content-type"), "image/png");
+    assert_eq!(poster.header("cache-control"), "private, no-cache");
+    assert!(poster.header("content-security-policy").contains("default-src 'none'"));
+    let etag = poster.header("etag");
+    let again = browser
+        .get_with(
+            &format!("/web/series/{serie}/poster"),
+            &[("if-none-match", etag.as_str())],
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        browser.get(&format!("/web/series/{serie}/banner")).await.status,
+        StatusCode::NOT_FOUND,
+        "no banner stored"
+    );
+    set_feature(&server, FeatureType::Banners, false);
+    assert_eq!(
+        browser.get(&format!("/web/series/{serie}/banner")).await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    let unsigned = Browser::new(&server).get(&format!("/web/series/{serie}/poster")).await;
+    assert_eq!(unsigned.status, StatusCode::SEE_OTHER);
+    let blind = server.add_user("blind", PASSWORD, "Adult", &[]).await;
+    assert!(blind > 0);
+    let blind = Browser::new(&server);
+    blind.sign_in("blind", PASSWORD).await;
+    assert_eq!(
+        blind.get(&format!("/web/series/{serie}/poster")).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(blind.get("/web/series").await.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        blind.get(&format!("/web/series/{serie}")).await.status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn the_home_page_continues_reading_and_lists_the_latest_series() {
+    let server = Server::with_web().await;
+    let (browser, user) = reader(&server, "ada", "Adult").await;
+    let old = server.add_serie("Old", None).await;
+    let new = server.add_serie("New", None).await;
+    let started = server.add_serie("Started", None).await;
+    touch(&server, old, 5).await;
+    touch(&server, new, 1).await;
+    touch(&server, started, 3).await;
+    let chapter = server
+        .add_chapter(
+            started,
+            7,
+            &[("1.png", png(10, 10)), ("2.png", png(10, 10)), ("3.png", png(10, 10))],
+        )
+        .await;
+    add_read(&server, user, chapter, 1).await;
+
+    let home = browser.get("/web").await;
+    let text = home.text();
+    assert_eq!(home.status, StatusCode::OK);
+    assert!(text.contains("Continue reading"), "{text}");
+    let reading = text.split("Latest updated").next().unwrap();
+    assert_eq!(titles(reading), ["Started"]);
+    assert!(reading.contains("Chapter 7 · Page 2 / 3"), "{reading}");
+    let latest = text.split("Latest updated").nth(1).unwrap();
+    assert_eq!(titles(latest), ["New", "Started", "Old"]);
+    let fragment = browser
+        .get_with("/web", &[("hx-request", "true"), ("hx-target", "content")])
+        .await;
+    assert!(fragment.text().starts_with("<title>Home · Manax</title>"));
+
+    // A user who cannot read series sees a line saying so, whatever else they hold.
+    let blind = server
+        .add_user("blind", PASSWORD, "Adult", &[Permission::ReadChapters])
+        .await;
+    assert!(blind > 0);
+    let blind = Browser::new(&server);
+    blind.sign_in("blind", PASSWORD).await;
+    let empty = blind.get("/web").await;
+    assert_eq!(empty.status, StatusCode::OK);
+    assert!(empty.text().contains("You may not see any series."));
+    assert!(titles(&empty.text()).is_empty());
+    // No read marks: nothing to continue.
+    let unmarked = server
+        .add_user("unmarked", PASSWORD, "Adult", &[Permission::ReadSeries])
+        .await;
+    assert!(unmarked > 0);
+    let unmarked = Browser::new(&server);
+    unmarked.sign_in("unmarked", PASSWORD).await;
+    assert!(!unmarked.get("/web").await.text().contains("Continue reading"));
+}
+
+#[tokio::test]
+async fn the_pages_are_in_french_for_a_french_browser() {
+    let server = Server::with_web().await;
+    let (browser, _) = reader(&server, "ada", "Adult").await;
+    let browser = Browser {
+        headers: vec![("accept-language", "fr")],
+        ..browser
+    };
+    server.add_serie("Lune", None).await;
+    let list = browser.get("/web/series").await.text();
+    assert!(list.contains("Rechercher") && list.contains("Trier par"), "{list}");
+    assert!(list.contains("0 chapitre<"), "{list}");
+    assert!(browser.get("/web").await.text().contains("Dernières modifications"));
 }

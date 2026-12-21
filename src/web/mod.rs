@@ -12,6 +12,7 @@ pub mod lang;
 mod login;
 mod pages;
 pub mod request;
+mod series;
 pub mod session;
 
 use askama::Template;
@@ -37,6 +38,10 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; st
 pub fn routes(state: AppState) -> Router<AppState> {
     let web = Router::new()
         .route("/web", get(pages::home))
+        .route("/web/series", get(series::list))
+        .route("/web/series/{id}", get(series::serie))
+        .route("/web/series/{id}/poster", get(series::poster))
+        .route("/web/series/{id}/banner", get(series::banner))
         .route("/web/login", get(login::page).post(login::sign_in))
         .route("/web/logout", post(login::sign_out))
         .route("/web/static/{version}/{name}", get(assets::serve))
@@ -210,6 +215,24 @@ pub fn html<T: Template>(ctx: &Ctx, username: Option<&str>, title: &str, content
         }
     });
     match rendered {
+        Ok(body) => (
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            )],
+            body,
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(%error, "a page could not be rendered");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// A part of a page, swapped into it: no title, no layout.
+pub fn part<T: Template>(content: &T) -> Response {
+    match content.render() {
         Ok(body) => (
             [(
                 header::CONTENT_TYPE,

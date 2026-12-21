@@ -220,7 +220,7 @@ async fn reads(State(state): State<AppState>, caller: Caller, Path(id): Path<i64
 }
 
 #[derive(Clone, Copy)]
-enum Image {
+pub(crate) enum Image {
     Poster,
     Banner,
 }
@@ -263,7 +263,13 @@ async fn banner(
     image(state, caller, id, headers, Image::Banner).await
 }
 
-async fn image(state: AppState, caller: Caller, id: i64, headers: HeaderMap, image: Image) -> ApiResult<Response> {
+pub(crate) async fn image(
+    state: AppState,
+    caller: Caller,
+    id: i64,
+    headers: HeaderMap,
+    image: Image,
+) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
     if let Image::Banner = image {
         state.features.require(FeatureType::Banners)?;

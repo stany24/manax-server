@@ -1,16 +1,15 @@
-<h1>{{ lang.t("Categories") }}</h1>
-{% if categories.is_empty() %}
+<h1 class="visually-hidden">{{ lang.t("Categories") }}</h1>
+{% if !tabs.is_empty() %}{% let tabs_label = lang.t("Categories") %}{% include "tabs.html" %}{% endif %}
+<div class="page">
+{% if let Some(series) = series %}
+{% if series.is_empty() %}
+<p class="muted">{{ lang.t("No series in this category.") }}</p>
+{% else %}
+<div class="grid">
+  {% for card in series %}{% include "card.html" %}{% endfor %}
+</div>
+{% endif %}
+{% else %}
 <p class="muted">{{ lang.t("No categories yet.") }}</p>
 {% endif %}
-{% for category in categories %}
-<section>
-  <h2>{{ category.name }}</h2>
-  {% if category.series.is_empty() %}
-  <p class="muted">{{ lang.t("No series in this category.") }}</p>
-  {% else %}
-  <div class="grid">
-    {% for card in category.series %}{% include "card.html" %}{% endfor %}
-  </div>
-  {% endif %}
-</section>
-{% endfor %}
+</div>

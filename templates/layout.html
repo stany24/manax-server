@@ -6,34 +6,46 @@
 <meta name="color-scheme" content="light dark">
 <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"[45]..","swap":true,"error":true},{"code":"...","swap":false}]}'>
 <title>{{ title }} · Manax</title>
+<link rel="icon" href="{{ urls.icon }}" type="image/svg+xml">
 <link rel="stylesheet" href="{{ urls.css }}">
 <script src="{{ urls.htmx }}" defer></script>
 <script src="{{ urls.reader }}" defer></script>
 <script src="{{ urls.live }}" defer></script>
+{# Not deferred: the theme chosen is set before anything is drawn. #}
+<script src="{{ urls.ui }}"></script>
 </head>
-<body hx-boost="true" hx-target="#content" hx-swap="innerHTML show:window:top" hx-push-url="true"{% if who.is_some() %} data-push="/web/push"{% endif %}>
-<header class="bar">
-  <a class="brand" href="/web">Manax</a>
-  {% if let Some(who) = who %}
+<body class="{% if who.is_some() %}app{% else %}welcome{% endif %}" hx-boost="true" hx-target="#content" hx-swap="innerHTML show:window:top" hx-push-url="true"{% if who.is_some() %} data-push="/web/push"{% endif %}>
+{% include "icons.html" %}
+{% if let Some(who) = who %}
+<header class="sidebar">
+  <a class="brand" href="/web">manax<span>.</span></a>
   <nav aria-label="{{ lang.t("Main navigation") }}">
-    <a href="/web">{{ lang.t("Home") }}</a>
-    <a href="/web/series">{{ lang.t("Series") }}</a>
-    {% if who.categories %}<a href="/web/categories">{{ lang.t("Categories") }}</a>{% endif %}
-    {% if who.ranks %}<a href="/web/ranks">{{ lang.t("Ranks") }}</a>{% endif %}
-    {% if who.stats %}<a href="/web/stats">{{ lang.t("Statistics") }}</a>{% endif %}
+    <p class="nav-heading">{{ lang.t("Library") }}</p>
+    <a href="/web" data-section="home"{% if section == "home" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span>{{ lang.t("Home") }}</span></a>
+    {% if who.categories %}<a href="/web/categories" data-section="categories"{% if section == "categories" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span>{{ lang.t("Categories") }}</span></a>{% endif %}
+    {% if who.ranks || who.stats %}<p class="nav-heading">{{ lang.t("Manage") }}</p>{% endif %}
+    {% if who.ranks %}<a href="/web/ranks" data-section="ranks"{% if section == "ranks" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg><span>{{ lang.t("Ranks") }}</span></a>{% endif %}
+    {% if who.stats %}<a href="/web/stats" data-section="stats"{% if section == "stats" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-bars"/></svg><span>{{ lang.t("Statistics") }}</span></a>{% endif %}
   </nav>
-  <form class="signout" method="post" action="/web/logout" hx-boost="false">
-    <span class="who">{{ who.username }}</span>
-    <button type="submit">{{ lang.t("Sign out") }}</button>
-  </form>
-  {% endif %}
-  <form class="languages" method="post" action="/web/language" hx-boost="false" aria-label="{{ lang.t("Language") }}">
-    {% for language in Lang::all() %}
-    <button type="submit" name="lang" value="{{ language.code() }}" lang="{{ language.code() }}"{% if language.code() == lang.code() %} aria-current="true"{% endif %}>{{ language.t("English") }}</button>
-    {% endfor %}
-  </form>
+  <div class="account">
+    <details class="drop">
+      <summary aria-label="{{ who.username }}">
+        <span class="avatar" aria-hidden="true">{{ who.initial }}</span>
+        <span class="who"><span class="who-name">{{ who.username }}</span><span class="who-role">{% match who.role %}{% when UserRole::Owner %}{{ lang.t("Owner") }}{% when UserRole::Admin %}{{ lang.t("Admin") }}{% when UserRole::User %}{{ lang.t("User") }}{% endmatch %}</span></span>
+      </summary>
+      <div class="panel">
+        {% include "languages.html" %}
+        <form class="signout" method="post" action="/web/logout" hx-boost="false">
+          <button class="option" type="submit">{{ lang.t("Sign out") }}</button>
+        </form>
+      </div>
+    </details>
+    <button class="icon-button" type="button" data-theme-toggle aria-label="{{ lang.t("Light or dark theme") }}" title="{{ lang.t("Light or dark theme") }}"><svg class="icon to-dark" aria-hidden="true"><use href="#i-moon"/></svg><svg class="icon to-light" aria-hidden="true"><use href="#i-sun"/></svg></button>
+  </div>
 </header>
+{% endif %}
 <span id="live" hidden hx-push-url="false" hx-swap="innerHTML show:none"></span>
 <main id="content">{{ content|safe }}</main>
+{% if who.is_none() %}{% include "languages.html" %}{% endif %}
 </body>
 </html>

@@ -105,10 +105,13 @@
     timer = setTimeout(run, delay);
   }
 
-  // Typing in a field of the page: its content is not swapped under the user's hands.
+  // Typing in a field of the page, or in one of its menus: its content is not swapped under the user's hands.
   function typing() {
     const field = document.activeElement;
     const content = document.getElementById('content');
+    if (content && content.querySelector('details.drop[open]')) {
+      return true;
+    }
     return !!field && !!content && content.contains(field) && field.matches('input, select, textarea');
   }
 

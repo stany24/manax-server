@@ -36,10 +36,12 @@ pub struct Ctx {
     pub secure: bool,
     /// The host the client used, as told by a trusted proxy or the `Host` header.
     pub host: Option<String>,
+    /// The path asked for: the layout marks its page in the navigation.
+    pub path: String,
 }
 
 impl Ctx {
-    pub fn of(peer: IpAddr, headers: &HeaderMap, trusted: &[Network]) -> Self {
+    pub fn of(peer: IpAddr, path: &str, headers: &HeaderMap, trusted: &[Network]) -> Self {
         let proxied = is_proxy(peer, trusted);
         let forwarded = |name: &str| proxied.then(|| last_hop(headers, name)).flatten();
         Self {
@@ -52,6 +54,7 @@ impl Ctx {
             host: forwarded(FORWARDED_HOST)
                 .or_else(|| header(headers, HOST.as_str()).map(str::to_owned))
                 .map(|host| host.to_ascii_lowercase()),
+            path: path.to_owned(),
         }
     }
 
@@ -77,7 +80,12 @@ impl FromRequestParts<AppState> for Ctx {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
         let peer = peer(parts).await;
-        Ok(Self::of(peer, &parts.headers, &state.config.trusted_proxies))
+        Ok(Self::of(
+            peer,
+            parts.uri.path(),
+            &parts.headers,
+            &state.config.trusted_proxies,
+        ))
     }
 }
 
@@ -190,7 +198,7 @@ mod tests {
 
     #[test]
     fn origin_or_referer_must_name_the_host() {
-        let ctx = Ctx::of(OUTSIDE, &headers(&[("host", "Manax.test:5246")]), &[]);
+        let ctx = Ctx::of(OUTSIDE, "/web", &headers(&[("host", "Manax.test:5246")]), &[]);
         assert!(ctx.same_origin(&headers(&[("origin", "http://manax.test:5246")])));
         assert!(ctx.same_origin(&headers(&[("referer", "http://manax.test:5246/web/login?x=1")])));
         assert!(!ctx.same_origin(&headers(&[("origin", "http://evil.test")])));
@@ -213,20 +221,20 @@ mod tests {
             ("x-forwarded-host", "manax.test"),
             ("x-forwarded-proto", "https"),
         ];
-        let direct = Ctx::of(OUTSIDE, &headers(&forwarded), &[]);
+        let direct = Ctx::of(OUTSIDE, "/web", &headers(&forwarded), &[]);
         assert_eq!((direct.secure, direct.host.as_deref()), (false, Some("inner:5246")));
-        let proxied = Ctx::of(LOCAL, &headers(&forwarded), &[]);
+        let proxied = Ctx::of(LOCAL, "/web", &headers(&forwarded), &[]);
         assert_eq!((proxied.secure, proxied.host.as_deref()), (true, Some("manax.test")));
-        let listed = Ctx::of(OUTSIDE, &headers(&forwarded), &["8.8.8.0/24".parse().unwrap()]);
+        let listed = Ctx::of(OUTSIDE, "/web", &headers(&forwarded), &["8.8.8.0/24".parse().unwrap()]);
         assert!(listed.secure);
         // Only the last hop is the proxy's.
-        let chain = Ctx::of(LOCAL, &headers(&[("x-forwarded-proto", "https, http")]), &[]);
+        let chain = Ctx::of(LOCAL, "/web", &headers(&[("x-forwarded-proto", "https, http")]), &[]);
         assert!(!chain.secure);
     }
 
     #[test]
     fn a_fragment_is_an_htmx_request_that_is_not_a_history_restore() {
-        let fragment = |pairs: &[(&'static str, &str)]| Ctx::of(OUTSIDE, &headers(pairs), &[]).fragment;
+        let fragment = |pairs: &[(&'static str, &str)]| Ctx::of(OUTSIDE, "/web", &headers(pairs), &[]).fragment;
         assert!(!fragment(&[]));
         assert!(fragment(&[("hx-request", "true")]));
         assert!(!fragment(&[
@@ -257,7 +265,7 @@ mod tests {
     fn a_language_chosen_comes_before_accept_language() {
         let lang = |cookie: &str| {
             let sent = headers(&[("accept-language", "fr"), ("cookie", cookie)]);
-            Ctx::of(OUTSIDE, &sent, &[]).lang.code()
+            Ctx::of(OUTSIDE, "/web", &sent, &[]).lang.code()
         };
         assert_eq!(lang("a=b; manax_web_language=en"), "en");
         assert_eq!(lang("manax_web_language=xx"), "fr");

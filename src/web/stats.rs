@@ -18,6 +18,8 @@ use crate::state::AppState;
 struct Stats {
     lang: Lang,
     stats: manax_library::dto::stats::UserStatsDto,
+    /// The series of the rank given most, the full length of a bar.
+    most_ranked: i32,
 }
 
 /// `GET /web/stats`: 403 without `ReadSelfStats`, as `api/me/stats`.
@@ -32,6 +34,11 @@ pub async fn page(ctx: Ctx, State(state): State<AppState>, user: WebUser) -> Res
         .db
         .run(move |connection| self_stats_of(connection, caller.user_id(), caller.visibility))
         .await?;
-    let page = Stats { lang, stats };
+    let most_ranked = stats.ranks.iter().map(|item| item.count).max().unwrap_or(0);
+    let page = Stats {
+        lang,
+        stats,
+        most_ranked,
+    };
     Ok(super::html(&ctx, Some(&who), lang.t("Statistics"), &page))
 }

@@ -1,5 +1,10 @@
 <a class="poster-card" href="/web/series/{{ card.id }}">
-  <img src="/web/series/{{ card.id }}/poster" alt="" loading="lazy" width="200" height="300">
+  <span class="cover">
+    <img src="/web/series/{{ card.id }}/poster" alt="" loading="lazy" width="200" height="300">
+    {% if card.finished %}<span class="cover-check"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">{{ lang.t("All read") }}</span></span>
+    {% else if card.unread > 0 %}<span class="badge"><span class="visually-hidden">{{ lang.t("Unread") }}: </span>{{ card.unread }}</span>
+    {% if card.read > 0 %}<progress max="{{ card.unread + card.read }}" value="{{ card.read }}" aria-hidden="true"></progress>{% endif %}{% endif %}
+  </span>
   <span class="card-title">{{ card.title }}</span>
-  <span class="muted card-meta">{{ card.chapters }} {{ lang.plural("chapter", "chapters", *card.chapters) }}</span>
+  <span class="card-meta">{{ card.chapters }} {{ lang.plural("chapter", "chapters", *card.chapters) }}</span>
 </a>

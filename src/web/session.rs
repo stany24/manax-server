@@ -9,11 +9,13 @@ use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use diesel::prelude::*;
 use manax_library::dto::permission::Permission;
+use manax_library::dto::user::UserRole;
 
 use super::request::session_cookie;
 use crate::auth::Caller;
 use crate::auth::tokens::AccessToken;
 use crate::error::{ApiError, ApiResult};
+use crate::routes::auth::role_of;
 use crate::schema::{user_permissions, users};
 use crate::state::AppState;
 use crate::visibility::visibility_of;
@@ -24,6 +26,7 @@ const LOGIN: &str = "/web/login";
 pub struct WebUser {
     pub caller: Caller,
     pub session_id: i64,
+    pub role: UserRole,
 }
 
 impl WebUser {
@@ -42,22 +45,22 @@ pub async fn find(state: &AppState, token: &str) -> ApiResult<Option<WebUser>> {
             let Some(session) = tokens.web_session(connection, &token)? else {
                 return Ok(None);
             };
-            let username: Option<String> = users::table
+            let user: Option<(String, i32)> = users::table
                 .find(session.user_id)
-                .select(users::username)
+                .select((users::username, users::role))
                 .first(connection)
                 .optional()?;
-            let Some(username) = username else {
+            let Some((username, role)) = user else {
                 return Ok(None);
             };
             let codes: Vec<i32> = user_permissions::table
                 .filter(user_permissions::user_id.eq(session.user_id))
                 .select(user_permissions::permission)
                 .load(connection)?;
-            Ok(Some((session, username, codes)))
+            Ok(Some((session, username, role, codes)))
         })
         .await?;
-    let Some((session, username, codes)) = found else {
+    let Some((session, username, role, codes)) = found else {
         return Ok(None);
     };
     let visibility = visibility_of(&state.db, &state.features, session.user_id).await?;
@@ -73,6 +76,7 @@ pub async fn find(state: &AppState, token: &str) -> ApiResult<Option<WebUser>> {
             visibility,
         },
         session_id: session.id,
+        role: role_of(role),
     }))
 }
 

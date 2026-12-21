@@ -1,0 +1,9 @@
+<div class="linked">
+  {% for serie in linked %}
+  <a class="poster-card" href="/web/series/{{ serie.id }}">
+    {% if let Some(relation) = serie.relation %}<span class="relation">{{ relation }}</span>{% endif %}
+    <span class="cover"><img src="/web/series/{{ serie.id }}/poster" alt="" loading="lazy" width="200" height="300"></span>
+    <span class="card-title">{{ serie.title }}</span>
+  </a>
+  {% endfor %}
+</div>

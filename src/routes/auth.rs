@@ -74,7 +74,7 @@ impl User {
 }
 
 /// A stored role; an unknown number reads as the lowest.
-pub(super) fn role_of(code: i32) -> UserRole {
+pub(crate) fn role_of(code: i32) -> UserRole {
     match code {
         3 => UserRole::Owner,
         2 => UserRole::Admin,

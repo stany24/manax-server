@@ -368,33 +368,45 @@ async fn progress(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
     let user_id = caller.user_id();
     let items = state
         .db
-        .run(move |connection| -> ApiResult<Vec<SerieProgressDto>> {
-            let read: Vec<(i64, i64, i64)> = reads::table
-                .inner_join(chapters::table)
-                .filter(reads::user_id.eq(user_id))
-                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select((chapters::serie_id, reads::page, chapters::number_of_pages))
-                .load(connection)?;
-            let mut finished: HashMap<i64, u32> = HashMap::new();
-            for (serie_id, page, pages) in read {
-                *finished.entry(serie_id).or_default() += u32::from(is_finished(unsigned(page), unsigned(pages)));
-            }
-            let counts: Vec<(i64, i64)> = chapters::table
-                .filter(chapters::serie_id.eq_any(finished.keys().copied().collect::<Vec<_>>()))
-                .group_by(chapters::serie_id)
-                .select((chapters::serie_id, diesel::dsl::count_star()))
-                .load(connection)?;
-            let mut items: Vec<SerieProgressDto> = counts
-                .into_iter()
-                .map(|(serie_id, count)| SerieProgressDto {
-                    serie_id,
-                    chapters: count as u32,
-                    finished: finished.get(&serie_id).copied().unwrap_or_default(),
-                })
-                .collect();
-            items.sort_by_key(|item| item.serie_id);
-            Ok(items)
-        })
+        .run(move |connection| progress_of(connection, visibility, user_id, None))
         .await?;
     Ok(Json(items))
+}
+
+/// The rule of `api/me/progress`, for the series in `only` when given: the web UI marks its cards with it.
+pub(crate) fn progress_of(
+    connection: &mut SqliteConnection,
+    visibility: Visibility,
+    user_id: i64,
+    only: Option<&[i64]>,
+) -> ApiResult<Vec<SerieProgressDto>> {
+    let mut query = reads::table
+        .inner_join(chapters::table)
+        .filter(reads::user_id.eq(user_id))
+        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+        .select((chapters::serie_id, reads::page, chapters::number_of_pages))
+        .into_boxed();
+    if let Some(only) = only {
+        query = query.filter(chapters::serie_id.eq_any(only));
+    }
+    let read: Vec<(i64, i64, i64)> = query.load(connection)?;
+    let mut finished: HashMap<i64, u32> = HashMap::new();
+    for (serie_id, page, pages) in read {
+        *finished.entry(serie_id).or_default() += u32::from(is_finished(unsigned(page), unsigned(pages)));
+    }
+    let counts: Vec<(i64, i64)> = chapters::table
+        .filter(chapters::serie_id.eq_any(finished.keys().copied().collect::<Vec<_>>()))
+        .group_by(chapters::serie_id)
+        .select((chapters::serie_id, diesel::dsl::count_star()))
+        .load(connection)?;
+    let mut items: Vec<SerieProgressDto> = counts
+        .into_iter()
+        .map(|(serie_id, count)| SerieProgressDto {
+            serie_id,
+            chapters: count as u32,
+            finished: finished.get(&serie_id).copied().unwrap_or_default(),
+        })
+        .collect();
+    items.sort_by_key(|item| item.serie_id);
+    Ok(items)
 }

@@ -19,8 +19,10 @@ const CSS: &str = "app.css";
 const HTMX: &str = "htmx-2.0.11.min.js";
 const READER: &str = "reader.js";
 const LIVE: &str = "live.js";
+const UI: &str = "ui.js";
+const ICON: &str = "icon.svg";
 
-const ASSETS: [Asset; 4] = [
+const ASSETS: [Asset; 8] = [
     Asset {
         name: CSS,
         content_type: "text/css; charset=utf-8",
@@ -40,6 +42,27 @@ const ASSETS: [Asset; 4] = [
         name: LIVE,
         content_type: "text/javascript; charset=utf-8",
         bytes: include_bytes!("static/live.js"),
+    },
+    Asset {
+        name: UI,
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("static/ui.js"),
+    },
+    Asset {
+        name: ICON,
+        content_type: "image/svg+xml",
+        bytes: include_bytes!("static/icon.svg"),
+    },
+    // The client's fonts, which the stylesheet names beside itself; their licences are `static/*-OFL.txt`.
+    Asset {
+        name: "inter.woff2",
+        content_type: "font/woff2",
+        bytes: include_bytes!("static/inter.woff2"),
+    },
+    Asset {
+        name: "space-grotesk.woff2",
+        content_type: "font/woff2",
+        bytes: include_bytes!("static/space-grotesk.woff2"),
     },
 ];
 
@@ -65,12 +88,14 @@ fn url(name: &str) -> String {
     format!("/web/static/{}/{name}", version())
 }
 
-/// Where the stylesheet, htmx and the scripts are served.
+/// Where the stylesheet, htmx, the scripts and the icon are served.
 pub struct Urls {
     pub css: String,
     pub htmx: String,
     pub reader: String,
     pub live: String,
+    pub ui: String,
+    pub icon: String,
 }
 
 pub fn urls() -> &'static Urls {
@@ -80,6 +105,8 @@ pub fn urls() -> &'static Urls {
         htmx: url(HTMX),
         reader: url(READER),
         live: url(LIVE),
+        ui: url(UI),
+        icon: url(ICON),
     })
 }
 

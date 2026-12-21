@@ -68,9 +68,6 @@ msgstr "Requête refusée"
 msgid "The request could not be used."
 msgstr "La requête n'a pas pu être traitée."
 
-msgid "All libraries"
-msgstr "Toutes les bibliothèques"
-
 msgid "All series"
 msgstr "Toutes les séries"
 
@@ -94,9 +91,6 @@ msgstr "Terminée"
 
 msgid "Continue reading"
 msgstr "Reprendre la lecture"
-
-msgid "Credits"
-msgstr "Crédits"
 
 msgid "Date added"
 msgstr "Date d'ajout"
@@ -137,12 +131,6 @@ msgstr "En cours"
 msgid "Order"
 msgstr "Ordre"
 
-msgid "Page"
-msgstr "Page"
-
-msgid "Persons"
-msgstr "Personnes"
-
 msgid "Prequel"
 msgstr "Préquelle"
 
@@ -164,9 +152,6 @@ msgstr "Séries"
 msgid "Side story"
 msgstr "Histoire parallèle"
 
-msgid "Similar"
-msgstr "Similaire"
-
 msgid "Sort by"
 msgstr "Trier par"
 
@@ -182,9 +167,6 @@ msgstr "Non lu"
 msgid "Updated"
 msgstr "Modifiée le"
 
-msgid "Volumes"
-msgstr "Tomes"
-
 msgid "You may not see any series."
 msgstr "Vous n'avez le droit de voir aucune série."
 
@@ -192,11 +174,6 @@ msgid "chapter"
 msgid_plural "chapters"
 msgstr[0] "chapitre"
 msgstr[1] "chapitres"
-
-msgid "page"
-msgid_plural "pages"
-msgstr[0] "page"
-msgstr[1] "pages"
 
 msgid "This page could not be loaded."
 msgstr "Cette page n'a pas pu être chargée."
@@ -269,3 +246,88 @@ msgstr "Restant"
 
 msgid "Reading time"
 msgstr "Temps de lecture"
+
+msgid "Manage"
+msgstr "Gestion"
+
+msgid "Owner"
+msgstr "Propriétaire"
+
+msgid "Admin"
+msgstr "Administrateur"
+
+msgid "User"
+msgstr "Utilisateur"
+
+msgid "Light or dark theme"
+msgstr "Thème clair ou sombre"
+
+msgid "Newly added"
+msgstr "Nouveautés"
+
+msgid "No."
+msgstr "N°"
+
+msgid "Previous"
+msgstr "Précédent"
+
+msgid "Next"
+msgstr "Suivant"
+
+msgid "Back"
+msgstr "Retour"
+
+msgid "Ch."
+msgstr "Ch."
+
+msgid "p."
+msgstr "p."
+
+msgid "Continue"
+msgstr "Continuer"
+
+msgid "Start"
+msgstr "Commencer"
+
+msgid "No volume"
+msgstr "Sans volume"
+
+msgid "All read"
+msgstr "Tout lu"
+
+msgid "{} of {} read"
+msgstr "{} sur {} lus"
+
+msgid "More actions"
+msgstr "Plus d’actions"
+
+msgid "People"
+msgstr "Personnes"
+
+msgid "Similar series"
+msgstr "Séries similaires"
+
+msgid "Clear all"
+msgstr "Tout effacer"
+
+msgid "Remove"
+msgstr "Retirer"
+
+msgid "Series progress"
+msgstr "Progression des séries"
+
+msgid "Chapters progress"
+msgstr "Progression des chapitres"
+
+msgid "Rank distribution"
+msgstr "Répartition des rangs"
+
+msgid "series"
+msgid_plural "series"
+msgstr[0] "série"
+msgstr[1] "séries"
+
+msgid "volume"
+msgid_plural "volumes"
+msgstr[0] "volume"
+msgstr[1] "volumes"

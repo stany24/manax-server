@@ -1,18 +1,18 @@
 <div class="sign-in">
-<h1>{{ lang.t("Sign in") }}</h1>
+<h1>Manax</h1>
 {% if claimable %}
 <p class="notice">{{ lang.t("Set the server up with the desktop client first.") }}</p>
 {% else %}
-{% if let Some(message) = error %}
-<p class="notice error" role="alert">{{ message }}</p>
-{% endif %}
-<form class="card" method="post" action="/web/login" hx-boost="false">
-  <label for="username">{{ lang.t("Username") }}</label>
-  <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" required autofocus>
-  <label for="password">{{ lang.t("Password") }}</label>
-  <input id="password" name="password" type="password" autocomplete="current-password" required>
+<form method="post" action="/web/login" hx-boost="false">
+  <label class="visually-hidden" for="username">{{ lang.t("Username") }}</label>
+  <input id="username" name="username" type="text" placeholder="{{ lang.t("Username") }}" autocomplete="username" autocapitalize="none" required autofocus>
+  <label class="visually-hidden" for="password">{{ lang.t("Password") }}</label>
+  <input id="password" name="password" type="password" placeholder="{{ lang.t("Password") }}" autocomplete="current-password" required>
   <input type="hidden" name="next" value="{{ next }}">
-  <button type="submit">{{ lang.t("Sign in") }}</button>
+  <button class="button primary" type="submit">{{ lang.t("Sign in") }}</button>
 </form>
+{% if let Some(message) = error %}
+<p class="error" role="alert">{{ message }}</p>
+{% endif %}
 {% endif %}
 </div>

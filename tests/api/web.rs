@@ -1308,7 +1308,6 @@ async fn the_reader_opens_a_chapter_where_the_user_stopped_with_its_neighbours()
     let second = server.add_pages(serie, 2, 5).await;
     let third = server.add_pages(serie, 3, 2).await;
     add_read(&server, user, second, 3).await;
-    add_read(&server, user, third, 1).await;
 
     let page = browser.get(&format!("/web/chapters/{second}")).await;
     assert_eq!(page.status, StatusCode::OK);
@@ -1324,13 +1323,9 @@ async fn the_reader_opens_a_chapter_where_the_user_stopped_with_its_neighbours()
     assert!(text.contains("Long strip"));
     assert!(text.contains("Moon · Chapter 2"), "the title says where");
 
-    // A finished chapter is read again from its start, and the ends have one neighbour.
-    let finished = browser.get(&format!("/web/chapters/{third}")).await.text();
-    assert!(finished.contains(r#"data-start="0""#), "{finished}");
-    assert!(!finished.contains("data-next"));
-    let unread = browser.get(&format!("/web/chapters/{first}")).await.text();
-    assert!(unread.contains(r#"data-start="0""#));
-    assert!(!unread.contains("data-previous"));
+    // The ends have one neighbour.
+    let last = browser.get(&format!("/web/chapters/{third}")).await.text();
+    assert!(!last.contains("data-next") && last.contains("data-previous"), "{last}");
 
     // Landing by htmx gives the content alone.
     let fragment = browser

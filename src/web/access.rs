@@ -6,23 +6,26 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::dto::action::Action;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::read::{ContinueReadingDto, SerieProgressDto};
+use manax_library::dto::read::{
+    ChapterProgress, ContinueReadingDto, SerieProgressDto, is_finished, reading_position, start_page,
+};
 use manax_library::dto::serie::{SerieDto, SerieRelationType};
 
 use super::WebError;
 use crate::auth::Caller;
 use crate::error::ApiResult;
 use crate::features::Features;
-use crate::routes::reads::{continue_reading_of, progress_of};
+use crate::routes::reads::{continue_reading_of, progress_of, unsigned};
 use crate::routes::serie_search::{self, Page, Wanted};
-use crate::schema::{libraries, person_roles, persons, ranks, tags, user_ranks};
+use crate::schema::{chapters, libraries, person_roles, persons, ranks, reads, series, tags, user_ranks, volumes};
 use crate::serie::{load_series, person_name};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_libraries, visible_tags};
+use crate::visibility::{Visibility, visible_libraries, visible_serie_ids, visible_tags};
 
 #[derive(Clone)]
 pub struct Access {
@@ -62,6 +65,70 @@ pub struct Credit {
     pub person_id: i64,
     pub name: String,
     pub role: String,
+}
+
+/// How far the user is in a chapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadState {
+    Unread,
+    /// The page reached, from 1.
+    Started(u32),
+    Finished,
+}
+
+/// A chapter in the list of its serie.
+pub struct Chapter {
+    pub id: i64,
+    pub number: u32,
+    pub title: Option<String>,
+    pub pages: u32,
+    pub added: DateTime<Utc>,
+    /// `None` to a user who may not see their reads.
+    pub state: Option<ReadState>,
+}
+
+pub struct Volume {
+    pub title: String,
+    /// Its first and last chapters, by number.
+    pub range: (u32, u32),
+}
+
+/// The chapter to go on with, by the library's rule.
+pub struct Next {
+    pub id: i64,
+    pub number: u32,
+    /// Whether the user read any of the serie.
+    pub started: bool,
+}
+
+/// What a serie has to read.
+pub struct Chapters {
+    /// By number.
+    pub chapters: Vec<Chapter>,
+    /// By first chapter.
+    pub volumes: Vec<Volume>,
+    /// None when every chapter is read, or to a user who may not see their reads.
+    pub next: Option<Next>,
+    /// Whether the user may mark a chapter read or unread.
+    pub marks: bool,
+}
+
+/// A chapter to read, and where it is in its serie.
+pub struct OpenChapter {
+    pub id: i64,
+    pub serie_id: i64,
+    /// None for a user who may read chapters but not series.
+    pub serie_title: Option<String>,
+    pub number: u32,
+    pub title: Option<String>,
+    pub pages: u32,
+    /// The page to open on, from 0: where the user stopped, by the library's rule.
+    pub start: u32,
+    /// The chapters before and after it, by id.
+    pub previous: Option<i64>,
+    pub next: Option<i64>,
+    /// Whether the user's progress is recorded.
+    pub report: bool,
 }
 
 /// A serie another one names.
@@ -230,6 +297,173 @@ impl Access {
             .collect())
     }
 
+    /// The chapters of a serie in order, with its volumes and how far the user is in each; none of a serie they may not
+    /// see.
+    pub fn chapters(&self, connection: &mut SqliteConnection, serie_id: i64) -> QueryResult<Option<Chapters>> {
+        type Row = (
+            i64,
+            i64,
+            Option<String>,
+            i64,
+            DateTime<Utc>,
+            Option<(i64, DateTime<Utc>)>,
+        );
+        if !self.holds(Permission::ReadChapters) {
+            return Ok(None);
+        }
+        let shows_reads = self.holds(Permission::ReadChapterRead);
+        let found: Vec<Row> = chapters::table
+            .left_join(
+                reads::table.on(reads::chapter_id
+                    .eq(chapters::id)
+                    .and(reads::user_id.eq(self.user_id()))),
+            )
+            .filter(chapters::serie_id.eq(serie_id))
+            .filter(chapters::serie_id.eq_any(visible_serie_ids(self.visibility())))
+            .order(chapters::number)
+            .select((
+                chapters::id,
+                chapters::number,
+                chapters::title,
+                chapters::number_of_pages,
+                chapters::creation,
+                (reads::page, reads::date).nullable(),
+            ))
+            .load(connection)?;
+        let volumes: Vec<(String, i64, i64)> = if self.holds(Permission::ReadVolumes) {
+            volumes::table
+                .filter(volumes::serie_id.eq(serie_id))
+                .filter(volumes::serie_id.eq_any(visible_serie_ids(self.visibility())))
+                .order(volumes::start_index)
+                .select((volumes::title, volumes::start_index, volumes::end_index))
+                .load(connection)?
+        } else {
+            Vec::new()
+        };
+        let next = if shows_reads {
+            let progress: Vec<ChapterProgress> = found
+                .iter()
+                .map(|(id, _, _, pages, _, read)| ChapterProgress {
+                    chapter_id: *id,
+                    number_of_pages: unsigned(*pages),
+                    read: read.map(|(page, date)| (unsigned(page), date)),
+                })
+                .collect();
+            let position = reading_position(&progress);
+            position.next.and_then(|id| {
+                Some(Next {
+                    id,
+                    number: unsigned(found.iter().find(|row| row.0 == id)?.1),
+                    started: position.last_read.is_some(),
+                })
+            })
+        } else {
+            None
+        };
+        Ok(Some(Chapters {
+            chapters: found
+                .into_iter()
+                .map(|(id, number, title, pages, added, read)| {
+                    let pages = unsigned(pages);
+                    Chapter {
+                        id,
+                        number: unsigned(number),
+                        title,
+                        pages,
+                        added,
+                        state: shows_reads.then(|| match read {
+                            None => ReadState::Unread,
+                            Some((page, _)) if is_finished(unsigned(page), pages) => ReadState::Finished,
+                            Some((page, _)) => ReadState::Started(unsigned(page) + 1),
+                        }),
+                    }
+                })
+                .collect(),
+            volumes: volumes
+                .into_iter()
+                .map(|(title, start, end)| Volume {
+                    title,
+                    range: (unsigned(start), unsigned(end)),
+                })
+                .collect(),
+            next,
+            marks: self.holds(Permission::WriteChapterRead),
+        }))
+    }
+
+    /// The chapters of the serie this one is in; `None` when there is no such chapter for the user.
+    pub fn chapters_beside(&self, connection: &mut SqliteConnection, id: i64) -> QueryResult<Option<Chapters>> {
+        let serie_id: Option<i64> = chapters::table
+            .find(id)
+            .filter(chapters::serie_id.eq_any(visible_serie_ids(self.visibility())))
+            .select(chapters::serie_id)
+            .first(connection)
+            .optional()?;
+        match serie_id {
+            Some(serie_id) => self.chapters(connection, serie_id),
+            None => Ok(None),
+        }
+    }
+
+    /// The chapter to open; `None` when there is no such chapter for the user.
+    pub fn chapter(&self, connection: &mut SqliteConnection, id: i64) -> QueryResult<Option<OpenChapter>> {
+        if !self.holds(Permission::ReadChapters) {
+            return Ok(None);
+        }
+        let found: Option<(i64, String, i64, Option<String>, i64)> = chapters::table
+            .inner_join(series::table)
+            .filter(chapters::id.eq(id))
+            .filter(chapters::serie_id.eq_any(visible_serie_ids(self.visibility())))
+            .select((
+                chapters::serie_id,
+                series::title,
+                chapters::number,
+                chapters::title,
+                chapters::number_of_pages,
+            ))
+            .first(connection)
+            .optional()?;
+        let Some((serie_id, serie_title, number, title, pages)) = found else {
+            return Ok(None);
+        };
+        let pages = unsigned(pages);
+        let read: Option<i64> = if self.holds(Permission::ReadChapterRead) {
+            reads::table
+                .find((id, self.user_id()))
+                .select(reads::page)
+                .first(connection)
+                .optional()?
+        } else {
+            None
+        };
+        let previous = chapters::table
+            .filter(chapters::serie_id.eq(serie_id))
+            .filter(chapters::number.lt(number))
+            .order(chapters::number.desc())
+            .select(chapters::id)
+            .first(connection)
+            .optional()?;
+        let next = chapters::table
+            .filter(chapters::serie_id.eq(serie_id))
+            .filter(chapters::number.gt(number))
+            .order(chapters::number.asc())
+            .select(chapters::id)
+            .first(connection)
+            .optional()?;
+        Ok(Some(OpenChapter {
+            id,
+            serie_id,
+            serie_title: self.holds(Permission::ReadSeries).then_some(serie_title),
+            number: unsigned(number),
+            title,
+            pages,
+            start: start_page(read.map(unsigned), pages),
+            previous,
+            next,
+            report: self.holds(Permission::WriteChapterRead),
+        }))
+    }
+
     /// The names of every library.
     pub fn libraries(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<(i64, String)>> {
         if !self.holds(Permission::ReadLibraries) {
@@ -355,7 +589,6 @@ impl Access {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
     use diesel::connection::SimpleConnection;
     use manax_library::dto::feature::Feature;
 
@@ -363,7 +596,32 @@ mod tests {
     use crate::auth::tokens::AccessToken;
     use crate::db::{Connection, Database};
     use crate::error::ApiError;
-    use crate::schema::{chapters, reads};
+
+    fn add_chapter(connection: &mut Connection, id: i64, serie: i64, number: i64, pages: i64) -> QueryResult<usize> {
+        diesel::insert_into(chapters::table)
+            .values((
+                chapters::id.eq(id),
+                chapters::serie_id.eq(serie),
+                chapters::number.eq(number),
+                chapters::number_of_pages.eq(pages),
+                chapters::creation.eq(Utc::now()),
+                chapters::last_modification.eq(Utc::now()),
+                chapters::min_page_width.eq(0),
+            ))
+            .execute(connection)
+    }
+
+    /// User 1 reached the page, from 0.
+    fn add_read(connection: &mut Connection, chapter: i64, page: i64) -> QueryResult<usize> {
+        diesel::insert_into(reads::table)
+            .values((
+                reads::chapter_id.eq(chapter),
+                reads::user_id.eq(1),
+                reads::page.eq(page),
+                reads::date.eq(Utc::now()),
+            ))
+            .execute(connection)
+    }
 
     struct Fixture {
         db: Database,
@@ -373,7 +631,7 @@ mod tests {
 
     impl Fixture {
         /// Every feature on. Serie 1 has all there is, and is related to 2; serie 3 is rated 18. User 1 finished the one
-        /// chapter of serie 1.
+        /// chapter of serie 1, and serie 3 has a chapter of its own, 3.
         async fn new() -> Self {
             let folder = tempfile::tempdir().unwrap();
             let fixture = Self {
@@ -401,27 +659,13 @@ mod tests {
                          INSERT INTO persons (id, first_name, last_name, pseudonym, description)
                          VALUES (1, 'Ada', 'Lovelace', '', '');
                          INSERT INTO serie_persons (serie_id, person_id, person_role_id) VALUES (1, 1, 1);
+                         INSERT INTO volumes (serie_id, start_index, end_index, title)
+                         VALUES (1, 1, 2, 'Book'), (3, 1, 2, 'Hidden');
                          INSERT INTO user_ranks (user_id, serie_id, rank_id) VALUES (1, 1, 1);",
                     )?;
-                    diesel::insert_into(chapters::table)
-                        .values((
-                            chapters::id.eq(1),
-                            chapters::serie_id.eq(1),
-                            chapters::number.eq(1),
-                            chapters::number_of_pages.eq(1),
-                            chapters::creation.eq(Utc::now()),
-                            chapters::last_modification.eq(Utc::now()),
-                            chapters::min_page_width.eq(0),
-                        ))
-                        .execute(connection)?;
-                    diesel::insert_into(reads::table)
-                        .values((
-                            reads::chapter_id.eq(1),
-                            reads::user_id.eq(1),
-                            reads::page.eq(0),
-                            reads::date.eq(Utc::now()),
-                        ))
-                        .execute(connection)?;
+                    add_chapter(connection, 1, 1, 1, 1)?;
+                    add_chapter(connection, 3, 3, 1, 1)?;
+                    add_read(connection, 1, 0)?;
                     Ok(())
                 })
                 .await;
@@ -443,9 +687,9 @@ mod tests {
             self.db.run::<T, ApiError, _>(work).await.unwrap()
         }
 
-        /// What a user of these permissions gets on the pages, by name.
-        async fn shown(&self, permissions: &[Permission]) -> Vec<&'static str> {
-            let access = Access {
+        /// What user 1 gets with these permissions.
+        fn access(&self, permissions: &[Permission]) -> Access {
+            Access {
                 caller: Caller {
                     token: AccessToken {
                         user_id: 1,
@@ -457,7 +701,12 @@ mod tests {
                     visibility: Visibility::UpTo(12),
                 },
                 features: self.features.clone(),
-            };
+            }
+        }
+
+        /// What a user of these permissions gets on the pages, by name.
+        async fn shown(&self, permissions: &[Permission]) -> Vec<&'static str> {
+            let access = self.access(permissions);
             // The serie as someone who reads everything has it: each loader stands for itself.
             let serie = self
                 .run(|connection| {
@@ -480,6 +729,9 @@ mod tests {
                 )?;
                 assert!(!listed.ids.contains(&3));
                 let serie_tags = access.tags_of(connection, std::slice::from_ref(&serie))?;
+                let list = access.chapters(connection, 1)?;
+                let list = list.as_ref();
+                let open = access.chapter(connection, 1)?;
                 let parts = [
                     ("series", !access.series(connection, &[1])?.is_empty()),
                     ("covers", !access.covers(connection, &[1])?.is_empty()),
@@ -494,6 +746,19 @@ mod tests {
                     ("serie tags", serie_tags.values().any(|tags| !tags.is_empty())),
                     ("credits", !access.credits(connection, &serie)?.is_empty()),
                     ("rank", access.rank_of(connection, &serie)?.is_some()),
+                    ("chapters", list.is_some_and(|list| !list.chapters.is_empty())),
+                    ("volumes", list.is_some_and(|list| !list.volumes.is_empty())),
+                    (
+                        "reads",
+                        list.is_some_and(|list| list.chapters.iter().any(|chapter| chapter.state.is_some())),
+                    ),
+                    ("marks", list.is_some_and(|list| list.marks)),
+                    ("reader", open.is_some()),
+                    (
+                        "reader title",
+                        open.as_ref().is_some_and(|open| open.serie_title.is_some()),
+                    ),
+                    ("reports", open.as_ref().is_some_and(|open| open.report)),
                 ];
                 Ok(parts.into_iter().filter(|part| part.1).map(|part| part.0).collect())
             })
@@ -512,8 +777,27 @@ mod tests {
         assert_eq!(fixture.shown(&[ReadTags]).await, ["tags", "serie tags"]);
         assert_eq!(fixture.shown(&[ReadPersons]).await, ["credits"]);
         assert_eq!(fixture.shown(&[ReadRanks]).await, ["rank"]);
+        assert_eq!(fixture.shown(&[ReadChapters]).await, ["chapters", "reader"]);
+        assert_eq!(
+            fixture.shown(&[ReadChapters, ReadVolumes]).await,
+            ["chapters", "volumes", "reader"]
+        );
+        assert_eq!(
+            fixture.shown(&[ReadChapters, WriteChapterRead]).await,
+            ["chapters", "marks", "reader", "reports"]
+        );
+        // Nothing of the chapters without the chapters.
+        assert!(
+            fixture
+                .shown(&[ReadVolumes, ReadChapterRead, WriteChapterRead])
+                .await
+                .is_empty()
+        );
         // Progress is told on the cards, which are series.
-        assert!(fixture.shown(&[ReadChapters, ReadChapterRead]).await.is_empty());
+        assert_eq!(
+            fixture.shown(&[ReadChapters, ReadChapterRead]).await,
+            ["chapters", "reads", "reader"]
+        );
         assert_eq!(fixture.shown(&[ReadSeries, ReadChapterRead]).await, series);
         let marked = fixture.shown(&[ReadSeries, ReadChapters, ReadChapterRead]).await;
         assert!(marked.contains(&"progress"));
@@ -522,12 +806,77 @@ mod tests {
     #[tokio::test]
     async fn a_part_whose_feature_is_off_is_left_out_whatever_the_permissions() {
         let fixture = Fixture::new().await;
-        assert_eq!(fixture.shown(Permission::ALL).await.len(), 13);
+        assert_eq!(fixture.shown(Permission::ALL).await.len(), 20);
         fixture.set_features(false);
         let shown = fixture.shown(Permission::ALL).await;
-        for off in ["banners", "linked", "credits", "rank"] {
+        for off in ["banners", "linked", "credits", "rank", "volumes"] {
             assert!(!shown.contains(&off), "{off}");
         }
-        assert_eq!(shown.len(), 9);
+        assert_eq!(shown.len(), 15);
+    }
+
+    #[tokio::test]
+    async fn chapters_rated_above_the_user_are_not_there() {
+        let fixture = Fixture::new().await;
+        let access = fixture.access(Permission::ALL);
+        fixture
+            .run(move |connection| {
+                let hidden = access.chapters(connection, 3)?.unwrap();
+                assert!(hidden.chapters.is_empty() && hidden.volumes.is_empty() && hidden.next.is_none());
+                assert!(access.chapters_beside(connection, 3)?.is_none());
+                assert!(access.chapter(connection, 3)?.is_none());
+                assert!(access.chapter(connection, 99)?.is_none());
+                assert_eq!(access.chapters_beside(connection, 1)?.unwrap().chapters.len(), 1);
+                Ok(())
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn chapters_tell_how_far_the_user_is_and_what_comes_next() {
+        let fixture = Fixture::new().await;
+        let access = fixture.access(Permission::ALL);
+        fixture
+            .run(move |connection| {
+                // Chapter 1, of one page, is finished.
+                let finished = access.chapters(connection, 1)?.unwrap();
+                assert!(finished.next.is_none(), "nothing is left to read");
+
+                add_chapter(connection, 11, 1, 3, 5)?;
+                add_chapter(connection, 12, 1, 2, 5)?;
+                add_read(connection, 12, 2)?;
+                let list = access.chapters(connection, 1)?.unwrap();
+                let states: Vec<_> = list
+                    .chapters
+                    .iter()
+                    .map(|chapter| (chapter.number, chapter.state.unwrap()))
+                    .collect();
+                assert_eq!(
+                    states,
+                    [
+                        (1, ReadState::Finished),
+                        (2, ReadState::Started(3)),
+                        (3, ReadState::Unread)
+                    ]
+                );
+                let next = list.next.unwrap();
+                assert_eq!((next.id, next.number, next.started), (12, 2, true));
+
+                let place = |open: OpenChapter| (open.previous, open.start, open.next);
+                assert_eq!(place(access.chapter(connection, 1)?.unwrap()), (None, 0, Some(12)));
+                assert_eq!(place(access.chapter(connection, 12)?.unwrap()), (Some(1), 2, Some(11)));
+                assert_eq!(place(access.chapter(connection, 11)?.unwrap()), (Some(12), 0, None));
+                Ok(())
+            })
+            .await;
+        // Where the user stopped is not told to who may not see their reads.
+        let access = fixture.access(&[Permission::ReadChapters]);
+        fixture
+            .run(move |connection| {
+                assert_eq!(access.chapter(connection, 12)?.unwrap().start, 0);
+                assert!(access.chapters(connection, 1)?.unwrap().next.is_none());
+                Ok(())
+            })
+            .await;
     }
 }

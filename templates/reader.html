@@ -1,7 +1,7 @@
-<div class="reader" data-reader data-chapter="{{ id }}" data-serie="{{ serie_id }}" data-pages="{{ pages }}" data-start="{{ start }}"{% if report %} data-report="1"{% endif %} data-failed="{{ lang.t("This page could not be loaded.") }}">
+<div class="reader" data-reader data-chapter="{{ chapter.id }}" data-serie="{{ chapter.serie_id }}" data-pages="{{ chapter.pages }}" data-start="{{ chapter.start }}"{% if chapter.report %} data-report="1"{% endif %} data-failed="{{ lang.t("This page could not be loaded.") }}">
   <header class="reader-bar">
-    <a class="button" href="/web/series/{{ serie_id }}">{{ lang.t("Back") }}</a>
-    <h1 class="reader-title">{% if let Some(serie) = serie_title %}{{ serie }} — {% endif %}{{ lang.t("Chapter") }} {{ number }}{% if let Some(name) = title %}: {{ name }}{% endif %}</h1>
+    <a class="button" href="/web/series/{{ chapter.serie_id }}">{{ lang.t("Back") }}</a>
+    <h1 class="reader-title">{% if let Some(serie) = chapter.serie_title %}{{ serie }} — {% endif %}{{ lang.t("Chapter") }} {{ chapter.number }}{% if let Some(name) = chapter.title %}: {{ name }}{% endif %}</h1>
     <span class="reader-position muted" data-position aria-live="polite"></span>
     <span class="select">
       <select data-mode aria-label="{{ lang.t("Reading mode") }}">
@@ -14,8 +14,8 @@
       </select>
       <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
     </span>
-    {% if let Some(previous) = previous %}<a class="button" title="{{ lang.t("Previous chapter") }}" data-previous href="/web/chapters/{{ previous }}">{{ lang.t("Previous") }}</a>{% else %}<span class="button" aria-disabled="true">{{ lang.t("Previous") }}</span>{% endif %}
-    {% if let Some(next) = next %}<a class="button" title="{{ lang.t("Next chapter") }}" data-next href="/web/chapters/{{ next }}">{{ lang.t("Next") }}</a>{% else %}<span class="button" aria-disabled="true">{{ lang.t("Next") }}</span>{% endif %}
+    {% if let Some(previous) = chapter.previous %}<a class="button" title="{{ lang.t("Previous chapter") }}" data-previous href="/web/chapters/{{ previous }}">{{ lang.t("Previous") }}</a>{% else %}<span class="button" aria-disabled="true">{{ lang.t("Previous") }}</span>{% endif %}
+    {% if let Some(next) = chapter.next %}<a class="button" title="{{ lang.t("Next chapter") }}" data-next href="/web/chapters/{{ next }}">{{ lang.t("Next") }}</a>{% else %}<span class="button" aria-disabled="true">{{ lang.t("Next") }}</span>{% endif %}
   </header>
   <div class="reader-stage" data-stage tabindex="-1"></div>
 </div>

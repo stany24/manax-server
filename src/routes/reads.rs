@@ -40,7 +40,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 /// A stored page or count of pages, as the library's finished-chapter rule takes it. Neither is negative.
-pub(super) fn unsigned(column: i64) -> u32 {
+pub(crate) fn unsigned(column: i64) -> u32 {
     u32::try_from(column).unwrap_or(0)
 }
 
@@ -95,8 +95,16 @@ fn store(
 )]
 async fn read(State(state): State<AppState>, caller: Caller, Json(create): Json<ReadCreateDto>) -> ApiResult<()> {
     caller.require(Permission::WriteChapterRead)?;
-    let visibility = caller.visibility;
-    let user_id = caller.user_id();
+    record(&state, caller.visibility, caller.user_id(), create).await
+}
+
+/// The rules of `POST api/me/reads`, for the API and the web UI alike: the caller's permission is checked before.
+pub(crate) async fn record(
+    state: &AppState,
+    visibility: Visibility,
+    user_id: i64,
+    create: ReadCreateDto,
+) -> ApiResult<()> {
     state
         .change(
             move |connection| {
@@ -145,8 +153,11 @@ async fn read(State(state): State<AppState>, caller: Caller, Json(create): Json<
 )]
 async fn read_previous(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<()> {
     caller.require(Permission::WriteChapterRead)?;
-    let visibility = caller.visibility;
-    let user_id = caller.user_id();
+    record_before(&state, caller.visibility, caller.user_id(), id).await
+}
+
+/// The rules of `POST api/me/reads/before/{id}`, for the API and the web UI alike.
+pub(crate) async fn record_before(state: &AppState, visibility: Visibility, user_id: i64, id: i64) -> ApiResult<()> {
     state
         .change(
             move |connection| {
@@ -201,8 +212,12 @@ async fn read_previous(State(state): State<AppState>, caller: Caller, Path(id): 
 )]
 async fn unread(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteChapterRead)?;
-    let visibility = caller.visibility;
-    let user_id = caller.user_id();
+    forget(&state, caller.visibility, caller.user_id(), id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The rules of `DELETE api/me/reads/{id}`, for the API and the web UI alike.
+pub(crate) async fn forget(state: &AppState, visibility: Visibility, user_id: i64, id: i64) -> ApiResult<()> {
     state
         .change(
             move |connection| -> ApiResult<usize> {
@@ -224,7 +239,6 @@ async fn unread(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
                 if deleted > 0 {
                     state.hub.notify(Audience::User(user_id), Notification::ReadDeleted(id));
                 }
-                StatusCode::NO_CONTENT
             },
         )
         .await

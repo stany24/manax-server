@@ -9,7 +9,7 @@ use manax_library::dto::feature::{Feature, FeatureType};
 use manax_library::dto::permission::Permission;
 use manax_server::db::DbError;
 use manax_server::schema::users;
-use manax_server::schema::{reads, series, sessions, volumes};
+use manax_server::schema::{history, reads, series, sessions, volumes};
 
 use crate::common::{Browser, PASSWORD, Server, Setup, WEB_HOST, png};
 
@@ -1139,4 +1139,341 @@ async fn the_pages_are_in_french_for_a_french_browser() {
     assert!(list.contains("Rechercher") && list.contains("Trier par"), "{list}");
     assert!(list.contains("0 chapitre<"), "{list}");
     assert!(browser.get("/web").await.text().contains("Dernières modifications"));
+}
+
+const WRITER_PERMISSIONS: [Permission; 4] = [
+    Permission::ReadSeries,
+    Permission::ReadChapters,
+    Permission::ReadChapterRead,
+    Permission::WriteChapterRead,
+];
+
+async fn writer<'a>(server: &'a Server, name: &str, rating: &str) -> (Browser<'a>, i64) {
+    let id = server.add_user(name, PASSWORD, rating, &WRITER_PERMISSIONS).await;
+    let browser = Browser::new(server);
+    assert_eq!(browser.sign_in(name, PASSWORD).await.status, StatusCode::SEE_OTHER);
+    (browser, id)
+}
+
+/// The history of a chapter for a user: seconds, or `None` when there is no row.
+async fn history_seconds(server: &Server, user: i64, chapter: i64) -> Option<i64> {
+    server
+        .db
+        .run(move |c| {
+            history::table
+                .find((chapter, user))
+                .select(history::seconds)
+                .first(c)
+                .optional()
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_reader_opens_a_chapter_where_the_user_stopped_with_its_neighbours() {
+    let server = Server::with_web().await;
+    let (browser, user) = writer(&server, "ada", "Adult").await;
+    let serie = server.add_serie("Moon", None).await;
+    let first = server.add_pages(serie, 1, 3).await;
+    let second = server.add_pages(serie, 2, 5).await;
+    let third = server.add_pages(serie, 3, 2).await;
+    add_read(&server, user, second, 3).await;
+    add_read(&server, user, third, 1).await;
+
+    let page = browser.get(&format!("/web/chapters/{second}")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(is_page(&page));
+    let text = page.text();
+    assert!(text.contains(&format!(r#"data-chapter="{second}""#)), "{text}");
+    assert!(text.contains(&format!(r#"data-serie="{serie}""#)));
+    assert!(text.contains(r#"data-pages="5""#));
+    assert!(text.contains(r#"data-start="3""#), "{text}");
+    assert!(text.contains(r#" data-report="1""#));
+    assert!(text.contains(&format!(r#"data-previous href="/web/chapters/{first}""#)));
+    assert!(text.contains(&format!(r#"data-next href="/web/chapters/{third}""#)));
+    assert!(text.contains("Long strip"));
+    assert!(text.contains("Moon · Chapter 2"), "the title says where");
+
+    // A finished chapter is read again from its start, and the ends have one neighbour.
+    let finished = browser.get(&format!("/web/chapters/{third}")).await.text();
+    assert!(finished.contains(r#"data-start="0""#), "{finished}");
+    assert!(!finished.contains("data-next"));
+    let unread = browser.get(&format!("/web/chapters/{first}")).await.text();
+    assert!(unread.contains(r#"data-start="0""#));
+    assert!(!unread.contains("data-previous"));
+
+    // Landing by htmx gives the content alone.
+    let fragment = browser
+        .get_with(
+            &format!("/web/chapters/{second}"),
+            &[("hx-request", "true"), ("hx-target", "content")],
+        )
+        .await;
+    assert!(fragment.text().starts_with("<title>Moon · Chapter 2 · Manax</title>"));
+
+    // The script is served from the page's own origin, which is all its security policy allows.
+    let policy = page.header("content-security-policy");
+    assert!(
+        policy.contains("script-src 'self'") && policy.contains("blob:"),
+        "{policy}"
+    );
+    assert!(text.contains("/web/static/") && text.contains("reader.js"));
+}
+
+#[tokio::test]
+async fn a_hidden_or_missing_chapter_is_not_found_and_reading_needs_its_permission() {
+    let server = Server::with_web().await;
+    let (browser, _) = writer(&server, "kid", "Everyone").await;
+    let hidden = server.add_serie("Adults only", Some("Adult")).await;
+    let shown = server.add_serie("For all", Some("Everyone")).await;
+    let secret = server.add_pages(hidden, 1, 2).await;
+    let open = server.add_pages(shown, 1, 2).await;
+
+    for path in [
+        format!("/web/chapters/{secret}"),
+        format!("/web/chapters/{secret}/sizes"),
+        format!("/web/chapters/{secret}/pages/0"),
+        "/web/chapters/9999".to_owned(),
+    ] {
+        let answer = browser.get(&path).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    for path in [
+        format!("/web/chapters/{secret}/progress"),
+        format!("/web/chapters/{secret}/mark-read"),
+        format!("/web/chapters/{secret}/mark-unread"),
+        format!("/web/chapters/{secret}/mark-before"),
+    ] {
+        let answer = browser.post(&path, &[("page", "1")]).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(
+        browser.get(&format!("/web/chapters/{open}")).await.status,
+        StatusCode::OK
+    );
+
+    // Without the permission to read chapters there is no reader, no page and no size.
+    server
+        .add_user(
+            "shut",
+            PASSWORD,
+            "Adult",
+            &[Permission::ReadSeries, Permission::WriteChapterRead],
+        )
+        .await;
+    let shut = Browser::new(&server);
+    shut.sign_in("shut", PASSWORD).await;
+    for path in [
+        format!("/web/chapters/{open}"),
+        format!("/web/chapters/{open}/sizes"),
+        format!("/web/chapters/{open}/pages/0"),
+    ] {
+        assert_eq!(shut.get(&path).await.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    // Nobody signed in is sent to sign in, never served a page.
+    let nobody = Browser::new(&server);
+    let answer = nobody.get(&format!("/web/chapters/{open}/pages/0")).await;
+    assert_eq!(answer.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn the_reader_gets_the_pages_and_their_sizes_through_the_cookie() {
+    let server = Server::with_web().await;
+    let (browser, _) = writer(&server, "ada", "Adult").await;
+    let serie = server.add_serie("Moon", None).await;
+    let chapter = server
+        .add_chapter(serie, 1, &[("1.png", png(10, 20)), ("2.png", png(30, 15))])
+        .await;
+
+    let sizes = browser.get(&format!("/web/chapters/{chapter}/sizes")).await;
+    assert_eq!(sizes.status, StatusCode::OK);
+    assert_eq!(
+        sizes.json::<serde_json::Value>(),
+        serde_json::json!([{"width": 10, "height": 20}, {"width": 30, "height": 15}])
+    );
+    let page = browser.get(&format!("/web/chapters/{chapter}/pages/1")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.header("content-type"), "image/png");
+    assert_eq!(page.body.as_ref(), png(30, 15).as_slice());
+    assert_eq!(page.header("cache-control"), "private, no-cache");
+    // The browser asks again and is told its copy is current.
+    let again = browser
+        .get_with(
+            &format!("/web/chapters/{chapter}/pages/1"),
+            &[("if-none-match", page.header("etag").as_str())],
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        browser.get(&format!("/web/chapters/{chapter}/pages/2")).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn pages_are_rate_limited_and_the_reader_is_told_when_to_come_back() {
+    let server = Server::start_with(Setup {
+        pages: Some(manax_server::rate_limit::RateLimiter::new(
+            2,
+            std::time::Duration::from_millis(500),
+            0,
+        )),
+        ..Setup::default()
+    })
+    .await;
+    server.sign_in("owner", PASSWORD).await;
+    server.set_web(true);
+    let (browser, _) = writer(&server, "ada", "Adult").await;
+    let serie = server.add_serie("Moon", None).await;
+    let chapter = server.add_pages(serie, 1, 3).await;
+    let path = format!("/web/chapters/{chapter}/pages/0");
+    for _ in 0..2 {
+        assert_eq!(browser.get(&path).await.status, StatusCode::OK);
+    }
+    let refused = browser.get(&path).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.header("retry-after"), "1");
+    // The sizes and the page of the reader are not counted against the rate of the pages.
+    assert_eq!(
+        browser.get(&format!("/web/chapters/{chapter}/sizes")).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn progress_is_recorded_as_the_api_records_it() {
+    let server = Server::with_web().await;
+    let (browser, user) = writer(&server, "ada", "Adult").await;
+    let serie = server.add_serie("Moon", None).await;
+    let chapter = server.add_pages(serie, 1, 5).await;
+    let path = format!("/web/chapters/{chapter}/progress");
+
+    let answer = browser.post(&path, &[("page", "2"), ("seconds", "30")]).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(server.stored_read(chapter, user).await.map(|read| read.0), Some(2));
+    assert_eq!(history_seconds(&server, user, chapter).await, Some(30));
+
+    // The time adds up, and one report adds at most an hour.
+    browser.post(&path, &[("page", "3"), ("seconds", "99999")]).await;
+    assert_eq!(server.stored_read(chapter, user).await.map(|read| read.0), Some(3));
+    assert_eq!(history_seconds(&server, user, chapter).await, Some(30 + 3600));
+
+    // Past the last page is the last page, which finishes the chapter; a finished chapter stays finished.
+    browser.post(&path, &[("page", "40"), ("seconds", "5")]).await;
+    assert_eq!(server.stored_read(chapter, user).await.map(|read| read.0), Some(4));
+    browser.post(&path, &[("page", "0"), ("seconds", "5")]).await;
+    assert_eq!(server.stored_read(chapter, user).await.map(|read| read.0), Some(4));
+    assert_eq!(history_seconds(&server, user, chapter).await, Some(30 + 3600 + 5 + 5));
+
+    // What the reader's `sendBeacon` sends: a form without a seconds field, then no page at all.
+    let beacon = browser.post(&path, &[("page", "1")]).await;
+    assert_eq!(beacon.status, StatusCode::NO_CONTENT);
+    for fields in [
+        &[("seconds", "3")][..],
+        &[("page", "x")],
+        &[("page", "1"), ("seconds", "-3")],
+    ] {
+        assert_eq!(
+            browser.post(&path, fields).await.status,
+            StatusCode::BAD_REQUEST,
+            "{fields:?}"
+        );
+    }
+
+    // Only a page of the server may report.
+    let foreign = browser
+        .post_with(&path, &[("page", "1")], &[("origin", "http://evil.test")])
+        .await;
+    assert_eq!(foreign.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn without_the_permission_to_write_reads_the_reader_works_and_records_nothing() {
+    let server = Server::with_web().await;
+    let (browser, user) = reader(&server, "ada", "Adult").await;
+    let serie = server.add_serie("Moon", None).await;
+    let chapter = server.add_pages(serie, 1, 3).await;
+
+    let page = browser.get(&format!("/web/chapters/{chapter}")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(!page.text().contains("data-report"), "{}", page.text());
+    for path in ["progress", "mark-read", "mark-unread", "mark-before"] {
+        let answer = browser
+            .post(&format!("/web/chapters/{chapter}/{path}"), &[("page", "1")])
+            .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    assert_eq!(server.stored_read(chapter, user).await, None);
+    assert_eq!(history_seconds(&server, user, chapter).await, None);
+    // Nor are marks offered on the serie page.
+    let list = browser.get(&format!("/web/series/{serie}")).await.text();
+    assert!(!list.contains("mark-read"), "{list}");
+}
+
+#[tokio::test]
+async fn chapters_are_marked_read_unread_and_read_up_to_here_in_place() {
+    let server = Server::with_web().await;
+    let (browser, user) = writer(&server, "ada", "Adult").await;
+    let serie = server.add_serie("Moon", None).await;
+    let one = server.add_pages(serie, 1, 3).await;
+    let two = server.add_pages(serie, 2, 3).await;
+    let three = server.add_pages(serie, 3, 3).await;
+    add_read(&server, user, two, 0).await;
+
+    let page = browser.get(&format!("/web/series/{serie}")).await.text();
+    assert!(
+        page.contains(&format!(r#"hx-post="/web/chapters/{one}/mark-read""#)),
+        "{page}"
+    );
+    assert!(page.contains(&format!(r#"href="/web/chapters/{one}""#)));
+    assert!(
+        !page.contains(&format!("/web/chapters/{one}/mark-before")),
+        "nothing comes before the first chapter"
+    );
+    assert!(page.contains(&format!("/web/chapters/{three}/mark-before")));
+
+    // Marked, not read: the history stays empty. The answer is the chapter list alone.
+    let marked = browser.post(&format!("/web/chapters/{three}/mark-read"), &[]).await;
+    assert_eq!(marked.status, StatusCode::OK);
+    let list = marked.text();
+    assert!(list.starts_with(r#"<section id="chapters">"#), "{list}");
+    assert!(!list.contains("<html"));
+    assert_eq!(server.stored_read(three, user).await.map(|read| read.0), Some(2));
+    assert_eq!(history_seconds(&server, user, three).await, None);
+    assert_eq!(list.matches(r#"class="state finished""#).count(), 1);
+    assert_eq!(list.matches("Page 1 / 3").count(), 1, "chapter 2 is started");
+
+    // Read up to chapter 3: chapters 1 and 2 are finished, and 3 keeps its date.
+    let before = server.stored_read(three, user).await.unwrap().1;
+    let up = browser.post(&format!("/web/chapters/{three}/mark-before"), &[]).await;
+    assert_eq!(up.text().matches(r#"class="state finished""#).count(), 3);
+    assert_eq!(server.stored_read(one, user).await.map(|read| read.0), Some(2));
+    assert_eq!(server.stored_read(two, user).await.map(|read| read.0), Some(2));
+    assert_eq!(server.stored_read(three, user).await.unwrap().1, before);
+
+    let unread = browser.post(&format!("/web/chapters/{two}/mark-unread"), &[]).await;
+    assert_eq!(unread.text().matches(r#"class="state finished""#).count(), 2);
+    assert_eq!(unread.text().matches(r#"class="state unread""#).count(), 1);
+    assert_eq!(server.stored_read(two, user).await, None);
+    // Nothing to forget is not an error.
+    assert_eq!(
+        browser
+            .post(&format!("/web/chapters/{two}/mark-unread"), &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    // A mark comes from a page of the server only.
+    let foreign = browser
+        .post_with(
+            &format!("/web/chapters/{two}/mark-read"),
+            &[],
+            &[("origin", "http://evil.test")],
+        )
+        .await;
+    assert_eq!(foreign.status, StatusCode::FORBIDDEN);
+    assert_eq!(server.stored_read(two, user).await, None);
 }

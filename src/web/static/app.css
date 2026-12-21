@@ -355,3 +355,149 @@ fieldset.chips {
 .state.unread {
   color: var(--muted);
 }
+
+a.chapter-name {
+  text-decoration: none;
+}
+
+a.chapter-name:hover {
+  text-decoration: underline;
+}
+
+.marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+}
+
+button.mark {
+  padding: 0.1rem 0.5rem;
+  font-size: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+button.mark:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The reader covers the page: it has its own bar, and the page behind stays where it was. */
+.reader {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  background: #111;
+  color: #eee;
+}
+
+.reader a {
+  color: #aab8ff;
+}
+
+.reader .muted {
+  color: #aaa;
+}
+
+.reader-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  padding: 0.4rem 0.75rem;
+  background: #1c1c22;
+  border-bottom: 1px solid #33333f;
+  font-size: 0.9rem;
+}
+
+.reader.bare .reader-bar {
+  display: none;
+}
+
+.reader-back {
+  font-weight: 600;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-title {
+  flex: 1 1 auto;
+}
+
+.reader-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+}
+
+.reader-tools select {
+  font: inherit;
+  color: inherit;
+  background: #26262f;
+  border: 1px solid #44444f;
+  border-radius: var(--radius);
+  padding: 0.15rem 0.4rem;
+}
+
+.reader-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  outline: none;
+  overscroll-behavior: contain;
+}
+
+.reader-stage.paged {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+}
+
+.reader-stage.paged img {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.reader-stage.paged.pair img {
+  max-width: 50%;
+}
+
+.reader-stage.strip {
+  overflow-y: auto;
+}
+
+.reader-stage.strip img {
+  display: block;
+  width: 100%;
+  max-width: 900px;
+  height: auto;
+  margin: 0 auto;
+  background: #1c1c22;
+}
+
+.reader-page.failed {
+  min-height: 8rem;
+  color: #ff8f85;
+}

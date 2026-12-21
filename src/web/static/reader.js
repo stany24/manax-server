@@ -53,7 +53,9 @@
     const base = '/web/chapters/' + chapter;
 
     let dead = false;
-    let sizes = [];
+    // What the server says of the pages: their sizes, the mode auto stands for and the pages paired. Until it does,
+    // and when it cannot, each page is alone in a strip.
+    let layout = { sizes: [], auto: 'strip', spreads: Array.from({ length: count }, (_, n) => [n]) };
     let choice = storedMode(serie);
     let mode = 'ltr';
     // The page the user is on (the first of the view), and the page reached (the last of the view).
@@ -169,38 +171,6 @@
 
     // ---- modes -----------------------------------------------------------------------------------------------
 
-    function isWide(n) {
-      const size = sizes[n];
-      return Boolean(size) && size.width > size.height;
-    }
-
-    // The first page alone (the cover), a wide page alone (a spread already), the rest in pairs.
-    function spreads() {
-      const out = [];
-      let i = 0;
-      while (i < count) {
-        if (i === 0 || i + 1 >= count || isWide(i) || isWide(i + 1)) {
-          out.push([i]);
-          i += 1;
-        } else {
-          out.push([i, i + 1]);
-          i += 2;
-        }
-      }
-      return out;
-    }
-
-    // From the shape of the first pages: very tall ones are a strip, the rest are read left to right.
-    function autoMode() {
-      const shapes = sizes
-        .slice(0, 3)
-        .filter((size) => size.width > 0 && size.height > 0)
-        .map((size) => size.height / size.width)
-        .sort((a, b) => a - b);
-      if (shapes.length === 0) return 'ltr';
-      return shapes[Math.floor(shapes.length / 2)] >= 2.5 ? 'strip' : 'ltr';
-    }
-
     function forwardIsLeft() {
       return mode === 'rtl' || mode === 'double-rtl';
     }
@@ -223,7 +193,7 @@
         observer = null;
       }
       strip = [];
-      mode = choice === 'auto' ? autoMode() : choice;
+      mode = choice === 'auto' ? layout.auto : choice;
       stage.replaceChildren();
       stage.className = 'reader-stage ' + (mode === 'strip' ? 'strip' : 'paged');
       if (select) select.value = choice;
@@ -231,7 +201,7 @@
       if (mode === 'strip') {
         showStrip();
       } else {
-        views = mode === 'double' || mode === 'double-rtl' ? spreads() : Array.from({ length: count }, (_, i) => [i]);
+        views = mode === 'double' || mode === 'double-rtl' ? layout.spreads : Array.from({ length: count }, (_, i) => [i]);
         viewIndex = Math.max(
           0,
           views.findIndex((view) => view.includes(page)),
@@ -281,7 +251,7 @@
     function showStrip() {
       for (let n = 0; n < count; n += 1) {
         const img = makeImage(n);
-        const size = sizes[n];
+        const size = layout.sizes[n];
         img.style.aspectRatio = size && size.width > 0 && size.height > 0 ? size.width + ' / ' + size.height : '2 / 3';
         stage.append(img);
         strip.push(img);
@@ -511,12 +481,13 @@
       });
     }
 
-    // The sizes lay the strip out and pair the pages before any image arrives; without them the pages are portrait.
-    fetch(base + '/sizes', { credentials: 'same-origin' })
-      .then((response) => (response.ok && !response.redirected ? response.json() : []))
-      .catch(() => [])
+    // The layout is known before any image arrives.
+    fetch(base + '/layout', { credentials: 'same-origin' })
+      .then((response) => (response.ok && !response.redirected ? response.json() : null))
+      .catch(() => null)
       .then((found) => {
-        sizes = Array.isArray(found) ? found : [];
+        // One of another number of pages is of a chapter replaced since the page was drawn.
+        if (found && found.sizes.length === count) layout = found;
         if (!dead) applyMode();
       });
     updatePosition();

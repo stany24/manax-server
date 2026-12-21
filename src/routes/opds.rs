@@ -12,25 +12,26 @@ use axum::routing::get;
 use chrono::{DateTime, Utc};
 use diesel::dsl::sql;
 use diesel::prelude::*;
-use diesel::sql_types::{BigInt, Text};
+use diesel::sql_types::Text;
 use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::search::{ReadStatus, Search};
 use manax_library::dto::serie::Status;
 
-use super::{chapters, serie_search, series as series_routes};
+use super::serie_search::{self, Order, OrderKey, RoleCredits, Wanted};
+use super::{chapters, series as series_routes};
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::opds::{self, ACQUISITION_TYPE, NAVIGATION_TYPE, OPEN_SEARCH_TYPE};
+use crate::query;
 use crate::rate_limit::PagesPermit;
 use crate::schema::{
     age_ratings, chapters as chapters_table, libraries, person_roles, persons, serie_persons, serie_tags, series, tags,
 };
+use crate::serie::person_name;
 use crate::state::AppState;
-use crate::visibility::{
-    Visibility, visible_libraries, visible_serie_ids, visible_series, visible_tag_ids, visible_tags,
-};
+use crate::visibility::{visible_libraries, visible_serie_ids, visible_series, visible_tag_ids, visible_tags};
 
 const PAGE_SIZE: i64 = 50;
 /// Far beyond any catalog, and small enough for the offset of a page not to overflow.
@@ -83,15 +84,6 @@ fn require_all(caller: &Caller, permissions: &[Permission]) -> ApiResult<()> {
 fn feed(media_type: &str, xml: String) -> Response {
     let value = HeaderValue::from_str(&format!("{media_type}; charset=utf-8")).expect("a header value");
     ([(header::CONTENT_TYPE, value)], xml).into_response()
-}
-
-/// What a reader sees of the person of a credit: the pseudonym, else the name.
-fn person_name(first_name: &str, last_name: &str, pseudonym: &str) -> String {
-    if pseudonym.trim().is_empty() {
-        format!("{first_name} {last_name}").trim().to_owned()
-    } else {
-        pseudonym.to_owned()
-    }
 }
 
 /// The links of a navigation feed: itself, the start, and the catalog above.
@@ -311,13 +303,14 @@ async fn library_series(
         path: format!("libraries/{id}"),
         extra_query: String::new(),
         page,
-        order: SeriesOrder::default(),
+        order: Order::default(),
         up: href("libraries"),
     };
-    series_feed(&state, visibility, listing, move |_, visibility| {
-        Ok(visible_series(visibility).filter(series::library_id.eq(id)))
-    })
-    .await
+    let search = Search {
+        included_libraries: vec![id],
+        ..Search::default()
+    };
+    series_feed(&state, &caller, listing, search, RoleCredits::default()).await
 }
 
 /// The persons of the series, one entry for each role a person has in any: its title is the name, its `manax:role` the
@@ -477,17 +470,7 @@ struct Params(Vec<(String, String)>);
 
 impl Params {
     fn new(query: Option<String>) -> Self {
-        Self(
-            query
-                .unwrap_or_default()
-                .split('&')
-                .filter(|pair| !pair.is_empty())
-                .map(|pair| {
-                    let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-                    (decode(name), decode(value))
-                })
-                .collect(),
-        )
+        Self(query::pairs(&query.unwrap_or_default()))
     }
 
     fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
@@ -516,58 +499,7 @@ impl Params {
     }
 }
 
-fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'+' => out.push(b' '),
-            b'%' if index + 2 < bytes.len() && hex(bytes[index + 1]).is_some() && hex(bytes[index + 2]).is_some() => {
-                out.push(hex(bytes[index + 1]).unwrap() * 16 + hex(bytes[index + 2]).unwrap());
-                index += 2;
-            }
-            byte => out.push(byte),
-        }
-        index += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex(byte: u8) -> Option<u8> {
-    (byte as char).to_digit(16).map(|digit| digit as u8)
-}
-
-/// As `Uri.EscapeDataString`: everything but the unreserved characters.
-fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-/// How a list of series is ordered: by what, and in which direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct SeriesOrder {
-    key: OrderKey,
-    descending: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum OrderKey {
-    #[default]
-    Title,
-    Updated,
-    Created,
-    Chapters,
-}
-
-impl SeriesOrder {
+impl Order {
     /// The series last changed first, which is what `sort=recent` asks.
     fn is_recent(self) -> bool {
         self.key == OrderKey::Updated && self.descending
@@ -742,6 +674,13 @@ impl Filter {
         self.query.trim()
     }
 
+    fn credits(&self) -> RoleCredits {
+        RoleCredits {
+            included: self.people.clone(),
+            excluded: self.excluded_people.clone(),
+        }
+    }
+
     fn to_search(&self) -> Search {
         // The lists of the search are included ones, which filter nothing while empty, as here.
         Search {
@@ -772,7 +711,7 @@ impl Filter {
             query.push('&');
             query.push_str(name);
             query.push('=');
-            query.push_str(&escape(&value));
+            query.push_str(&query::encode(&value));
         };
         if !self.text().is_empty() {
             add("q", self.text().to_owned());
@@ -820,46 +759,6 @@ impl Filter {
     }
 }
 
-/// The series having a credit of the persons asked for in each role, and none of those excluded: a person asked in a role
-/// the serie gives them elsewhere is not enough.
-fn with_credits(
-    mut query: series::BoxedQuery<'static, diesel::sqlite::Sqlite>,
-    included: &[(i64, i64)],
-    excluded: &[(i64, i64)],
-) -> series::BoxedQuery<'static, diesel::sqlite::Sqlite> {
-    let by_role = |credits: &[(i64, i64)]| {
-        let mut roles: Vec<(i64, Vec<i64>)> = Vec::new();
-        for (role, person) in credits {
-            match roles.iter_mut().find(|(id, _)| id == role) {
-                Some((_, people)) => people.push(*person),
-                None => roles.push((*role, vec![*person])),
-            }
-        }
-        roles
-    };
-    for (role, people) in by_role(included) {
-        query = query.filter(
-            series::id.eq_any(
-                serie_persons::table
-                    .filter(serie_persons::person_role_id.eq(role))
-                    .filter(serie_persons::person_id.eq_any(people))
-                    .select(serie_persons::serie_id),
-            ),
-        );
-    }
-    for (role, people) in by_role(excluded) {
-        query = query.filter(
-            series::id.ne_all(
-                serie_persons::table
-                    .filter(serie_persons::person_role_id.eq(role))
-                    .filter(serie_persons::person_id.eq_any(people))
-                    .select(serie_persons::serie_id),
-            ),
-        );
-    }
-    query
-}
-
 #[utoipa::path(
     get,
     path = "/opds/v1.2/series",
@@ -872,7 +771,7 @@ fn with_credits(
 async fn all_series(State(state): State<AppState>, caller: Caller, RawQuery(query): RawQuery) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
     let params = Params::new(query);
-    let order = SeriesOrder::from(params.first("sort"), params.first("order"));
+    let order = Order::from(params.first("sort"), params.first("order"));
     filtered_series(&state, &caller, "series", order, &params).await
 }
 
@@ -889,14 +788,14 @@ async fn all_series(State(state): State<AppState>, caller: Caller, RawQuery(quer
 async fn search(State(state): State<AppState>, caller: Caller, RawQuery(query): RawQuery) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
     let params = Params::new(query);
-    filtered_series(&state, &caller, "search", SeriesOrder::default(), &params).await
+    filtered_series(&state, &caller, "search", Order::default(), &params).await
 }
 
 async fn filtered_series(
     state: &AppState,
     caller: &Caller,
     path: &str,
-    order: SeriesOrder,
+    order: Order,
     params: &Params,
 ) -> ApiResult<Response> {
     let page = params.page()?;
@@ -924,27 +823,9 @@ async fn filtered_series(
         order,
         up: href("catalog"),
     };
-    let user_id = caller.user_id();
     // The same filters as the search of the API: what was typed is matched literally, and what the age rating of the
     // user hides stays hidden.
-    series_feed(state, caller.visibility, listing, move |connection, visibility| {
-        if filter.is_empty() {
-            return Ok(visible_series(visibility));
-        }
-        let search = filter.to_search();
-        let mut query = with_credits(
-            serie_search::filtered(visibility, &search, user_id),
-            &filter.people,
-            &filter.excluded_people,
-        );
-        if serie_search::counts_chapters(&search) {
-            let ids: Vec<i64> = query.select(series::id).load(connection)?;
-            let ids = serie_search::by_chapters(connection, &search, user_id, ids)?;
-            query = visible_series(visibility).filter(series::id.eq_any(ids));
-        }
-        Ok(query)
-    })
-    .await
+    series_feed(state, caller, listing, filter.to_search(), filter.credits()).await
 }
 
 /// A page of a list of series.
@@ -954,35 +835,11 @@ struct Listing {
     path: String,
     extra_query: String,
     page: i64,
-    order: SeriesOrder,
+    order: Order,
     up: String,
 }
 
 type SerieRow = (i64, String, String, DateTime<Utc>);
-
-/// Ties are broken by the id, so that a serie is never on two pages, or on none, while the list is being paged.
-fn ordered(
-    query: series::BoxedQuery<'static, diesel::sqlite::Sqlite>,
-    order: SeriesOrder,
-) -> series::BoxedQuery<'static, diesel::sqlite::Sqlite> {
-    let query = match (order.key, order.descending) {
-        (OrderKey::Title, false) => query.order(sql::<Text>("title COLLATE NOCASE").asc()),
-        (OrderKey::Title, true) => query.order(sql::<Text>("title COLLATE NOCASE").desc()),
-        (OrderKey::Updated, false) => query.order(series::last_modification.asc()),
-        (OrderKey::Updated, true) => query.order(series::last_modification.desc()),
-        (OrderKey::Created, false) => query.order(series::creation.asc()),
-        (OrderKey::Created, true) => query.order(series::creation.desc()),
-        (OrderKey::Chapters, descending) => {
-            let count = sql::<BigInt>("(SELECT COUNT(*) FROM chapters WHERE chapters.serie_id = series.id)");
-            if descending {
-                query.order(count.desc())
-            } else {
-                query.order(count.asc())
-            }
-        }
-    };
-    query.then_order_by(series::id)
-}
 
 fn list_links(path: &str, extra_query: &str, page: i64, has_next: bool, up: &str) -> Vec<opds::Element> {
     let page_href = |number: i64| format!("{}?page={number}{extra_query}", href(path));
@@ -1001,35 +858,40 @@ fn list_links(path: &str, extra_query: &str, page: i64, has_next: bool, up: &str
     links
 }
 
-/// The feed of a page of the series `query` gives. It runs on the blocking thread with the connection, so a filter may
-/// need to read first.
-async fn series_feed<F>(state: &AppState, visibility: Visibility, listing: Listing, query: F) -> ApiResult<Response>
-where
-    F: FnOnce(&mut SqliteConnection, Visibility) -> QueryResult<series::BoxedQuery<'static, diesel::sqlite::Sqlite>>
-        + Send
-        + 'static,
-{
-    let order = listing.order;
+/// The feed of a page of the series passing the search and the credits.
+async fn series_feed(
+    state: &AppState,
+    caller: &Caller,
+    listing: Listing,
+    search: Search,
+    credits: RoleCredits,
+) -> ApiResult<Response> {
     let page = listing.page;
-    let mut rows: Vec<SerieRow> = state
+    let wanted = Wanted {
+        search,
+        credits,
+        order: listing.order,
+        first: (page - 1) * PAGE_SIZE,
+        count: PAGE_SIZE,
+    };
+    let (visibility, user_id) = (caller.visibility, caller.user_id());
+    let (rows, has_next) = state
         .db
-        .run(move |connection| -> ApiResult<Vec<SerieRow>> {
-            let query = query(connection, visibility)?;
-            // One more than a page, to know whether there is a next one without counting them all.
-            Ok(ordered(query, order)
+        .run(move |connection| -> ApiResult<(Vec<SerieRow>, bool)> {
+            let found = serie_search::page(connection, visibility, user_id, &wanted)?;
+            let mut rows: Vec<SerieRow> = visible_series(visibility)
+                .filter(series::id.eq_any(&found.ids))
                 .select((
                     series::id,
                     series::title,
                     series::description,
                     series::last_modification,
                 ))
-                .offset((page - 1) * PAGE_SIZE)
-                .limit(PAGE_SIZE + 1)
-                .load(connection)?)
+                .load(connection)?;
+            rows.sort_by_key(|row| found.ids.iter().position(|id| *id == row.0));
+            Ok((rows, found.total > wanted.first + wanted.count))
         })
         .await?;
-    let has_next = rows.len() as i64 > PAGE_SIZE;
-    rows.truncate(PAGE_SIZE as usize);
     let entries = rows
         .into_iter()
         .map(|(id, title, description, modified)| {
@@ -1302,7 +1164,7 @@ async fn archive(
             .collect();
         if let Ok(value) = HeaderValue::from_str(&format!(
             "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
-            escape(&name)
+            query::encode(&name)
         )) {
             response.headers_mut().insert(header::CONTENT_DISPOSITION, value);
         }

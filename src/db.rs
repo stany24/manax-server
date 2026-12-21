@@ -5,8 +5,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use diesel::connection::SimpleConnection;
+use diesel::define_sql_function;
 use diesel::prelude::*;
 use diesel::r2d2::{ConnectionManager, CustomizeConnection, Pool, PoolError, PooledConnection};
+use diesel::sql_types::Text;
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
 use manax_library::dto::source::{BUNDLED, SourceDefinition};
@@ -32,6 +34,12 @@ pub enum DbError {
     Io(#[from] std::io::Error),
 }
 
+define_sql_function! {
+    /// The text in lowercase, accented letters too, which SQLite's `lower` and `NOCASE` leave as they are: names are
+    /// ordered by it.
+    fn lowercase(text: Text) -> Text;
+}
+
 #[derive(Debug)]
 struct Pragmas;
 
@@ -39,6 +47,7 @@ impl CustomizeConnection<SqliteConnection, diesel::r2d2::Error> for Pragmas {
     fn on_acquire(&self, connection: &mut SqliteConnection) -> Result<(), diesel::r2d2::Error> {
         connection
             .batch_execute("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")
+            .and_then(|()| lowercase_utils::register_impl(connection, |text: String| text.to_lowercase()))
             .map_err(diesel::r2d2::Error::QueryError)
     }
 }

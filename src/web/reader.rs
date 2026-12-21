@@ -1,5 +1,6 @@
-//! The chapter reader of the web UI: the reader page, the pages and their sizes it loads, the progress it reports,
-//! and the marks of the serie page (read, unread, read up to here). Reading rules are the API's: the pages come from
+//! The chapter reader of the web UI: the reader page, the pages and the layout it loads, the progress it reports,
+//! and the marks of the serie page (read, unread, read up to here). How a chapter is laid out is the library's
+//! (`reading`), as in the client: the script is told, it decides nothing. Reading rules are the API's: the pages come from
 //! `serve_page` under the `PagesPermit`, a report and a mark go through the functions of `routes/reads.rs`, and a
 //! chapter the caller may not see is 404.
 
@@ -11,15 +12,19 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::chapter::PageSizeDto;
 use manax_library::dto::permission::Permission;
-use manax_library::dto::read::{ReadCreateDto, is_finished};
+use manax_library::dto::read::{ReadCreateDto, start_page};
+use manax_library::reading::{ReadingMode, spreads};
+use serde::Serialize;
 
 use super::lang::Lang;
-use super::request::{Ctx, query_pairs};
+use super::request::Ctx;
 use super::series::{ChapterParts, ChaptersPart, chapter_list, may};
 use super::session::WebUser;
 use super::{WebError, Who, html, part};
 use crate::error::{ApiError, ApiResult};
+use crate::query;
 use crate::rate_limit::PagesPermit;
 use crate::routes::chapters::{serve_page, sizes_of};
 use crate::routes::reads::{forget, record, record_before, unsigned};
@@ -38,7 +43,7 @@ struct Reader {
     title: Option<String>,
     pages: i64,
     /// The page to open on, from 0.
-    start: i64,
+    start: u32,
     /// Whether the user's progress is recorded: they may write reads.
     report: bool,
     previous: Option<i64>,
@@ -87,8 +92,7 @@ pub async fn reader(
                     .select(reads::page)
                     .first(connection)
                     .optional()?;
-                read.filter(|page| !is_finished(unsigned(*page), unsigned(pages)))
-                    .map_or(0, |page| page.clamp(0, (pages - 1).max(0)))
+                start_page(read.map(unsigned), unsigned(pages))
             } else {
                 0
             };
@@ -125,12 +129,42 @@ pub async fn reader(
     Ok(html(&ctx, Some(&who), &heading, &page))
 }
 
-/// `GET /web/chapters/{id}/sizes`: the size of every page, as the API's `page-sizes`.
-pub async fn sizes(State(state): State<AppState>, user: WebUser, Path(id): Path<i64>) -> Result<Response, ApiError> {
+/// How the script lays a chapter out.
+#[derive(Serialize)]
+struct PageLayout {
+    /// The size of every page, as the API's `page-sizes`.
+    sizes: Vec<PageSizeDto>,
+    /// The mode auto stands for, by its name in the script.
+    auto: &'static str,
+    /// The pages shown together in the double page modes.
+    spreads: Vec<Vec<usize>>,
+}
+
+impl PageLayout {
+    fn of(sizes: Vec<PageSizeDto>) -> Self {
+        Self {
+            auto: script_mode(ReadingMode::Auto.resolve(&sizes)),
+            spreads: spreads(&sizes, false).into_iter().map(Iterator::collect).collect(),
+            sizes,
+        }
+    }
+}
+
+/// A reading mode as the script names it; the nearest one for those it does not have.
+fn script_mode(mode: ReadingMode) -> &'static str {
+    match mode {
+        ReadingMode::PagedLeftToRight | ReadingMode::PagedVertical => "ltr",
+        ReadingMode::PagedRightToLeft => "rtl",
+        ReadingMode::LongStrip | ReadingMode::LongStripGaps | ReadingMode::Auto => "strip",
+    }
+}
+
+/// `GET /web/chapters/{id}/layout`: what the script needs before any page arrives.
+pub async fn layout(State(state): State<AppState>, user: WebUser, Path(id): Path<i64>) -> Result<Response, ApiError> {
     if !may(&user.caller, &state, Permission::ReadChapters) {
         return Err(ApiError::forbidden());
     }
-    Ok(Json(sizes_of(&state, &user.caller, id).await?).into_response())
+    Ok(Json(PageLayout::of(sizes_of(&state, &user.caller, id).await?)).into_response())
 }
 
 /// `GET /web/chapters/{id}/pages/{number}`: the API's page, with the cookie. A 429 keeps its `Retry-After`, which the
@@ -170,7 +204,7 @@ pub async fn progress(
     }
     let text = std::str::from_utf8(&body).map_err(|_| WebError(StatusCode::BAD_REQUEST))?;
     let (mut page, mut seconds) = (None, 0);
-    for (key, value) in query_pairs(text) {
+    for (key, value) in query::pairs(text) {
         match key.as_str() {
             "page" => page = value.parse::<u32>().ok(),
             "seconds" => seconds = value.parse::<u32>().map_err(|_| WebError(StatusCode::BAD_REQUEST))?,

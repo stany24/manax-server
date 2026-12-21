@@ -11,6 +11,7 @@ mod assets;
 mod categories;
 pub mod lang;
 mod language;
+mod live;
 mod login;
 mod pages;
 mod push;
@@ -52,7 +53,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/series/{id}/poster", get(series::poster))
         .route("/web/series/{id}/banner", get(series::banner))
         .route("/web/chapters/{id}", get(reader::reader))
-        .route("/web/chapters/{id}/sizes", get(reader::sizes))
+        .route("/web/chapters/{id}/layout", get(reader::layout))
         .route("/web/chapters/{id}/pages/{number}", get(reader::page))
         .route("/web/chapters/{id}/progress", post(reader::progress))
         .route("/web/chapters/{id}/mark-read", post(reader::mark_read))
@@ -262,6 +263,8 @@ struct Layout<'a> {
     who: Option<&'a Who>,
     content: &'a str,
     section: &'static str,
+    /// What the events of the push channel change.
+    events: &'static str,
     urls: &'a assets::Urls,
 }
 
@@ -277,6 +280,7 @@ pub fn html<T: Template>(ctx: &Ctx, who: Option<&Who>, title: &str, content: &T)
                 who,
                 content: &content,
                 section: section(&ctx.path),
+                events: live::events(),
                 urls: assets::urls(),
             }
             .render()

@@ -7,8 +7,6 @@
 //! stay open. A user has at most [`MAX_CONNECTIONS_PER_USER`] open; past it the handshake is refused, 429
 //! `TooManyRequests`.
 
-use std::time::Duration;
-
 use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
@@ -16,7 +14,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use manax_library::ErrorCode;
-use manax_library::notification::{self, Notification};
+use manax_library::notification::{self, Notification, PING_INTERVAL, SILENCE_LIMIT};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -27,9 +25,6 @@ use crate::state::AppState;
 
 /// Above any control frame (125 bytes of payload at most).
 const MAX_MESSAGE_SIZE: usize = 4 * 1024;
-const PING_INTERVAL: Duration = Duration::from_secs(30);
-/// Two pings missed.
-const SILENCE_LIMIT: Duration = Duration::from_secs(60);
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(notification::PATH, get(connect))

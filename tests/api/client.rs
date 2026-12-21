@@ -76,7 +76,7 @@ async fn upload_chapter(api: &ManaxApi, serie_id: i64) -> i64 {
         last_modification: None,
     };
     let archive = zip.finish().unwrap().into_inner();
-    api.upload_chapter(&chapter, &archive).await.unwrap();
+    api.upload_chapter(&chapter, archive).await.unwrap();
     api.serie_chapter_ids(serie_id).await.unwrap()[0]
 }
 

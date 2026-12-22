@@ -5,6 +5,9 @@ it. This is the server: it stores the series, their chapters and every user's re
 the [Manax client](https://git.stan-gouvernon.ch/Stany24/manax-client), to OPDS reading apps and to a read-only web
 UI.
 
+Manax needs a computer: setting it up, managing it and adding series are done from the desktop client (Linux, Windows,
+macOS). There is no mobile app; phones and tablets read through an OPDS app or the web UI.
+
 > [!NOTE]
 > Manax is in beta. It is used day to day, but formats and the API may still change between releases. Keep a backup
 > of your data.
@@ -32,15 +35,14 @@ UI.
   MangaUpdates, and a read-only web UI at `/web`.
 - Copies to a [backup server](https://git.stan-gouvernon.ch/Stany24/manax-backup), with hourly snapshots.
 
-**The desktop client is required** to set Manax up and to add series: settings, users, features and uploads are all
-done from it. Phones read through OPDS or the web UI.
-
 ### Adding your collection
 
 The server does not scan folders. It only knows the chapters sent to it through the client, which prepares them first,
 since the server converts nothing: folders of images, CBZ/ZIP or CBR/RAR archives on your computer are converted to
 the server's formats, then uploaded, a whole folder of series at once if you like. By default pages are stored as WebP
-at most 800 px wide; the owner can change the format, quality and widths in the client. The client's
+at quality 94, at most 800 px wide, which can look soft on high-resolution screens. **Choose the format, quality and
+widths before the first upload** (Server settings › Storage, up to 8000 px): pages already stored are never converted
+again, short of replacing each chapter. The client's
 [upload guide](https://git.stan-gouvernon.ch/Stany24/manax-client#uploading) tells which folders it expects and how
 images are converted. Coming from Komga, the client can import your Komga library instead.
 
@@ -73,17 +75,19 @@ asks you to create the owner account.
 
 ### First steps
 
-Once the owner account exists (the client asks for the first two steps by itself):
+Once the owner account exists (the client asks for the save point and the features by itself):
 
 1. **Create a save point.** The client asks for one first: no series can be added before. With Docker, mount its
    folder into the container first (see [Save points](#save-points)).
-2. **Turn on the optional features** you want; you can change them later in Server settings › Features.
-3. **Create libraries** in Server settings › General, to group your series (manga, comics…). A library only sorts
+2. **Choose how pages are stored** in Server settings › Storage (format, quality, widths): this applies to every
+   upload from then on, and stored pages are not converted again.
+3. **Turn on the optional features** you want; you can change them later in Server settings › Features.
+4. **Create libraries** in Server settings › General, to group your series (manga, comics…). A library only sorts
    series for browsing; it has nothing to do with where their files are, which is the save points' business. A
    series in no library shows only among the newest on the home page, so give each series one (from its page, Edit).
-4. **Add series**: upload them from the client's upload page, which can create each series from its folder, create
+5. **Add series**: upload them from the client's upload page, which can create each series from its folder, create
    one by hand with "New serie" on the home page, or import from Komga.
-5. **Create the other users** on the Users page.
+6. **Create the other users** on the Users page.
 
 ### Accounts
 

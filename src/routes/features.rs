@@ -33,13 +33,13 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
     Ok(Json(state.features.all()))
 }
 
-/// The key is the feature's number or its name.
+/// The key is the feature's number or its name. The owner's alone.
 #[utoipa::path(
     put,
     path = "/api/features/{key}",
     operation_id = "features_set_one",
     tag = "features",
-    description = "The key is the feature's number or its name.",
+    description = "The key is the feature's number or its name. The owner's alone, whatever the caller's permissions.",
     params(("key" = i32, Path)),
     request_body = bool,
     responses((status = 200)),
@@ -51,7 +51,7 @@ async fn set_one(
     Path(key): Path<String>,
     Json(value): Json<bool>,
 ) -> ApiResult<()> {
-    caller.require(Permission::WriteFeatures)?;
+    caller.require_owner(&state).await?;
     let key = match key.parse::<i32>() {
         Ok(code) => FeatureType::from_code(code),
         Err(_) => FeatureType::ALL
@@ -63,20 +63,20 @@ async fn set_one(
     set(state, caller, vec![Feature { key, value }]).await
 }
 
-/// None is changed when a key is no feature. Read by hand: a number that is no feature is `InvalidFeatureData`, not
-/// the framework's unreadable body.
+/// None is changed when a key is no feature. The owner's alone. Read by hand: a number that is no feature is
+/// `InvalidFeatureData`, not the framework's unreadable body.
 #[utoipa::path(
     put,
     path = "/api/features",
     operation_id = "features_set_many",
     tag = "features",
-    description = "None is changed when a key is no feature. Read by hand: a number that is no feature is `InvalidFeatureData`, not the framework's unreadable body.",
+    description = "None is changed when a key is no feature. The owner's alone, whatever the caller's permissions. Read by hand: a number that is no feature is `InvalidFeatureData`, not the framework's unreadable body.",
     request_body = Vec<serde_json::Value>,
     responses((status = 200)),
     security(("bearer" = [])),
 )]
 async fn set_many(State(state): State<AppState>, caller: Caller, Json(wanted): Json<Vec<Value>>) -> ApiResult<()> {
-    caller.require(Permission::WriteFeatures)?;
+    caller.require_owner(&state).await?;
     let mut features = Vec::with_capacity(wanted.len());
     for entry in &wanted {
         let (Some(key), Some(value)) = (

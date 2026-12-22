@@ -1,5 +1,6 @@
 pub mod basic;
 pub mod caller;
+pub mod grantor;
 pub mod guess;
 pub mod lockout;
 pub mod password;

@@ -6,6 +6,7 @@ use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::SerieDto;
 use manax_library::dto::setting::ImageFormat;
+use manax_library::dto::user::UserRole;
 use manax_library::notification::Notification;
 use manax_server::features::Features;
 use manax_server::hub::Audience;
@@ -139,6 +140,54 @@ async fn features_are_listed_and_set() {
             json!({"type": "FeatureModified", "payload": {"key": 2, "value": true}}),
         ]
     );
+}
+
+/// Turning a feature on or off is the owner's alone: an admin is not enough, or a caller could turn off the age rating
+/// that hides series from them.
+#[tokio::test]
+async fn only_the_owner_sets_features() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let hidden = server.add_serie("Hidden", Some("Adult")).await;
+    let admin = server
+        .add_user(
+            "admin",
+            PASSWORD,
+            "Teen",
+            &[Permission::ReadFeatures, Permission::ReadSeries],
+        )
+        .await;
+    server.set_role(admin, UserRole::Admin).await;
+    let token = server.sign_in("admin", PASSWORD).await.access_token;
+
+    server
+        .call(
+            Method::PUT,
+            &format!("/api/features/{}", FeatureType::AgeRating as i32),
+            Some(&token),
+            Some(json!(false)),
+        )
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    server
+        .call(
+            Method::PUT,
+            "/api/features",
+            Some(&token),
+            Some(json!([{"key": FeatureType::AgeRating as i32, "value": false}])),
+        )
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    assert!(server.state.features.is_enabled(FeatureType::AgeRating));
+    server
+        .call(Method::GET, &format!("/api/series/{hidden}"), Some(&token), None)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::SerieDoesNotExist);
+
+    server
+        .set_feature(&owner.access_token, FeatureType::AgeRating, false)
+        .await;
+    assert!(!server.state.features.is_enabled(FeatureType::AgeRating));
 }
 
 #[tokio::test]

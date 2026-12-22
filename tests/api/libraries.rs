@@ -413,3 +413,45 @@ async fn saving_a_serie_keeps_a_library_hidden_from_the_editor() {
     save(Value::Null).await;
     assert_eq!(server.library_of(serie).await, None);
 }
+
+/// A library hidden from the caller matches no search: a visible serie in it would be told to be there.
+#[tokio::test]
+async fn a_hidden_library_matches_no_search() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let (inside, outside) = (
+        server.add_serie("Inside", None).await,
+        server.add_serie("Outside", None).await,
+    );
+    let hidden = server.add_shelf("Hidden", &[inside]).await;
+    let visible = server.add_shelf("Visible", &[outside]).await;
+    let adult = server.rating("Adult").await;
+    server
+        .db
+        .run(move |c| {
+            use manax_server::schema::libraries;
+            diesel::update(libraries::table.find(hidden))
+                .set(libraries::age_rating_id.eq(adult))
+                .execute(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+    server
+        .add_user("reader", PASSWORD, "Teen", &[Permission::ReadSeries])
+        .await;
+    let token = server.sign_in("reader", PASSWORD).await.access_token;
+    assert_eq!(server.serie(&token, inside).await.library_id, None);
+
+    let search = async |filter: Value| server.search(&token, filter).await;
+    assert!(search(json!({ "includedLibraries": [hidden] })).await.is_empty());
+    assert_eq!(
+        search(json!({ "includedLibraries": [hidden, visible] })).await,
+        [outside]
+    );
+    assert_eq!(
+        search(json!({ "excludedLibraries": [hidden] })).await,
+        [inside, outside]
+    );
+    assert_eq!(search(json!({ "excludedLibraries": [visible] })).await, [inside]);
+}

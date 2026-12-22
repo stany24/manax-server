@@ -114,8 +114,8 @@ fn search_links() -> Vec<opds::Element> {
 )]
 async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
     caller.require(Permission::ReadSeries)?;
-    let persons = state.features.is_enabled(FeatureType::Persons);
-    let has = |permission| caller.require(permission).is_ok() && (permission != Permission::ReadPersons || persons);
+    // As their feeds answer: the permission, and its feature on (`Persons`, `AgeRating`).
+    let has = |permission| caller.allow(&state.features, permission).is_ok();
     let now = Utc::now();
     let mut entries = vec![
         opds::entry(
@@ -382,12 +382,13 @@ async fn persons_feed(State(state): State<AppState>, caller: Caller) -> ApiResul
     path = "/opds/v1.2/age-ratings",
     operation_id = "opds_age_ratings_feed",
     tag = "opds",
-    description = "The age ratings, lowest first.",
+    description = "The age ratings, lowest first. 403 `FeatureDisabled` while the age rating feature is off.",
     responses((status = 200)),
     security(("basic" = [])),
 )]
 async fn age_ratings_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
-    require_all(&caller, &[Permission::ReadSeries, Permission::ReadAgeRatings])?;
+    caller.require(Permission::ReadSeries)?;
+    caller.allow(&state.features, Permission::ReadAgeRatings)?;
     let ratings: Vec<(i64, String)> = state
         .db
         .run(move |connection| {

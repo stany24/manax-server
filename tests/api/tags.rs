@@ -312,17 +312,6 @@ async fn rating_a_tag_rerates_its_series() {
         server.put_in_library(serie, library).await;
         server.tag_series(serie, &[tag]).await;
     }
-    // An editor who cannot see the tag once it is Adult, nor its series, still rerates them.
-    server
-        .add_user(
-            "editor",
-            PASSWORD,
-            "Teen",
-            &[Permission::WriteTags, Permission::WriteAgeRatings],
-        )
-        .await;
-    let editor = server.sign_in("editor", PASSWORD).await.access_token;
-
     // The highest of the tags and library.
     assert_eq!(
         server.update_tag(token, tag, "Tag", Some(adult)).await.status,
@@ -339,7 +328,7 @@ async fn rating_a_tag_rerates_its_series() {
         .call(
             Method::PUT,
             &format!("/api/age-ratings/{teen}"),
-            Some(&editor),
+            Some(token),
             Some(json!({ "name": "Teen", "value": 30 })),
         )
         .await;

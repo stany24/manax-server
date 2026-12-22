@@ -775,6 +775,59 @@ async fn a_serie_feed_lists_its_chapters_with_the_ways_to_read_them() {
 }
 
 #[tokio::test]
+async fn a_serie_feed_names_tags_and_people_only_to_who_may_read_them() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let serie = server.add_serie("Dragon", None).await;
+    server.add_tag("Fantasy", &[serie]).await;
+    server.add_credit("Lovelace", "", "author", &[serie]).await;
+    let reading = [Permission::ReadSeries, Permission::ReadChapters];
+    server.add_user("reader", PASSWORD, "Adult", &reading).await;
+    server
+        .add_user(
+            "tags",
+            PASSWORD,
+            "Adult",
+            &[reading.as_slice(), &[Permission::ReadTags]].concat(),
+        )
+        .await;
+    server
+        .add_user(
+            "persons",
+            PASSWORD,
+            "Adult",
+            &[reading.as_slice(), &[Permission::ReadPersons]].concat(),
+        )
+        .await;
+
+    let uri = format!("/opds/v1.2/series/{serie}");
+    let named = async |user: &str| {
+        let feed = server.feed(&uri, user, ATOM_ACQUISITION).await;
+        // A feed with no one credited is authored by `Manax`, with no role.
+        let authors: Vec<String> = feed
+            .all("author")
+            .iter()
+            .filter(|author| !author.all("manax:role").is_empty())
+            .map(|author| author.one("name").text.clone())
+            .collect();
+        let terms: Vec<String> = feed
+            .all("category")
+            .iter()
+            .filter(|category| category.attribute("scheme").is_none())
+            .map(|category| category.attribute("term").unwrap().to_owned())
+            .collect();
+        (authors, terms)
+    };
+    assert_eq!(named("reader").await, (vec![], vec![]));
+    assert_eq!(named("tags").await, (vec![], vec!["Fantasy".to_owned()]));
+    assert_eq!(named("persons").await, (vec!["Ada Lovelace".to_owned()], vec![]));
+    assert_eq!(
+        named("owner").await,
+        (vec!["Ada Lovelace".to_owned()], vec!["Fantasy".to_owned()])
+    );
+}
+
+#[tokio::test]
 async fn the_chapters_of_a_long_serie_are_paged() {
     let server = Server::start().await;
     server.sign_in("owner", PASSWORD).await;

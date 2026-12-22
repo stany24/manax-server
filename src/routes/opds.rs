@@ -981,7 +981,7 @@ const CHAPTER_COLUMNS: (
     path = "/opds/v1.2/series/{id}",
     operation_id = "opds_serie_chapters",
     tag = "opds",
-    description = "The chapters of the serie, by number, one page at a time. 404 for a serie hidden from the caller.",
+    description = "The chapters of the serie, by number, one page at a time. 404 for a serie hidden from the caller. Its tags are named only to a caller who may read tags, its people only to one who may read persons.",
     params(("id" = i64, Path)),
     responses((status = 200)),
     security(("basic" = [])),
@@ -996,6 +996,9 @@ async fn serie_chapters(
     let page = Params::new(query).page()?;
     let context = caller.read_context(&state.features);
     let visibility = context.visibility;
+    // Names are what `api/tags` and `api/persons` give: only to a caller those would answer.
+    let tags_named = caller.allow(&state.features, Permission::ReadTags).is_ok();
+    let credits_named = context.credits && caller.allow(&state.features, Permission::ReadPersons).is_ok();
     let (serie, tag_names, credits, mut chapters) = state
         .db
         .run(move |connection| -> ApiResult<_> {
@@ -1005,14 +1008,18 @@ async fn serie_chapters(
                 .first(connection)
                 .optional()?
                 .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))?;
-            let tag_names: Vec<String> = serie_tags::table
-                .inner_join(tags::table)
-                .filter(serie_tags::serie_id.eq(id))
-                .filter(tags::id.eq_any(visible_tag_ids(visibility)))
-                .order(tags::id)
-                .select(tags::name)
-                .load(connection)?;
-            let credits: Vec<(String, String, String, String)> = if context.credits {
+            let tag_names: Vec<String> = if tags_named {
+                serie_tags::table
+                    .inner_join(tags::table)
+                    .filter(serie_tags::serie_id.eq(id))
+                    .filter(tags::id.eq_any(visible_tag_ids(visibility)))
+                    .order(tags::id)
+                    .select(tags::name)
+                    .load(connection)?
+            } else {
+                Vec::new()
+            };
+            let credits: Vec<(String, String, String, String)> = if credits_named {
                 serie_persons::table
                     .inner_join(persons::table)
                     .inner_join(person_roles::table)

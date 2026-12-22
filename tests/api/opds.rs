@@ -985,3 +985,40 @@ async fn the_files_are_served_to_the_readers_of_the_catalog() {
         .await
         .assert_refused(StatusCode::NOT_FOUND, ErrorCode::PageDoesNotExist);
 }
+
+/// The age ratings feed follows the feature, as the API's list does, and so does its link in the catalog.
+#[tokio::test]
+async fn the_age_ratings_feed_needs_the_feature() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    server
+        .add_user(
+            "reader",
+            PASSWORD,
+            "Adult",
+            &[Permission::ReadSeries, Permission::ReadAgeRatings],
+        )
+        .await;
+    let catalog_has = async || {
+        let catalog = server.feed("/opds/v1.2/catalog", "reader", ATOM_NAVIGATION).await;
+        catalog.titles().contains(&"Age ratings")
+    };
+    assert_eq!(
+        server.opds("/opds/v1.2/age-ratings", "reader").await.status,
+        StatusCode::OK
+    );
+    assert!(catalog_has().await);
+
+    server
+        .set_feature(
+            &owner.access_token,
+            manax_library::dto::feature::FeatureType::AgeRating,
+            false,
+        )
+        .await;
+    server
+        .opds("/opds/v1.2/age-ratings", "reader")
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::FeatureDisabled);
+    assert!(!catalog_has().await);
+}

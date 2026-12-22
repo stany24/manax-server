@@ -1,5 +1,5 @@
 //! `POST api/series/search`, and [`page`]: the lists of series of the catalog and the web UI, filtered by the same
-//! search, ordered and cut into pages here. Tags hidden from the caller match no filter. Rank filters
+//! search, ordered and cut into pages here. Tags and libraries hidden from the caller match no filter. Rank filters
 //! are the caller's own ranks.
 
 use std::collections::HashMap;
@@ -19,9 +19,9 @@ use crate::auth::Caller;
 use crate::db::lowercase;
 use crate::error::{ApiError, ApiResult};
 use crate::reads::unsigned;
-use crate::schema::{alternative_titles, chapters, reads, serie_persons, serie_tags, series, user_ranks};
+use crate::schema::{alternative_titles, chapters, libraries, reads, serie_persons, serie_tags, series, user_ranks};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_series, visible_tag_ids};
+use crate::visibility::{Visibility, visible_libraries, visible_series, visible_tag_ids};
 
 const LIKE_ESCAPE: char = '\\';
 
@@ -208,14 +208,20 @@ fn with_credits(
 /// [`by_chapters`] applies.
 fn filtered(visibility: Visibility, search: &Search, user_id: i64) -> series::BoxedQuery<'static, Sqlite> {
     let mut query = visible_series(visibility);
+    // A hidden library is no library of the caller's: naming it would tell which visible series it holds.
+    let visible_of = |ids: &[i64]| {
+        visible_libraries(visibility)
+            .filter(libraries::id.eq_any(ids.to_vec()))
+            .select(libraries::id.nullable())
+    };
     if !search.included_libraries.is_empty() {
-        query = query.filter(series::library_id.eq_any(search.included_libraries.clone()));
+        query = query.filter(series::library_id.eq_any(visible_of(&search.included_libraries)));
     }
     if !search.excluded_libraries.is_empty() {
         query = query.filter(
             series::library_id
                 .is_null()
-                .or(series::library_id.ne_all(search.excluded_libraries.clone())),
+                .or(series::library_id.ne_all(visible_of(&search.excluded_libraries))),
         );
     }
     if !search.included_tags.is_empty() {

@@ -1,4 +1,5 @@
-//! The users and their permissions. A caller manages only the users of a role below theirs, never themselves.
+//! The users and their permissions. A caller manages only the users of a role below theirs, never themselves, and
+//! hands out only what they have: the permissions they hold and age ratings up to their own (the owner anything).
 
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
@@ -16,12 +17,13 @@ use manax_library::notification::Notification;
 use manax_library::password as rule;
 
 use super::limits;
+use crate::auth::grantor::Grantor;
 use crate::auth::user::{User, role_of};
 use crate::auth::{Caller, is_username_too_long, permissions};
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::logging::sanitize;
-use crate::schema::{age_ratings, users};
+use crate::schema::users;
 use crate::state::AppState;
 
 const MAX_PASSWORD_LENGTH: usize = 128;
@@ -86,14 +88,6 @@ fn username_taken(connection: &mut SqliteConnection, username: &str, other_than:
     Ok(())
 }
 
-fn rating_exists(connection: &mut SqliteConnection, id: i64) -> ApiResult<()> {
-    let found: i64 = age_ratings::table.find(id).count().get_result(connection)?;
-    if found == 0 {
-        return Err(ApiError::not_found(ErrorCode::AgeRatingDoesNotExist));
-    }
-    Ok(())
-}
-
 fn refused_role() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, ErrorCode::CannotSetRoleHigherThanSelf)
 }
@@ -138,13 +132,14 @@ async fn user(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>
     Ok(Json(user.into_dto()))
 }
 
-/// Answers the id of the new user, who gets the default permissions of their role.
+/// Answers the id of the new user, who gets the default permissions of their role that the caller holds. 403 for an
+/// age rating above the caller's own; while the feature is off, the highest the caller may give.
 #[utoipa::path(
     post,
     path = "/api/users",
     operation_id = "users_create",
     tag = "users",
-    description = "Answers the id of the new user, who gets the default permissions of their role.",
+    description = "Answers the id of the new user, who gets the default permissions of their role that the caller holds (all of them when the caller is the owner). 403 for an age rating above the caller's own; while the feature is off, the user gets the highest the caller may give.",
     request_body = UserCreateDto,
     responses((status = 201, body = i64)),
     security(("bearer" = [])),
@@ -176,16 +171,12 @@ async fn create(
                         return Err(refused_role());
                     }
                     username_taken(connection, &username, None)?;
+                    let grantor = Grantor::of(connection, caller_id)?;
                     let rating = if ratings_on {
-                        rating_exists(connection, rating)?;
+                        grantor.may_give(connection, rating)?;
                         rating
                     } else {
-                        age_ratings::table
-                            .order(age_ratings::value.desc())
-                            .select(age_ratings::id)
-                            .first(connection)
-                            .optional()?
-                            .ok_or_else(|| ApiError::not_found(ErrorCode::AgeRatingDoesNotExist))?
+                        grantor.highest(connection)?
                     };
                     let user = diesel::insert_into(users::table)
                         .values((
@@ -197,7 +188,11 @@ async fn create(
                         ))
                         .returning(User::as_returning())
                         .get_result(connection)?;
-                    permissions::set(connection, user.id, &permissions::defaults(role))?;
+                    let granted: Vec<Permission> = permissions::defaults(role)
+                        .into_iter()
+                        .filter(|permission| grantor.holds(*permission))
+                        .collect();
+                    permissions::set(connection, user.id, &granted)?;
                     Ok(user)
                 })
             },
@@ -224,13 +219,13 @@ async fn create(
 }
 
 /// The username, role and, while the age rating feature is on, age rating. A new age rating drops the user's access
-/// tokens.
+/// tokens; one above the caller's own is 403.
 #[utoipa::path(
     put,
     path = "/api/users/{id}",
     operation_id = "users_update",
     tag = "users",
-    description = "The username, role and, while the age rating feature is on, age rating. A new age rating drops the user's access tokens.",
+    description = "The username, role and, while the age rating feature is on, age rating. A new age rating drops the user's access tokens; one above the caller's own is 403, the owner aside.",
     params(("id" = i64, Path)),
     request_body = UserUpdateDto,
     responses((status = 200)),
@@ -257,8 +252,11 @@ async fn update(
                     username_taken(connection, &request.username, Some(id))?;
                     let mut rating_changed = false;
                     if let Some(rating) = request.age_rating_id.filter(|_| ratings_on) {
-                        rating_exists(connection, rating)?;
                         rating_changed = rating != user.age_rating_id;
+                        // A rating kept as it is was given by someone else: not the caller's to check.
+                        if rating_changed {
+                            Grantor::of(connection, caller_id)?.may_give(connection, rating)?;
+                        }
                         user.age_rating_id = rating;
                     }
                     user.username = request.username;
@@ -439,14 +437,14 @@ async fn my_permissions(State(state): State<AppState>, caller: Caller) -> ApiRes
 }
 
 /// Replaces the permissions of a user of a role below the caller's, never the caller's own. `WritePermissions` is
-/// never given this way. The user's access tokens are dropped, so their next request refreshes them with the new
-/// permissions.
+/// never given this way, and a permission the caller does not hold is added by the owner alone (403). The user's
+/// access tokens are dropped, so their next request refreshes them with the new permissions.
 #[utoipa::path(
     put,
     path = "/api/users/{id}/permissions",
     operation_id = "users_set_permissions",
     tag = "users",
-    description = "Replaces the permissions of a user. `WritePermissions` is never given this way. The user's access tokens are dropped, so their next request refreshes them with the new permissions.",
+    description = "Replaces the permissions of a user. `WritePermissions` is never given this way, and a permission the caller does not hold is added by the owner alone (403); one the user has already may be kept or removed. The user's access tokens are dropped, so their next request refreshes them with the new permissions.",
     params(("id" = i64, Path)),
     request_body = Vec<i32>,
     responses((status = 200)),
@@ -480,6 +478,15 @@ async fn set_permissions(
                         .into_iter()
                         .filter(|permission| *permission != Permission::WritePermissions)
                         .collect();
+                    // Only what the caller holds is added; what the user has already stays theirs to keep or lose.
+                    let grantor = Grantor::of(connection, caller_id)?;
+                    let current = permissions::of(connection, id)?;
+                    if permissions
+                        .iter()
+                        .any(|permission| !current.contains(permission) && !grantor.holds(*permission))
+                    {
+                        return Err(ApiError::forbidden());
+                    }
                     permissions::set(connection, id, &permissions)?;
                     Ok(permissions)
                 })

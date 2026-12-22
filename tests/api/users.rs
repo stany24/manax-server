@@ -160,6 +160,7 @@ async fn users_are_managed_only_below_the_callers_role() {
                 Permission::DeleteUsers,
                 Permission::ResetPasswords,
                 Permission::WritePermissions,
+                Permission::ReadChapters,
             ],
         )
         .await;
@@ -383,7 +384,7 @@ async fn a_permission_change_revokes_the_access_tokens_of_the_user() {
             Method::PUT,
             &uri,
             Some(&owner.access_token),
-            Some(json!([21, 2, 21, 81, 82])),
+            Some(json!([21, 2, 21, 81, 82, 122])),
         )
         .await;
     assert_eq!(answer.status, StatusCode::OK);
@@ -493,4 +494,186 @@ async fn user_events_reach_the_user_readers_and_permission_changes_the_user() {
         events(&mut reader_socket).await,
         [json!({ "type": "PermissionModified", "payload": [11] })]
     );
+}
+
+impl Server {
+    async fn permissions_of(&self, user: &str) -> Vec<Permission> {
+        let token = self.sign_in(user, PASSWORD).await.access_token;
+        self.call(Method::GET, "/api/me/permissions", Some(&token), None)
+            .await
+            .json()
+    }
+
+    /// An admin rated Teen holding these permissions; their token.
+    async fn admin_with(&self, permissions: &[Permission]) -> String {
+        let admin = self.add_user("admin", PASSWORD, "Teen", permissions).await;
+        self.set_role(admin, UserRole::Admin).await;
+        self.sign_in("admin", PASSWORD).await.access_token
+    }
+}
+
+/// A caller gives only what they hold, or they could give it to a user they made and sign in as them.
+#[tokio::test]
+async fn permissions_are_added_only_by_one_holding_them() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = server
+        .admin_with(&[Permission::WritePermissions, Permission::ReadSeries])
+        .await;
+    let user = server
+        .add_user("user", PASSWORD, "Teen", &[Permission::ReadChapters])
+        .await;
+    let uri = format!("/api/users/{user}/permissions");
+    let set = async |token: &str, codes: Value| server.call(Method::PUT, &uri, Some(token), Some(codes)).await;
+
+    set(
+        &token,
+        json!([Permission::ReadChapters as i32, Permission::DeleteSeries as i32]),
+    )
+    .await
+    .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    assert_eq!(server.permissions_of("user").await, [Permission::ReadChapters]);
+
+    // Held by the caller, it is added; one the caller lacks is kept, or removed, but never added back.
+    let answer = set(
+        &token,
+        json!([Permission::ReadChapters as i32, Permission::ReadSeries as i32]),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        server.permissions_of("user").await,
+        [Permission::ReadSeries, Permission::ReadChapters]
+    );
+    let answer = set(&token, json!([Permission::ReadSeries as i32])).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    set(&token, json!([Permission::ReadChapters as i32]))
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+
+    // The owner gives anything.
+    let answer = set(&owner.access_token, json!([Permission::DeleteSeries as i32])).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(server.permissions_of("user").await, [Permission::DeleteSeries]);
+}
+
+#[tokio::test]
+async fn a_new_user_gets_only_the_defaults_its_creator_holds() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = server
+        .admin_with(&[Permission::WriteUsers, Permission::ReadSeries, Permission::ReadTags])
+        .await;
+    let teen = server.rating("Teen").await;
+    let answer = server.create_user(&token, "made", UserRole::User, teen).await;
+    assert_eq!(answer.status, StatusCode::CREATED);
+    assert_eq!(
+        server.permissions_of("made").await,
+        [Permission::ReadSeries, Permission::ReadTags]
+    );
+
+    let answer = server
+        .create_user(&owner.access_token, "full", UserRole::User, teen)
+        .await;
+    assert_eq!(answer.status, StatusCode::CREATED);
+    let mut defaults = manax_server::auth::permissions::defaults(UserRole::User);
+    defaults.sort();
+    assert_eq!(server.permissions_of("full").await, defaults);
+}
+
+/// A caller gives an age rating up to their own: above, a user they made would see what is hidden from them.
+#[tokio::test]
+async fn age_ratings_are_given_only_up_to_the_callers_own() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let hidden = server.add_serie("Hidden", Some("Adult")).await;
+    let token = server.admin_with(&[Permission::WriteUsers]).await;
+    let (everyone, teen, adult) = (
+        server.rating("Everyone").await,
+        server.rating("Teen").await,
+        server.rating("Adult").await,
+    );
+
+    server
+        .create_user(&token, "puppet", UserRole::User, adult)
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    server
+        .create_user(&token, "puppet", UserRole::User, 9999)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::AgeRatingDoesNotExist);
+    let answer = server.create_user(&token, "puppet", UserRole::User, everyone).await;
+    assert_eq!(answer.status, StatusCode::CREATED);
+    let puppet: i64 = answer.json();
+
+    let to = |rating: i64| json!({ "username": "puppet", "role": 1, "ageRatingId": rating });
+    server
+        .update_user(&token, puppet, to(adult))
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    assert_eq!(
+        server.update_user(&token, puppet, to(teen)).await.status,
+        StatusCode::OK
+    );
+
+    // Given by the owner, a rating above the admin's is kept by the admin's edits, and may be lowered.
+    let other = server
+        .add_user("other", PASSWORD, "Everyone", &[Permission::ReadSeries])
+        .await;
+    let other_to = |rating: i64| json!({ "username": "other", "role": 1, "ageRatingId": rating });
+    assert_eq!(
+        server
+            .update_user(&owner.access_token, other, other_to(adult))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let renamed = json!({ "username": "other", "role": 1, "ageRatingId": adult });
+    assert_eq!(server.update_user(&token, other, renamed).await.status, StatusCode::OK);
+    let other_token = server.sign_in("other", PASSWORD).await.access_token;
+    let answer = server
+        .call(Method::GET, &format!("/api/series/{hidden}"), Some(&other_token), None)
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        server.update_user(&token, other, other_to(teen)).await.status,
+        StatusCode::OK
+    );
+}
+
+/// While age ratings are off, a new user gets the highest rating its creator may give, ready for when they come on.
+#[tokio::test]
+async fn with_age_ratings_off_a_new_user_gets_the_highest_its_creator_may_give() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = server.admin_with(&[Permission::WriteUsers]).await;
+    server
+        .set_feature(
+            &owner.access_token,
+            manax_library::dto::feature::FeatureType::AgeRating,
+            false,
+        )
+        .await;
+    let adult = server.rating("Adult").await;
+    let by_admin: i64 = server
+        .create_user(&token, "by-admin", UserRole::User, adult)
+        .await
+        .json();
+    let by_owner: i64 = server
+        .create_user(&owner.access_token, "by-owner", UserRole::User, adult)
+        .await
+        .json();
+    let user = async |id: i64| -> UserDto {
+        server
+            .call(
+                Method::GET,
+                &format!("/api/users/{id}"),
+                Some(&owner.access_token),
+                None,
+            )
+            .await
+            .json()
+    };
+    assert_eq!(user(by_admin).await.age_rating_id, server.rating("Teen").await);
+    assert_eq!(user(by_owner).await.age_rating_id, adult);
 }

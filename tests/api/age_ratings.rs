@@ -228,11 +228,6 @@ async fn rating_a_library_rerates_its_series_but_keeps_manual_ratings() {
     for serie in [automatic, manual] {
         server.put_in_library(serie, library).await;
     }
-    // An editor who cannot see the Adult library or series still rerates them.
-    server
-        .add_user("editor", PASSWORD, "Teen", &[Permission::WriteAgeRatings])
-        .await;
-    let editor = server.sign_in("editor", PASSWORD).await.access_token;
     let library_path = format!("/api/libraries/{library}");
 
     let answer = server
@@ -252,7 +247,7 @@ async fn rating_a_library_rerates_its_series_but_keeps_manual_ratings() {
         .call(
             Method::PUT,
             &format!("/api/age-ratings/{adult}"),
-            Some(&editor),
+            Some(token),
             Some(json!({ "name": "Adult", "value": 21 })),
         )
         .await;
@@ -320,4 +315,62 @@ async fn age_rating_events_reach_their_readers() {
         ]
     );
     assert!(events(&mut nobody).await.is_empty());
+}
+
+/// A value moves within the caller's reach only, or they could show themselves what a rating hides.
+#[tokio::test]
+async fn a_value_is_moved_only_within_the_callers_own_rating() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let hidden = server.add_serie("Hidden", Some("Adult")).await;
+    server
+        .add_user(
+            "writer",
+            PASSWORD,
+            "Teen",
+            &[Permission::WriteAgeRatings, Permission::ReadSeries],
+        )
+        .await;
+    let token = server.sign_in("writer", PASSWORD).await.access_token;
+    let (everyone, teen, adult) = (
+        server.rating("Everyone").await,
+        server.rating("Teen").await,
+        server.rating("Adult").await,
+    );
+    let put = async |token: &str, id: i64, name: &str, value: i32| {
+        server
+            .call(
+                Method::PUT,
+                &format!("/api/age-ratings/{id}"),
+                Some(token),
+                Some(json!({ "name": name, "value": value })),
+            )
+            .await
+    };
+
+    // Lowering a rating above the caller's, or raising theirs past it, is refused.
+    put(&token, adult, "Adult", 10)
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    put(&token, teen, "Teen", 18)
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    let serie = format!("/api/series/{hidden}");
+    server
+        .call(Method::GET, &serie, Some(&token), None)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::SerieDoesNotExist);
+
+    // Within reach, or the name alone, it changes; the owner moves any.
+    assert_eq!(put(&token, everyone, "Everyone", 6).await.status, StatusCode::OK);
+    assert_eq!(put(&token, teen, "Teen", 11).await.status, StatusCode::OK);
+    assert_eq!(put(&token, adult, "Mature", 18).await.status, StatusCode::OK);
+    assert_eq!(
+        put(&owner.access_token, adult, "Mature", 10).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        server.call(Method::GET, &serie, Some(&token), None).await.status,
+        StatusCode::OK
+    );
 }

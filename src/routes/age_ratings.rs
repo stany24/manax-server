@@ -15,6 +15,7 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use crate::auth::Caller;
+use crate::auth::grantor::Grantor;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
 use crate::logging::sanitize;
@@ -130,13 +131,14 @@ async fn create(
 }
 
 /// A new value rerates every serie rated through its tags or library, hidden ones included. 404 for an unknown rating, 400
-/// for a blank name or a value below 0.
+/// for a blank name or a value below 0, 403 for a value moved from or to above the caller's own rating (the owner
+/// aside).
 #[utoipa::path(
     put,
     path = "/api/age-ratings/{id}",
     operation_id = "age_ratings_update",
     tag = "age_ratings",
-    description = "A new value rerates every serie rated through its tags or library, hidden ones included. 404 for an unknown rating, 400 for a blank name or a value below 0.",
+    description = "A new value rerates every serie rated through its tags or library, hidden ones included. 404 for an unknown rating, 400 for a blank name or a value below 0, 403 for a value moved from or to above the caller's own rating (the owner aside): the name alone may change.",
     params(("id" = i64, Path)),
     request_body = AgeRatingUpdateDto,
     responses((status = 200)),
@@ -149,6 +151,7 @@ async fn update(
     Json(wanted): Json<AgeRatingUpdateDto>,
 ) -> ApiResult<StatusCode> {
     caller.allow(&state.features, Permission::WriteAgeRatings)?;
+    let caller_id = caller.user_id();
     state
         .change(
             move |connection| {
@@ -156,6 +159,13 @@ async fn update(
                     let previous = find(connection, id)?.value;
                     if !wanted.is_valid() {
                         return Err(ApiError::bad_request(ErrorCode::InvalidAgeRatingData));
+                    }
+                    // A value is moved within the caller's reach only: lowering one above it would show them what it
+                    // hides, raising one past it (their own, say) would show them what the ratings up to it hide.
+                    let value = i64::from(wanted.value);
+                    let grantor = Grantor::of(connection, caller_id)?;
+                    if value != previous && !(grantor.reaches(previous) && grantor.reaches(value)) {
+                        return Err(ApiError::forbidden());
                     }
                     let rating = diesel::update(age_ratings::table.find(id))
                         .set((

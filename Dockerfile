@@ -20,7 +20,7 @@ RUN cargo build --release --locked --manifest-path manax-server/Cargo.toml
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/manax-server/target/release/manax-server /usr/local/bin/
-COPY THIRD-PARTY-LICENSES /usr/share/doc/manax-server/
+COPY LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES /usr/share/doc/manax-server/
 # Database, settings and logs live in the volume so they survive a new image.
 # The server runs unprivileged: save points must be writable by this uid.
 ENV MANAX_DATA_DIR=/data

@@ -3,6 +3,7 @@
 Axum API on SQLite through Diesel. Config by env: see [src/config.rs](src/config.rs).
 
 - Docker: [Dockerfile](Dockerfile) and [compose.yaml](compose.yaml); `../manax-library` is the `library` build context. Port 5246, data in the `manax-data` volume at `/data`, save points bind mounted at the paths stored in the database, uid 1654. `stop_grace_period` stays above `SHUTDOWN_TIMEOUT`.
+- Third-party licenses: [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES), in the image at `/usr/share/doc/manax-server/`: the dependencies (`cargo-about`, configured by [about.toml](about.toml) and [about.hbs](about.hbs)) and the Web UI's htmx and fonts, written by [licenses.sh](licenses.sh). Run it after a dependency change: [tests/licenses.rs](tests/licenses.rs) fails on a crate listed that `Cargo.lock` no longer holds.
 - Consumers: ManaxWeb (the C# web app) is not supported (#29): no `/api/auth/web/*`; its place is taken by the Web UI below. ManaxMihon reads OPDS with Basic auth and reports progress with `POST api/auth/login` and `api/me/reads`; keep both working.
 - Database: [src/db.rs](src/db.rs). Request code does its queries inside `Database::run`, on a blocking thread.
 - Schema: [migrations/](migrations/) and [src/schema.rs](src/schema.rs). Keep them in step; ids are `BigInt`.

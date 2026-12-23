@@ -19,8 +19,8 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::search::{ReadStatus, Search};
 use manax_library::dto::serie::Status;
 
-use super::serie_search::{self, Order, OrderKey, RoleCredits, Wanted};
 use super::{chapters, series as series_routes};
+use crate::access::Access;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::opds::{self, ACQUISITION_TYPE, NAVIGATION_TYPE, OPEN_SEARCH_TYPE};
@@ -30,6 +30,7 @@ use crate::schema::{
     age_ratings, chapters as chapters_table, libraries, person_roles, persons, serie_persons, serie_tags, series, tags,
 };
 use crate::serie::person_name;
+use crate::serie::search::{self as serie_search, Order, OrderKey, RoleCredits, Wanted};
 use crate::state::AppState;
 use crate::visibility::{visible_libraries, visible_serie_ids, visible_series, visible_tag_ids, visible_tags};
 
@@ -779,7 +780,7 @@ async fn filtered_series(
 ) -> ApiResult<Response> {
     let page = params.page()?;
     let mut filter = Filter::parse(params)?;
-    serie_search::keep_allowed(caller, &state.features, &mut filter.search, &mut filter.credits);
+    Access::of(caller.clone(), state).keep_allowed(&mut filter.search, &mut filter.credits);
     let extra_query = format!("{}{}", order.query_string(), filter.query_string());
     let title = if !filter.text().is_empty() {
         format!("Search: {}", filter.text())

@@ -10,16 +10,16 @@ use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieRelationType, Status};
 use manax_library::dto::volume::volume_range;
 
-use super::access::{Card, Chapters, Credit, Linked, Next, ReadState, TagLabel, Volume};
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::session::WebUser;
 use super::visit::{Visit, part};
 use super::{Tab, WebError};
+use crate::access::{Card, Chapters, Credit, Linked, Next, ReadState, TagLabel, Volume};
 use crate::error::ApiError;
 use crate::query;
-use crate::routes::serie_search::{Order, OrderKey, Wanted};
 use crate::routes::series::{Image, image};
+use crate::serie::search::{Order, OrderKey, Wanted};
 use crate::state::AppState;
 
 /// Series on a page of a list.

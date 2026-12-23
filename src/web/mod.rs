@@ -8,7 +8,6 @@
 //! layout, or leaves bare where an image or a script asked). It reads the request once ([`Ctx`]) and the session at
 //! most once ([`Session`]), for the handler and the refusal alike. A page handler takes a [`visit::Visit`].
 
-mod access;
 mod assets;
 mod categories;
 pub mod lang;

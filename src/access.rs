@@ -1,7 +1,8 @@
-//! What the signed-in user gets of the data on a page. [`Access`] is the one place asking whether they may: each of its
-//! loaders needs the permission and the feature its API route needs, keeps to the age rating, and gives nothing rather
-//! than refuse, so that a page leaves the part out. A page asks for what it shows and checks nothing but
-//! [`Access::require`], for what it is no page without.
+//! What the signed-in user gets of the catalogue, on the web UI, in the search of the API and in OPDS. [`Access`] is the
+//! one place asking whether they may: each of its loaders needs the permission and the feature its API route needs,
+//! keeps to the age rating, and gives nothing rather than refuse, so that a page leaves the part out. Whoever answers
+//! asks for what it shows and checks nothing but [`Access::require`], for what it is no answer without: refusing is
+//! theirs to do.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -14,15 +15,15 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::read::{
     ChapterProgress, ContinueReadingDto, SerieProgressDto, is_finished, reading_position, start_page,
 };
+use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieDto, SerieRelationType};
 
-use super::WebError;
 use crate::auth::Caller;
 use crate::error::ApiResult;
 use crate::features::Features;
 use crate::reads::{continue_reading_of, progress_of, unsigned};
-use crate::routes::serie_search::{self, Page, Wanted};
 use crate::schema::{chapters, libraries, person_roles, persons, ranks, reads, series, tags, user_ranks, volumes};
+use crate::serie::search::{self, Page, RoleCredits, Wanted};
 use crate::serie::{load_series, person_name};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_libraries, visible_serie_ids, visible_tags};
@@ -160,8 +161,8 @@ impl Access {
     }
 
     /// 403 without the permission, or with its features off.
-    pub fn require(&self, permission: Permission) -> Result<(), WebError> {
-        Ok(self.caller.allow(&self.features, permission)?)
+    pub fn require(&self, permission: Permission) -> ApiResult<()> {
+        self.caller.allow(&self.features, permission)
     }
 
     /// Whether series are shown with their banner.
@@ -228,6 +229,44 @@ impl Access {
         self.caller.allow_action(&self.features, Action::ReadProgress).is_ok()
     }
 
+    /// Drops the filters on what the caller may not read, by its permission or its feature: they would tell which series
+    /// hold it. The list is then as without them.
+    pub(crate) fn keep_allowed(&self, search: &mut Search, credits: &mut RoleCredits) {
+        if !self.holds(Permission::ReadLibraries) {
+            search.included_libraries.clear();
+            search.excluded_libraries.clear();
+        }
+        if !self.holds(Permission::ReadTags) {
+            search.included_tags.clear();
+            search.excluded_tags.clear();
+        }
+        if !self.holds(Permission::ReadPersons) {
+            search.included_persons.clear();
+            search.excluded_persons.clear();
+            *credits = RoleCredits::default();
+        }
+        if !self.holds(Permission::ReadAgeRatings) {
+            search.included_age_ratings.clear();
+            search.excluded_age_ratings.clear();
+        }
+        if !self.holds(Permission::ReadRanks) {
+            search.included_ranks.clear();
+            search.excluded_ranks.clear();
+        }
+        if !self.reads_progress() {
+            search.included_read_statuses.clear();
+        }
+    }
+
+    /// The ids of the series passing the search, by id, filtered only on what the user may read.
+    pub fn matching(&self, connection: &mut SqliteConnection, mut search: Search) -> QueryResult<Vec<i64>> {
+        if !self.holds(Permission::ReadSeries) {
+            return Ok(Vec::new());
+        }
+        self.keep_allowed(&mut search, &mut RoleCredits::default());
+        search::matching(connection, self.visibility(), &search, self.user_id())
+    }
+
     /// A page of a list of series, filtered only on what the user may read.
     pub(crate) fn page(&self, connection: &mut SqliteConnection, mut wanted: Wanted) -> QueryResult<Page> {
         if !self.holds(Permission::ReadSeries) {
@@ -236,8 +275,8 @@ impl Access {
                 total: 0,
             });
         }
-        serie_search::keep_allowed(&self.caller, &self.features, &mut wanted.search, &mut wanted.credits);
-        serie_search::page(connection, self.visibility(), self.user_id(), &wanted)
+        self.keep_allowed(&mut wanted.search, &mut wanted.credits);
+        search::page(connection, self.visibility(), self.user_id(), &wanted)
     }
 
     /// Where the user left off, latest first, each with the title of its serie.

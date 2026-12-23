@@ -9,10 +9,10 @@ use axum::response::Response;
 use manax_library::dto::permission::Permission;
 
 use super::WebError;
-use super::access::Cover;
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::visit::Visit;
+use crate::access::Cover;
 use crate::error::ApiError;
 use crate::routes::ranks::{my_ranks_of, scale};
 use crate::state::AppState;

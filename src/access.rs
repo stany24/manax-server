@@ -8,7 +8,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use diesel::dsl::{IntoBoxed, Select, sql};
 use diesel::prelude::*;
+use diesel::sql_types::Text;
+use diesel::sqlite::Sqlite;
 use manax_library::dto::action::Action;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
@@ -22,7 +25,10 @@ use crate::auth::Caller;
 use crate::error::ApiResult;
 use crate::features::Features;
 use crate::reads::{continue_reading_of, progress_of, unsigned};
-use crate::schema::{chapters, libraries, person_roles, persons, ranks, reads, series, tags, user_ranks, volumes};
+use crate::schema::{
+    age_ratings, chapters, libraries, person_roles, persons, ranks, reads, serie_persons, series, tags, user_ranks,
+    volumes,
+};
 use crate::serie::search::{self, Page, RoleCredits, Wanted};
 use crate::serie::{load_series, person_name};
 use crate::state::AppState;
@@ -62,6 +68,20 @@ pub struct TagLabel {
     pub color: String,
 }
 
+pub struct Library {
+    pub id: i64,
+    pub name: String,
+    pub creation: DateTime<Utc>,
+}
+
+/// A person in a role they have in a serie the user may see.
+pub struct Credited {
+    pub role_id: i64,
+    pub role: String,
+    pub person_id: i64,
+    pub name: String,
+}
+
 pub struct Credit {
     pub person_id: i64,
     pub name: String,
@@ -86,6 +106,18 @@ pub struct Chapter {
     pub added: DateTime<Utc>,
     /// `None` to a user who may not see their reads.
     pub state: Option<ReadState>,
+}
+
+/// A chapter as a catalog lists it: with its dates, and nothing of what the user read.
+#[derive(Queryable)]
+pub struct Listed {
+    pub id: i64,
+    pub serie_id: i64,
+    pub number: i64,
+    pub title: Option<String>,
+    pub pages: i64,
+    pub creation: DateTime<Utc>,
+    pub last_modification: DateTime<Utc>,
 }
 
 pub struct Volume {
@@ -138,6 +170,17 @@ pub struct Linked {
     /// `None` for a similar serie.
     pub relation: Option<SerieRelationType>,
 }
+
+type ListedColumns = (
+    chapters::id,
+    chapters::serie_id,
+    chapters::number,
+    chapters::title,
+    chapters::number_of_pages,
+    chapters::creation,
+    chapters::last_modification,
+);
+type ListedQuery = IntoBoxed<'static, Select<chapters::table, ListedColumns>, Sqlite>;
 
 impl Access {
     pub fn of(caller: Caller, state: &AppState) -> Self {
@@ -500,14 +543,77 @@ impl Access {
         }))
     }
 
-    /// The names of every library.
-    pub fn libraries(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<(i64, String)>> {
+    /// `count` chapters of the serie from the `first`, from 0, by number; none of a serie they may not see.
+    pub fn listed_chapters(
+        &self,
+        connection: &mut SqliteConnection,
+        serie_id: i64,
+        first: i64,
+        count: i64,
+    ) -> QueryResult<Vec<Listed>> {
+        if !self.holds(Permission::ReadChapters) {
+            return Ok(Vec::new());
+        }
+        self.visible_chapters()
+            .filter(chapters::serie_id.eq(serie_id))
+            .order((chapters::number, chapters::id))
+            .offset(first)
+            .limit(count)
+            .load(connection)
+    }
+
+    /// One chapter as [`listed_chapters`](Self::listed_chapters) lists it; `None` when there is no such chapter for the
+    /// user.
+    pub fn listed_chapter(&self, connection: &mut SqliteConnection, id: i64) -> QueryResult<Option<Listed>> {
+        if !self.holds(Permission::ReadChapters) {
+            return Ok(None);
+        }
+        self.visible_chapters()
+            .filter(chapters::id.eq(id))
+            .first(connection)
+            .optional()
+    }
+
+    fn visible_chapters(&self) -> ListedQuery {
+        chapters::table
+            .filter(chapters::serie_id.eq_any(visible_serie_ids(self.visibility())))
+            .select((
+                chapters::id,
+                chapters::serie_id,
+                chapters::number,
+                chapters::title,
+                chapters::number_of_pages,
+                chapters::creation,
+                chapters::last_modification,
+            ))
+            .into_boxed()
+    }
+
+    /// Every library, by name.
+    pub fn libraries(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<Library>> {
         if !self.holds(Permission::ReadLibraries) {
             return Ok(Vec::new());
         }
+        let found: Vec<(i64, String, DateTime<Utc>)> = visible_libraries(self.visibility())
+            .select((libraries::id, libraries::name, libraries::creation))
+            .order((sql::<Text>("name COLLATE NOCASE"), libraries::id))
+            .load(connection)?;
+        Ok(found
+            .into_iter()
+            .map(|(id, name, creation)| Library { id, name, creation })
+            .collect())
+    }
+
+    /// The name of a library; `None` when there is no such library for the user.
+    pub fn library(&self, connection: &mut SqliteConnection, id: i64) -> QueryResult<Option<String>> {
+        if !self.holds(Permission::ReadLibraries) {
+            return Ok(None);
+        }
         visible_libraries(self.visibility())
-            .select((libraries::id, libraries::name))
-            .load(connection)
+            .filter(libraries::id.eq(id))
+            .select(libraries::name)
+            .first(connection)
+            .optional()
     }
 
     /// The library of the serie, with its name.
@@ -516,24 +622,63 @@ impl Access {
         connection: &mut SqliteConnection,
         serie: &SerieDto,
     ) -> QueryResult<Option<(i64, String)>> {
-        match serie.library_id {
-            Some(library) if self.holds(Permission::ReadLibraries) => visible_libraries(self.visibility())
-                .filter(libraries::id.eq(library))
-                .select((libraries::id, libraries::name))
-                .first(connection)
-                .optional(),
-            _ => Ok(None),
-        }
+        let Some(id) = serie.library_id else { return Ok(None) };
+        Ok(self.library(connection, id)?.map(|name| (id, name)))
     }
 
-    /// The names of every tag.
+    /// The names of every tag, by name.
     pub fn tags(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<(i64, String)>> {
         if !self.holds(Permission::ReadTags) {
             return Ok(Vec::new());
         }
         visible_tags(self.visibility())
             .select((tags::id, tags::name))
+            .order((sql::<Text>("name COLLATE NOCASE"), tags::id))
             .load(connection)
+    }
+
+    /// The names of the age ratings, lowest first.
+    pub fn age_ratings(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<(i64, String)>> {
+        if !self.holds(Permission::ReadAgeRatings) {
+            return Ok(Vec::new());
+        }
+        age_ratings::table
+            .order((age_ratings::value, age_ratings::id))
+            .select((age_ratings::id, age_ratings::name))
+            .load(connection)
+    }
+
+    /// The persons of the series the user may see, once for each role they have in any, by role then name. Nobody is
+    /// there for a hidden serie alone.
+    pub fn credited(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<Credited>> {
+        if !self.holds(Permission::ReadPersons) {
+            return Ok(Vec::new());
+        }
+        let found: Vec<(i64, String, i64, String, String, String)> = serie_persons::table
+            .inner_join(persons::table)
+            .inner_join(person_roles::table)
+            .filter(serie_persons::serie_id.eq_any(visible_serie_ids(self.visibility())))
+            .select((
+                person_roles::id,
+                person_roles::name,
+                persons::id,
+                persons::first_name,
+                persons::last_name,
+                persons::pseudonym,
+            ))
+            .distinct()
+            .load(connection)?;
+        let mut credited: Vec<Credited> = found
+            .into_iter()
+            .map(|(role_id, role, person_id, first, last, pseudonym)| Credited {
+                role_id,
+                role,
+                person_id,
+                name: person_name(&first, &last, &pseudonym),
+            })
+            .collect();
+        credited.sort_by_cached_key(|one| (one.role.to_lowercase(), one.name.to_lowercase(), one.person_id));
+        Ok(credited)
     }
 
     /// The tags of each of these series, by name.
@@ -779,6 +924,8 @@ mod tests {
                     ("libraries", !access.libraries(connection)?.is_empty()),
                     ("library", access.library_of(connection, &serie)?.is_some()),
                     ("tags", !access.tags(connection)?.is_empty()),
+                    ("age ratings", !access.age_ratings(connection)?.is_empty()),
+                    ("persons", !access.credited(connection)?.is_empty()),
                     ("serie tags", serie_tags.values().any(|tags| !tags.is_empty())),
                     ("credits", !access.credits(connection, &serie)?.is_empty()),
                     ("rank", access.rank_of(connection, &serie)?.is_some()),
@@ -789,6 +936,8 @@ mod tests {
                         list.is_some_and(|list| list.chapters.iter().any(|chapter| chapter.state.is_some())),
                     ),
                     ("marks", list.is_some_and(|list| list.marks)),
+                    ("listed", !access.listed_chapters(connection, 1, 0, 10)?.is_empty()),
+                    ("listed alone", access.listed_chapter(connection, 1)?.is_some()),
                     ("reader", open.is_some()),
                     (
                         "reader title",
@@ -811,16 +960,20 @@ mod tests {
         assert_eq!(fixture.shown(&[ReadSeries]).await, series);
         assert_eq!(fixture.shown(&[ReadLibraries]).await, ["libraries", "library"]);
         assert_eq!(fixture.shown(&[ReadTags]).await, ["tags", "serie tags"]);
-        assert_eq!(fixture.shown(&[ReadPersons]).await, ["credits"]);
+        assert_eq!(fixture.shown(&[ReadAgeRatings]).await, ["age ratings"]);
+        assert_eq!(fixture.shown(&[ReadPersons]).await, ["persons", "credits"]);
         assert_eq!(fixture.shown(&[ReadRanks]).await, ["rank"]);
-        assert_eq!(fixture.shown(&[ReadChapters]).await, ["chapters", "reader"]);
+        assert_eq!(
+            fixture.shown(&[ReadChapters]).await,
+            ["chapters", "listed", "listed alone", "reader"]
+        );
         assert_eq!(
             fixture.shown(&[ReadChapters, ReadVolumes]).await,
-            ["chapters", "volumes", "reader"]
+            ["chapters", "volumes", "listed", "listed alone", "reader"]
         );
         assert_eq!(
             fixture.shown(&[ReadChapters, WriteChapterRead]).await,
-            ["chapters", "marks", "reader", "reports"]
+            ["chapters", "marks", "listed", "listed alone", "reader", "reports"]
         );
         // Nothing of the chapters without the chapters.
         assert!(
@@ -832,7 +985,7 @@ mod tests {
         // Progress is told on the cards, which are series.
         assert_eq!(
             fixture.shown(&[ReadChapters, ReadChapterRead]).await,
-            ["chapters", "reads", "reader"]
+            ["chapters", "reads", "listed", "listed alone", "reader"]
         );
         assert_eq!(fixture.shown(&[ReadSeries, ReadChapterRead]).await, series);
         let marked = fixture.shown(&[ReadSeries, ReadChapters, ReadChapterRead]).await;
@@ -842,13 +995,67 @@ mod tests {
     #[tokio::test]
     async fn a_part_whose_feature_is_off_is_left_out_whatever_the_permissions() {
         let fixture = Fixture::new().await;
-        assert_eq!(fixture.shown(Permission::ALL).await.len(), 20);
+        assert_eq!(fixture.shown(Permission::ALL).await.len(), 24);
         fixture.set_features(false);
         let shown = fixture.shown(Permission::ALL).await;
-        for off in ["banners", "linked", "credits", "rank", "volumes"] {
+        for off in [
+            "banners",
+            "linked",
+            "age ratings",
+            "persons",
+            "credits",
+            "rank",
+            "volumes",
+        ] {
             assert!(!shown.contains(&off), "{off}");
         }
-        assert_eq!(shown.len(), 15);
+        assert_eq!(shown.len(), 17);
+    }
+
+    #[tokio::test]
+    async fn a_list_is_filtered_only_on_what_the_user_may_read() {
+        use Permission::*;
+        let fixture = Fixture::new().await;
+        /// The kinds of filter left of one of each.
+        fn kept(access: &Access) -> Vec<&'static str> {
+            let mut search = Search {
+                included_libraries: vec![1],
+                excluded_tags: vec![1],
+                excluded_persons: vec![1],
+                included_age_ratings: vec![1],
+                excluded_ranks: vec![1],
+                ..Search::default()
+            };
+            let mut credits = RoleCredits {
+                included: vec![(1, 1)],
+                excluded: Vec::new(),
+            };
+            access.keep_allowed(&mut search, &mut credits);
+            [
+                ("libraries", search.included_libraries.is_empty()),
+                ("tags", search.excluded_tags.is_empty()),
+                ("persons", search.excluded_persons.is_empty()),
+                ("roles", credits.included.is_empty()),
+                ("age ratings", search.included_age_ratings.is_empty()),
+                ("ranks", search.excluded_ranks.is_empty()),
+                ("reads", search.included_read_statuses.is_empty()),
+            ]
+            .into_iter()
+            .filter(|filter| !filter.1)
+            .map(|filter| filter.0)
+            .collect()
+        }
+        let of = |permissions: &[Permission]| kept(&fixture.access(permissions));
+        assert!(of(&[ReadSeries]).is_empty());
+        assert_eq!(of(&[ReadLibraries]), ["libraries"]);
+        assert_eq!(of(&[ReadTags]), ["tags"]);
+        assert_eq!(of(&[ReadPersons]), ["persons", "roles"]);
+        assert_eq!(of(&[ReadAgeRatings]), ["age ratings"]);
+        assert_eq!(of(&[ReadRanks]), ["ranks"]);
+        assert!(of(&[ReadChapterRead]).is_empty() && of(&[ReadChapters]).is_empty());
+        assert_eq!(of(&[ReadChapters, ReadChapterRead]), ["reads"]);
+        fixture.set_features(false);
+        assert_eq!(of(Permission::ALL), ["libraries", "tags", "reads"]);
     }
 
     #[tokio::test]
@@ -861,6 +1068,8 @@ mod tests {
                 assert!(hidden.chapters.is_empty() && hidden.volumes.is_empty() && hidden.next.is_none());
                 assert!(access.chapters_beside(connection, 3)?.is_none());
                 assert!(access.chapter(connection, 3)?.is_none());
+                assert!(access.listed_chapters(connection, 3, 0, 10)?.is_empty());
+                assert!(access.listed_chapter(connection, 3)?.is_none());
                 assert!(access.chapter(connection, 99)?.is_none());
                 assert_eq!(access.chapters_beside(connection, 1)?.unwrap().chapters.len(), 1);
                 Ok(())

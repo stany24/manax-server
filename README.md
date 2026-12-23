@@ -51,9 +51,44 @@ a save point.
 
 ## Running with Docker
 
-There is no prebuilt image yet. The server builds against the shared library, so clone both repositories side by
-side, at the same release tag (see the [releases](https://git.stan-gouvernon.ch/Stany24/manax-server/releases) for
-the latest one and its notes):
+The image is published for x86_64 and ARM64 as `git.stan-gouvernon.ch/stany24/manax-server`, tagged with each
+release's version (see the [releases](https://git.stan-gouvernon.ch/Stany24/manax-server/releases) for the latest one
+and its notes) and `latest`. Put this in a `compose.yaml`:
+
+```yaml
+services:
+  manax-server:
+    image: git.stan-gouvernon.ch/stany24/manax-server:0.2.0
+    ports:
+      - "5246:5246"
+    stop_grace_period: 40s
+    volumes:
+      - manax-data:/data
+
+volumes:
+  manax-data:
+```
+
+Then start it beside that file:
+
+```sh
+docker compose up -d
+```
+
+The server then listens on port 5246, and keeps its database, settings and logs in the `manax-data` volume. The
+database is created on the first start.
+
+Then open the client and enter the server's address, for example `http://your-server:5246`. On a new server the client
+asks you to create the owner account.
+
+> [!WARNING]
+> Until the owner account exists, whoever reaches the server first can create it and own the server. Create it before
+> the server can be reached from outside your network.
+
+### Building the image
+
+To build the image yourself instead: it builds against the shared library, so clone both repositories side by side,
+at the same release tag. The `compose.yaml` of this repository builds it:
 
 ```sh
 VERSION=v0.2.0
@@ -63,15 +98,7 @@ cd manax-server
 docker compose up -d --build
 ```
 
-The first build compiles the server in Docker and takes several minutes. The server then listens on port 5246, and
-keeps its database, settings and logs in the `manax-data` volume. The database is created on the first start.
-
-Then open the client and enter the server's address, for example `http://your-server:5246`. On a new server the client
-asks you to create the owner account.
-
-> [!WARNING]
-> Until the owner account exists, whoever reaches the server first can create it and own the server. Create it before
-> the server can be reached from outside your network.
+The first build compiles the server in Docker and takes several minutes.
 
 ### First steps
 
@@ -135,6 +162,13 @@ Only loopback is trusted by default. With Docker, even a proxy on the same machi
 
 OPDS uses HTTP Basic auth, which sends the password with every request: use it over HTTPS only.
 
+## Running without Docker
+
+Each [release](https://git.stan-gouvernon.ch/Stany24/manax-server/releases) has the `manax-server` program for
+Linux, x86_64 and ARM64. It needs glibc 2.38 or newer (Debian 13, Ubuntu 24.04 or later)
+and SQLite (`libsqlite3-0` on Debian and Ubuntu). On older systems, use Docker. Its settings are under
+[Configuration](#configuration).
+
 ## Configuration
 
 The server reads its configuration from environment variables:
@@ -157,18 +191,20 @@ Only list proxies you control: a trusted address can claim to be any client. In 
 
 Everything else is set from the client and stored in the data folder (`settings.json`, `limits.json`,
 `features.json`); change them from the client rather than by hand. Logs are in `logs/` of the data folder, each day
-twice: `logs.<date>.txt`, and `anonymized-logs.<date>.txt`, which names no title, path or address and is the one to
-attach to a bug report.
+twice: `logs.<date>.txt`, and `anonymized-logs.<date>.txt`, the one to attach to a bug report: it hides titles,
+paths and addresses. Error messages are written as they are and may still hold some, so read it before posting it.
 
 ## Backups and upgrades
 
 Without a backup server, stop the server, then copy the data folder (the `manax-data` volume) and every save point.
 Copying `manax.db` while the server runs can give a broken copy.
 
-To upgrade, back up first, then check out the new release tag in both repositories
-(`git fetch --tags && git checkout v0.3.0`, for example) and run `docker compose up -d --build` again. Each release's
-notes are on the [releases](https://git.stan-gouvernon.ch/Stany24/manax-server/releases) page. The database is migrated on start. Use the client of the same release: the four
-repositories are released together under the same version, and nothing checks that client and server match.
+To upgrade, back up first, then set the image's tag in `compose.yaml` to the new release (`0.3.0`, for example) and
+run `docker compose up -d` again. If you build the image yourself, check out the new release tag in both repositories
+(`git fetch --tags && git checkout v0.3.0`) and run `docker compose up -d --build` again. Each release's notes are on
+the [releases](https://git.stan-gouvernon.ch/Stany24/manax-server/releases) page. The database is migrated on start.
+Use the client of the same release: the four repositories are released together under the same version, and nothing
+checks that client and server match.
 
 ## Building from source
 
@@ -184,8 +220,13 @@ MANAX_DATA_DIR=./data ./target/release/manax-server
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome, as issues and pull requests in the repository they concern (see the
-table at the top). Attach the anonymized log of the day when reporting a bug.
+Bug reports, ideas and pull requests are welcome on the GitHub mirror of the repository they concern:
+[server](https://github.com/stany24/manax-server/issues), [client](https://github.com/stany24/manax-client/issues),
+[backup](https://github.com/stany24/manax-backup/issues) or
+[library](https://github.com/stany24/manax-library/issues). Pull requests are merged by hand into the main repository,
+which the mirror follows.
+
+When reporting a bug, attach the anonymized log of the day, after reading it (see [Configuration](#configuration)).
 
 ## License
 

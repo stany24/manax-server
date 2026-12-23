@@ -543,21 +543,13 @@ impl Order {
 /// of it still lists the series.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Filter {
-    query: String,
-    libraries: Vec<i64>,
-    excluded_libraries: Vec<i64>,
-    statuses: Vec<Status>,
-    excluded_statuses: Vec<Status>,
-    tags: Vec<i64>,
-    excluded_tags: Vec<i64>,
+    /// Every filter but the persons, which are asked for in a role.
+    search: Search,
     /// A person in a role, as `role:person` with the ids of both (`person=1:7`, listed in `/opds/v1.2/persons`). The
     /// persons given for one role keep the series having any of them, and the roles all have to be met: the author is
     /// Ada or Bob, and the artist is Cy.
-    people: Vec<(i64, i64)>,
-    excluded_people: Vec<(i64, i64)>,
-    age_ratings: Vec<i64>,
-    excluded_age_ratings: Vec<i64>,
-    read_statuses: Vec<ReadStatus>,
+    credits: RoleCredits,
+    /// The bounds as given, for the links; the search has them too.
     min_chapters: Option<i32>,
     max_chapters: Option<i32>,
 }
@@ -625,83 +617,69 @@ fn bound(params: &Params, name: &str) -> ApiResult<Option<i32>> {
 
 impl Filter {
     fn parse(params: &Params) -> ApiResult<Self> {
-        let filter = Self {
+        let min_chapters = bound(params, "minChapters")?;
+        let max_chapters = bound(params, "maxChapters")?;
+        let search = Search {
             query: params.first("q").unwrap_or("").to_owned(),
-            libraries: numbers(params, "library")?,
+            included_libraries: numbers(params, "library")?,
             excluded_libraries: numbers(params, "excludeLibrary")?,
-            statuses: statuses(params, "status")?,
+            included_statuses: statuses(params, "status")?,
             excluded_statuses: statuses(params, "excludeStatus")?,
-            tags: numbers(params, "tag")?,
+            included_tags: numbers(params, "tag")?,
             excluded_tags: numbers(params, "excludeTag")?,
-            people: credits(params, "person")?,
-            excluded_people: credits(params, "excludePerson")?,
-            age_ratings: numbers(params, "ageRating")?,
+            included_age_ratings: numbers(params, "ageRating")?,
             excluded_age_ratings: numbers(params, "excludeAgeRating")?,
-            read_statuses: read_statuses(params, "read")?,
-            min_chapters: bound(params, "minChapters")?,
-            max_chapters: bound(params, "maxChapters")?,
+            included_read_statuses: read_statuses(params, "read")?,
+            min_chapters: min_chapters.unwrap_or(0),
+            max_chapters: max_chapters.unwrap_or(i32::MAX),
+            ..Search::default()
+        };
+        let credits = RoleCredits {
+            included: credits(params, "person")?,
+            excluded: credits(params, "excludePerson")?,
         };
         let counts = [
-            filter.libraries.len(),
-            filter.excluded_libraries.len(),
-            filter.statuses.len(),
-            filter.excluded_statuses.len(),
-            filter.tags.len(),
-            filter.excluded_tags.len(),
-            filter.people.len(),
-            filter.excluded_people.len(),
-            filter.age_ratings.len(),
-            filter.excluded_age_ratings.len(),
-            filter.read_statuses.len(),
+            search.included_libraries.len(),
+            search.excluded_libraries.len(),
+            search.included_statuses.len(),
+            search.excluded_statuses.len(),
+            search.included_tags.len(),
+            search.excluded_tags.len(),
+            credits.included.len(),
+            credits.excluded.len(),
+            search.included_age_ratings.len(),
+            search.excluded_age_ratings.len(),
+            search.included_read_statuses.len(),
         ];
-        if filter.query.trim().chars().count() > MAX_QUERY_LENGTH || counts.iter().any(|count| *count > MAX_VALUES) {
+        if search.query.trim().chars().count() > MAX_QUERY_LENGTH || counts.iter().any(|count| *count > MAX_VALUES) {
             return Err(invalid());
         }
-        Ok(filter)
+        Ok(Self {
+            search,
+            credits,
+            min_chapters,
+            max_chapters,
+        })
     }
 
     /// Whether nothing filters the series, which then need no search.
     fn is_empty(&self) -> bool {
-        *self
-            == Self {
-                query: self.query.clone(),
-                ..Self::default()
-            }
-            && self.query.trim().is_empty()
+        let unfiltered = Self {
+            search: Search {
+                query: self.search.query.clone(),
+                // Every one by default, none as parsed: both filter nothing.
+                included_statuses: Vec::new(),
+                included_read_statuses: Vec::new(),
+                ..Search::default()
+            },
+            ..Self::default()
+        };
+        *self == unfiltered && self.text().is_empty()
     }
 
     /// The text typed, trimmed.
     fn text(&self) -> &str {
-        self.query.trim()
-    }
-
-    fn credits(&self) -> RoleCredits {
-        RoleCredits {
-            included: self.people.clone(),
-            excluded: self.excluded_people.clone(),
-        }
-    }
-
-    fn to_search(&self) -> Search {
-        // The lists of the search are included ones, which filter nothing while empty, as here.
-        Search {
-            query: self.query.clone(),
-            included_libraries: self.libraries.clone(),
-            excluded_libraries: self.excluded_libraries.clone(),
-            included_statuses: self.statuses.clone(),
-            excluded_statuses: self.excluded_statuses.clone(),
-            included_tags: self.tags.clone(),
-            excluded_tags: self.excluded_tags.clone(),
-            included_persons: Vec::new(),
-            excluded_persons: Vec::new(),
-            included_age_ratings: self.age_ratings.clone(),
-            excluded_age_ratings: self.excluded_age_ratings.clone(),
-            included_ranks: Vec::new(),
-            excluded_ranks: Vec::new(),
-            included_read_statuses: self.read_statuses.clone(),
-            min_chapters: self.min_chapters.unwrap_or(0),
-            max_chapters: self.max_chapters.unwrap_or(i32::MAX),
-        }
+        self.search.query.trim()
     }
 
     /// The filters as parameters to append to a link (each starting with `&`), so that going to another page of a list
@@ -717,37 +695,37 @@ impl Filter {
         if !self.text().is_empty() {
             add("q", self.text().to_owned());
         }
-        for id in &self.libraries {
+        for id in &self.search.included_libraries {
             add("library", id.to_string());
         }
-        for id in &self.excluded_libraries {
+        for id in &self.search.excluded_libraries {
             add("excludeLibrary", id.to_string());
         }
-        for status in &self.statuses {
+        for status in &self.search.included_statuses {
             add("status", format!("{status:?}"));
         }
-        for status in &self.excluded_statuses {
+        for status in &self.search.excluded_statuses {
             add("excludeStatus", format!("{status:?}"));
         }
-        for id in &self.tags {
+        for id in &self.search.included_tags {
             add("tag", id.to_string());
         }
-        for id in &self.excluded_tags {
+        for id in &self.search.excluded_tags {
             add("excludeTag", id.to_string());
         }
-        for (role, person) in &self.people {
+        for (role, person) in &self.credits.included {
             add("person", format!("{role}:{person}"));
         }
-        for (role, person) in &self.excluded_people {
+        for (role, person) in &self.credits.excluded {
             add("excludePerson", format!("{role}:{person}"));
         }
-        for id in &self.age_ratings {
+        for id in &self.search.included_age_ratings {
             add("ageRating", id.to_string());
         }
-        for id in &self.excluded_age_ratings {
+        for id in &self.search.excluded_age_ratings {
             add("excludeAgeRating", id.to_string());
         }
-        for read in &self.read_statuses {
+        for read in &self.search.included_read_statuses {
             add("read", format!("{read:?}"));
         }
         if let Some(minimum) = self.min_chapters {
@@ -801,10 +779,7 @@ async fn filtered_series(
 ) -> ApiResult<Response> {
     let page = params.page()?;
     let mut filter = Filter::parse(params)?;
-    if !state.features.is_enabled(FeatureType::Persons) {
-        filter.people.clear();
-        filter.excluded_people.clear();
-    }
+    serie_search::keep_allowed(caller, &state.features, &mut filter.search, &mut filter.credits);
     let extra_query = format!("{}{}", order.query_string(), filter.query_string());
     let title = if !filter.text().is_empty() {
         format!("Search: {}", filter.text())
@@ -826,7 +801,7 @@ async fn filtered_series(
     };
     // The same filters as the search of the API: what was typed is matched literally, and what the age rating of the
     // user hides stays hidden.
-    series_feed(state, caller, listing, filter.to_search(), filter.credits()).await
+    series_feed(state, caller, listing, filter.search, filter.credits).await
 }
 
 /// A page of a list of series.
@@ -1131,13 +1106,13 @@ async fn chapter_feed(State(state): State<AppState>, caller: Caller, Path(id): P
 }
 
 /// The archive of the API, saved under the title of the serie: it is typed by users, so it may hold what a file name
-/// cannot.
+/// cannot. 403 without `ReadSeries`.
 #[utoipa::path(
     get,
     path = "/opds/v1.2/chapters/{id}/archive",
     operation_id = "opds_archive",
     tag = "opds",
-    description = "The archive of the API, saved under the title of the serie: it is typed by users, so it may hold what a file name cannot.",
+    description = "The archive of the API, saved under the title of the serie: it is typed by users, so it may hold what a file name cannot. 403 without `ReadSeries`.",
     params(("id" = i64, Path)),
     responses((status = 200), (status = 206)),
     security(("basic" = [])),
@@ -1149,6 +1124,8 @@ async fn archive(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    // The file is named after the serie.
+    caller.require(Permission::ReadSeries)?;
     let visibility = caller.visibility;
     let mut response = chapters::archive(permit, State(state.clone()), caller, Path(id), headers).await?;
     let named: Option<(String, i64)> = state

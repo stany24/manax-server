@@ -228,7 +228,7 @@ impl Access {
         self.caller.allow_action(&self.features, Action::ReadProgress).is_ok()
     }
 
-    /// A page of a list of series. Persons filter it only for who may see them.
+    /// A page of a list of series, filtered only on what the user may read.
     pub(crate) fn page(&self, connection: &mut SqliteConnection, mut wanted: Wanted) -> QueryResult<Page> {
         if !self.holds(Permission::ReadSeries) {
             return Ok(Page {
@@ -236,10 +236,7 @@ impl Access {
                 total: 0,
             });
         }
-        if !self.holds(Permission::ReadPersons) {
-            wanted.search.included_persons.clear();
-            wanted.search.excluded_persons.clear();
-        }
+        serie_search::keep_allowed(&self.caller, &self.features, &mut wanted.search, &mut wanted.credits);
         serie_search::page(connection, self.visibility(), self.user_id(), &wanted)
     }
 

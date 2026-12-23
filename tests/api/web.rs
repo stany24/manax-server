@@ -882,6 +882,31 @@ async fn the_series_list_is_sorted_searched_and_filtered() {
 }
 
 #[tokio::test]
+async fn the_series_list_ignores_the_filters_on_what_the_user_may_not_read() {
+    let server = Server::with_web().await;
+    let one = server.add_serie("One", None).await;
+    server.add_serie("Two", None).await;
+    let shelf = server.add_shelf("shelf", &[one]).await;
+    let tag = server.add_tag("fun", &[one]).await;
+    let (_, person) = server.add_credit("Lovelace", "", "author", &[one]).await;
+    let (ada, _) = reader(&server, "ada", "Adult").await;
+    server
+        .add_user("narrow", PASSWORD, "Adult", &[Permission::ReadSeries])
+        .await;
+    let narrow = Browser::new(&server);
+    narrow.sign_in("narrow", PASSWORD).await;
+    for filter in [
+        format!("library={shelf}"),
+        format!("tag={tag}"),
+        format!("person={person}"),
+    ] {
+        let path = format!("/web/series?{filter}");
+        assert_eq!(titles(&ada.get(&path).await.text()), ["One"], "{filter}");
+        assert_eq!(titles(&narrow.get(&path).await.text()), ["One", "Two"], "{filter}");
+    }
+}
+
+#[tokio::test]
 async fn a_list_is_paged_and_each_page_comes_whole_or_as_a_fragment() {
     let server = Server::with_web().await;
     let (browser, _) = reader(&server, "ada", "Adult").await;

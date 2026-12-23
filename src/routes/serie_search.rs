@@ -1,6 +1,6 @@
 //! `POST api/series/search`, and [`page`]: the lists of series of the catalog and the web UI, filtered by the same
-//! search, ordered and cut into pages here. Tags and libraries hidden from the caller match no filter. Rank filters
-//! are the caller's own ranks.
+//! search, ordered and cut into pages here. Tags and libraries hidden from the caller match no filter, and what the
+//! caller may not read filters nothing ([`keep_allowed`]). Rank filters are the caller's own ranks.
 
 use std::collections::HashMap;
 
@@ -10,7 +10,7 @@ use diesel::dsl::{count_star, sql};
 use diesel::prelude::*;
 use diesel::sql_types::BigInt;
 use diesel::sqlite::Sqlite;
-use manax_library::dto::feature::FeatureType;
+use manax_library::dto::action::Action;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::read::is_finished;
 use manax_library::dto::search::{ReadStatus, Search};
@@ -18,6 +18,7 @@ use manax_library::dto::search::{ReadStatus, Search};
 use crate::auth::Caller;
 use crate::db::lowercase;
 use crate::error::{ApiError, ApiResult};
+use crate::features::Features;
 use crate::reads::unsigned;
 use crate::schema::{alternative_titles, chapters, libraries, reads, serie_persons, serie_tags, series, user_ranks};
 use crate::state::AppState;
@@ -25,13 +26,13 @@ use crate::visibility::{Visibility, visible_libraries, visible_series, visible_t
 
 const LIKE_ESCAPE: char = '\\';
 
-/// The ids of the visible series passing every filter, by id.
+/// The ids of the visible series passing every filter, by id. A filter on what the caller may not read is ignored.
 #[utoipa::path(
     post,
     path = "/api/series/search",
     operation_id = "series_search",
     tag = "series",
-    description = "The ids of the visible series passing every filter, by id.",
+    description = "The ids of the visible series passing every filter, by id. A filter on what the caller may not read is ignored.",
     request_body = Search,
     responses((status = 200, body = Vec<i64>)),
     security(("bearer" = [])),
@@ -42,10 +43,7 @@ pub async fn search(
     Json(mut search): Json<Search>,
 ) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadSeries)?;
-    if !state.features.is_enabled(FeatureType::Persons) {
-        search.included_persons.clear();
-        search.excluded_persons.clear();
-    }
+    keep_allowed(&caller, &state.features, &mut search, &mut RoleCredits::default());
     let visibility = caller.visibility;
     let user_id = caller.user_id();
     let ids = state
@@ -53,6 +51,36 @@ pub async fn search(
         .run(move |connection| matching(connection, visibility, &search, user_id).map_err(ApiError::from))
         .await?;
     Ok(Json(ids))
+}
+
+/// Drops the filters on what the caller may not read, by its permission or its feature: they would tell which series
+/// hold it. The list is then as without them.
+pub(crate) fn keep_allowed(caller: &Caller, features: &Features, search: &mut Search, credits: &mut RoleCredits) {
+    let reads = |permission| caller.allow(features, permission).is_ok();
+    if !reads(Permission::ReadLibraries) {
+        search.included_libraries.clear();
+        search.excluded_libraries.clear();
+    }
+    if !reads(Permission::ReadTags) {
+        search.included_tags.clear();
+        search.excluded_tags.clear();
+    }
+    if !reads(Permission::ReadPersons) {
+        search.included_persons.clear();
+        search.excluded_persons.clear();
+        *credits = RoleCredits::default();
+    }
+    if !reads(Permission::ReadAgeRatings) {
+        search.included_age_ratings.clear();
+        search.excluded_age_ratings.clear();
+    }
+    if !reads(Permission::ReadRanks) {
+        search.included_ranks.clear();
+        search.excluded_ranks.clear();
+    }
+    if caller.allow_action(features, Action::ReadProgress).is_err() {
+        search.included_read_statuses.clear();
+    }
 }
 
 fn matching(
@@ -89,7 +117,7 @@ pub(crate) struct Order {
 
 /// Persons asked for in a role, as `(role, person)`. The persons given for one role keep the series having any of them,
 /// and the roles all have to be met.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RoleCredits {
     pub included: Vec<(i64, i64)>,
     pub excluded: Vec<(i64, i64)>,

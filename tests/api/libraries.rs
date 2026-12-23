@@ -438,7 +438,12 @@ async fn a_hidden_library_matches_no_search() {
         .await
         .unwrap();
     server
-        .add_user("reader", PASSWORD, "Teen", &[Permission::ReadSeries])
+        .add_user(
+            "reader",
+            PASSWORD,
+            "Teen",
+            &[Permission::ReadSeries, Permission::ReadLibraries],
+        )
         .await;
     let token = server.sign_in("reader", PASSWORD).await.access_token;
     assert_eq!(server.serie(&token, inside).await.library_id, None);

@@ -651,6 +651,49 @@ async fn search_and_filters_narrow_the_series_and_keep_to_the_next_pages() {
     }
 }
 
+/// As the search of the API: a filter on what the caller may not read is ignored, and the feed does not repeat it.
+#[tokio::test]
+async fn the_filters_on_what_the_caller_may_not_read_are_ignored() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let one = server.add_serie("One", None).await;
+    server.add_serie("Two", None).await;
+    let library = server.add_shelf("Shelf", &[one]).await;
+    let tag = server.add_tag("Fantasy", &[one]).await;
+    let (role, person) = server.add_credit("Lovelace", "", "author", &[one]).await;
+    let rating = server.rating("Teen").await;
+    server
+        .add_user("narrow", PASSWORD, "Adult", &[Permission::ReadSeries])
+        .await;
+    server.add_reader("reader", "Adult").await;
+
+    for filter in [
+        format!("library={library}"),
+        format!("excludeLibrary={library}"),
+        format!("tag={tag}"),
+        format!("excludeTag={tag}"),
+        format!("person={role}:{person}"),
+        format!("excludePerson={role}:{person}"),
+        format!("ageRating={rating}"),
+    ] {
+        let uri = format!("/opds/v1.2/series?{filter}");
+        let ignored = server.feed(&uri, "narrow", ATOM_ACQUISITION).await;
+        assert_eq!(ignored.titles(), ["One", "Two"], "{filter}");
+        assert_eq!(ignored.one("title").text, "All series", "{filter}");
+        assert_eq!(ignored.link("self"), Some("/opds/v1.2/series?page=1"), "{filter}");
+        let filtered = server.feed(&uri, "reader", ATOM_ACQUISITION).await;
+        assert!(filtered.entries().len() < 2, "{filter}");
+        assert_eq!(filtered.one("title").text, "Filtered series", "{filter}");
+    }
+    // Neither of them may read what was read.
+    for user in ["narrow", "reader"] {
+        let read = server
+            .feed("/opds/v1.2/series?read=Completed", user, ATOM_ACQUISITION)
+            .await;
+        assert_eq!(read.titles(), ["One", "Two"], "{user}");
+    }
+}
+
 #[tokio::test]
 async fn a_filter_is_kept_by_the_links_to_the_next_page() {
     let server = Server::start().await;
@@ -993,6 +1036,15 @@ async fn every_part_of_the_catalog_needs_its_permissions() {
         assert_eq!(answer.status, StatusCode::FORBIDDEN, "{uri}");
     }
     assert_eq!(server.opds("/opds/v1.2/series", "series").await.status, StatusCode::OK);
+
+    // The archive is named after its serie, so reading the chapters is not enough.
+    server
+        .add_user("chapters", PASSWORD, "Adult", &[Permission::ReadChapters])
+        .await;
+    let archive = server
+        .opds(&format!("/opds/v1.2/chapters/{chapter}/archive"), "chapters")
+        .await;
+    assert_eq!(archive.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

@@ -17,11 +17,11 @@ use manax_library::reading::{ReadingMode, spreads};
 use serde::Serialize;
 
 use super::WebError;
-use super::access::OpenChapter;
 use super::lang::Lang;
 use super::series::{ChapterList, ChaptersPart};
 use super::session::WebUser;
 use super::visit::{Visit, part};
+use crate::access::OpenChapter;
 use crate::error::ApiError;
 use crate::query;
 use crate::rate_limit::PagesPermit;

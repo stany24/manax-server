@@ -451,12 +451,22 @@ async fn search_applies_every_filter_to_visible_series_only() {
         server.search(token, json!({ "includedReadStatuses": [0] })).await,
         [gamma, adult]
     );
+    server.set_feature(token, FeatureType::Ranks, true).await;
     // Nothing ranked: the included rank matches nothing, the excluded one nothing out.
     assert!(server.search(token, json!({ "includedRanks": [1] })).await.is_empty());
     assert_eq!(server.search(token, json!({ "excludedRanks": [1] })).await.len(), 4);
 
     server
-        .add_user("kid", PASSWORD, "Everyone", &[Permission::ReadSeries])
+        .add_user(
+            "kid",
+            PASSWORD,
+            "Everyone",
+            &[
+                Permission::ReadSeries,
+                Permission::ReadChapters,
+                Permission::ReadChapterRead,
+            ],
+        )
         .await;
     let kid = server.sign_in("kid", PASSWORD).await;
     assert_eq!(
@@ -470,6 +480,86 @@ async fn search_applies_every_filter_to_visible_series_only() {
             .await,
         [alpha, gamma]
     );
+}
+
+/// A filter on what the caller may not read would tell which series hold it.
+#[tokio::test]
+async fn a_search_ignores_the_filters_on_what_the_caller_may_not_read() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let one = server.add_serie("One", None).await;
+    let two = server.add_serie("Two", None).await;
+    let library = server.add_shelf("Shelf", &[one]).await;
+    let tag = server.add_tag("Fantasy", &[one]).await;
+    let (_, person) = server.add_credit("Lovelace", "", "author", &[one]).await;
+    let rating = server.rating("Teen").await;
+    server.set_feature(&token, FeatureType::Ranks, true).await;
+
+    // Each filter keeps other series than both, one way or the other, once its permissions are held.
+    let filters = [
+        (
+            vec![Permission::ReadLibraries],
+            Some(FeatureType::AgeRating),
+            json!({ "includedLibraries": [library] }),
+            json!({ "excludedLibraries": [library] }),
+        ),
+        (
+            vec![Permission::ReadTags],
+            None,
+            json!({ "includedTags": [tag] }),
+            json!({ "excludedTags": [tag] }),
+        ),
+        (
+            vec![Permission::ReadPersons],
+            Some(FeatureType::Persons),
+            json!({ "includedPersons": [person] }),
+            json!({ "excludedPersons": [person] }),
+        ),
+        (
+            vec![Permission::ReadAgeRatings],
+            Some(FeatureType::AgeRating),
+            json!({ "includedAgeRatings": [rating] }),
+            json!({ "includedAgeRatings": [rating] }),
+        ),
+        (
+            vec![Permission::ReadRanks],
+            Some(FeatureType::Ranks),
+            json!({ "includedRanks": [1] }),
+            json!({ "includedRanks": [1] }),
+        ),
+        (
+            vec![Permission::ReadChapters, Permission::ReadChapterRead],
+            None,
+            json!({ "includedReadStatuses": [2] }),
+            json!({ "includedReadStatuses": [1] }),
+        ),
+    ];
+    let every: Vec<Permission> = filters.iter().flat_map(|filter| filter.0.clone()).collect();
+    for (index, (needed, feature, included, excluded)) in filters.into_iter().enumerate() {
+        let without: Vec<Permission> = every
+            .iter()
+            .copied()
+            .filter(|permission| *permission != needed[0])
+            .chain([Permission::ReadSeries])
+            .collect();
+        let with: Vec<Permission> = needed.iter().copied().chain([Permission::ReadSeries]).collect();
+        let (refused, allowed) = (format!("refused{index}"), format!("allowed{index}"));
+        server.add_user(&refused, PASSWORD, "Adult", &without).await;
+        server.add_user(&allowed, PASSWORD, "Adult", &with).await;
+        let refused = server.sign_in(&refused, PASSWORD).await.access_token;
+        let allowed = server.sign_in(&allowed, PASSWORD).await.access_token;
+        for filter in [included, excluded] {
+            assert_eq!(server.search(&refused, filter.clone()).await, [one, two], "{filter}");
+            assert_ne!(server.search(&allowed, filter.clone()).await, [one, two], "{filter}");
+            // Libraries have no feature: they are filtered on whatever is off.
+            if let Some(feature) = feature {
+                server.set_feature(&token, feature, false).await;
+                let found = server.search(&allowed, filter.clone()).await;
+                assert_eq!(found == [one, two], needed != [Permission::ReadLibraries], "{filter}");
+                server.set_feature(&token, feature, true).await;
+            }
+        }
+    }
 }
 
 #[tokio::test]

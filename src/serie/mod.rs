@@ -17,6 +17,7 @@ mod chapter;
 pub(crate) mod content;
 mod persons;
 mod rating;
+pub(crate) mod search;
 mod tags;
 
 pub use changed::{SerieChange, serie_changed};

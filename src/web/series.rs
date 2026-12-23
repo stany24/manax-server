@@ -10,16 +10,16 @@ use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieRelationType, Status};
 use manax_library::dto::volume::volume_range;
 
-use super::access::{Card, Chapters, Credit, Linked, Next, ReadState, TagLabel, Volume};
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::session::WebUser;
 use super::visit::{Visit, part};
 use super::{Tab, WebError};
+use crate::access::{Card, Chapters, Credit, Library, Linked, Next, ReadState, TagLabel, Volume};
 use crate::error::ApiError;
 use crate::query;
-use crate::routes::serie_search::{Order, OrderKey, Wanted};
 use crate::routes::series::{Image, image};
+use crate::serie::search::{Order, OrderKey, Wanted};
 use crate::state::AppState;
 
 /// Series on a page of a list.
@@ -152,7 +152,7 @@ pub(super) enum Shown {
     List(Option<i64>),
 }
 
-pub(super) fn library_tabs(lang: Lang, libraries: Vec<(i64, String)>, shown: &Shown) -> Vec<Tab> {
+pub(super) fn library_tabs(lang: Lang, libraries: Vec<Library>, shown: &Shown) -> Vec<Tab> {
     let mut tabs = vec![
         Tab {
             name: lang.t("Home").to_owned(),
@@ -165,6 +165,10 @@ pub(super) fn library_tabs(lang: Lang, libraries: Vec<(i64, String)>, shown: &Sh
             selected: matches!(shown, Shown::List(None)),
         },
     ];
+    let libraries = libraries
+        .into_iter()
+        .map(|library| (library.id, library.name))
+        .collect();
     tabs.extend(by_name(libraries).into_iter().map(|(id, name)| Tab {
         name,
         href: format!("/web/series?library={id}"),

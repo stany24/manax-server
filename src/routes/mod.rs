@@ -17,7 +17,7 @@ pub(crate) mod reads;
 mod save_points;
 mod serie_edit;
 mod serie_links;
-pub(crate) mod serie_search;
+mod serie_search;
 pub(crate) mod series;
 mod settings;
 mod source_plugins;

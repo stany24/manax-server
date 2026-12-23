@@ -9,29 +9,21 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use chrono::{DateTime, Utc};
-use diesel::dsl::sql;
-use diesel::prelude::*;
-use diesel::sql_types::Text;
+use chrono::Utc;
 use manax_library::ErrorCode;
-use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::search::{ReadStatus, Search};
 use manax_library::dto::serie::Status;
 
-use super::serie_search::{self, Order, OrderKey, RoleCredits, Wanted};
 use super::{chapters, series as series_routes};
+use crate::access::{Access, Credited, Library, Listed};
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::opds::{self, ACQUISITION_TYPE, NAVIGATION_TYPE, OPEN_SEARCH_TYPE};
 use crate::query;
 use crate::rate_limit::PagesPermit;
-use crate::schema::{
-    age_ratings, chapters as chapters_table, libraries, person_roles, persons, serie_persons, serie_tags, series, tags,
-};
-use crate::serie::person_name;
+use crate::serie::search::{Order, OrderKey, RoleCredits, Wanted};
 use crate::state::AppState;
-use crate::visibility::{visible_libraries, visible_serie_ids, visible_series, visible_tag_ids, visible_tags};
 
 const PAGE_SIZE: i64 = 50;
 /// Far beyond any catalog, and small enough for the offset of a page not to overflow.
@@ -75,10 +67,10 @@ fn urn(kind: &str, id: i64) -> String {
     format!("urn:manax:{kind}:{id}")
 }
 
-fn require_all(caller: &Caller, permissions: &[Permission]) -> ApiResult<()> {
+fn require_all(access: &Access, permissions: &[Permission]) -> ApiResult<()> {
     permissions
         .iter()
-        .try_for_each(|permission| caller.require(*permission))
+        .try_for_each(|permission| access.require(*permission))
 }
 
 fn feed(media_type: &str, xml: String) -> Response {
@@ -113,9 +105,8 @@ fn search_links() -> Vec<opds::Element> {
     security(("basic" = [])),
 )]
 async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
-    caller.require(Permission::ReadSeries)?;
-    // As their feeds answer: the permission, and its feature on (`Persons`, `AgeRating`).
-    let has = |permission| caller.allow(&state.features, permission).is_ok();
+    let access = Access::of(caller, &state);
+    access.require(Permission::ReadSeries)?;
     let now = Utc::now();
     let mut entries = vec![
         opds::entry(
@@ -161,7 +152,8 @@ async fn catalog(State(state): State<AppState>, caller: Caller) -> ApiResult<Res
             "age-ratings",
         ),
     ] {
-        if has(permission) {
+        // As their feeds answer: the permission, and its feature on (`Persons`, `AgeRating`).
+        if access.holds(permission) {
             entries.push(opds::entry(
                 format!("urn:manax:{id}"),
                 title,
@@ -235,21 +227,15 @@ fn simple_feed(id: &str, title: &str, path: &str, entries: Vec<opds::Element>) -
     security(("basic" = [])),
 )]
 async fn libraries_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
-    require_all(&caller, &[Permission::ReadSeries, Permission::ReadLibraries])?;
-    let visibility = caller.visibility;
-    let libraries: Vec<(i64, String, DateTime<Utc>)> = state
+    let access = Access::of(caller, &state);
+    require_all(&access, &[Permission::ReadSeries, Permission::ReadLibraries])?;
+    let libraries = state
         .db
-        .run(move |connection| {
-            visible_libraries(visibility)
-                .select((libraries::id, libraries::name, libraries::creation))
-                .order((sql::<Text>("name COLLATE NOCASE"), libraries::id))
-                .load(connection)
-                .map_err(ApiError::from)
-        })
+        .run(move |connection| access.libraries(connection).map_err(ApiError::from))
         .await?;
     let entries = libraries
         .into_iter()
-        .map(|(id, name, creation)| {
+        .map(|Library { id, name, creation }| {
             opds::entry(
                 urn("library", id),
                 &name,
@@ -282,21 +268,18 @@ async fn library_series(
     Path(id): Path<i64>,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Response> {
-    require_all(&caller, &[Permission::ReadSeries, Permission::ReadLibraries])?;
+    let access = Access::of(caller, &state);
+    require_all(&access, &[Permission::ReadSeries, Permission::ReadLibraries])?;
     let params = Params::new(query);
     let page = params.page()?;
-    let visibility = caller.visibility;
-    let name: String = state
-        .db
-        .run(move |connection| {
-            visible_libraries(visibility)
-                .filter(libraries::id.eq(id))
-                .select(libraries::name)
-                .first(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::LibraryDoesNotExist))
-        })
-        .await?;
+    let name = {
+        let access = access.clone();
+        state
+            .db
+            .run(move |connection| access.library(connection, id).map_err(ApiError::from))
+            .await?
+            .ok_or_else(|| ApiError::not_found(ErrorCode::LibraryDoesNotExist))?
+    };
     let listing = Listing {
         feed_id: urn("library", id),
         title: name,
@@ -310,7 +293,7 @@ async fn library_series(
         included_libraries: vec![id],
         ..Search::default()
     };
-    series_feed(&state, &caller, listing, search, RoleCredits::default()).await
+    series_feed(&state, access, listing, search, RoleCredits::default()).await
 }
 
 /// The persons of the series, one entry for each role a person has in any: its title is the name, its `manax:role` the
@@ -325,41 +308,22 @@ async fn library_series(
     security(("basic" = [])),
 )]
 async fn persons_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
-    require_all(&caller, &[Permission::ReadSeries, Permission::ReadPersons])?;
-    state.features.require(FeatureType::Persons)?;
-    let visibility = caller.visibility;
-    // What the age rating of the user hides is no longer a serie of anyone, so nobody is listed for it alone.
-    let credits: Vec<(i64, String, i64, String, String, String)> = state
+    let access = Access::of(caller, &state);
+    require_all(&access, &[Permission::ReadSeries, Permission::ReadPersons])?;
+    let credited = state
         .db
-        .run(move |connection| {
-            serie_persons::table
-                .inner_join(persons::table)
-                .inner_join(person_roles::table)
-                .filter(serie_persons::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select((
-                    person_roles::id,
-                    person_roles::name,
-                    persons::id,
-                    persons::first_name,
-                    persons::last_name,
-                    persons::pseudonym,
-                ))
-                .distinct()
-                .load(connection)
-                .map_err(ApiError::from)
-        })
+        .run(move |connection| access.credited(connection).map_err(ApiError::from))
         .await?;
-    let mut credits: Vec<(i64, String, i64, String)> = credits
-        .into_iter()
-        .map(|(role_id, role, person_id, first, last, pseudonym)| {
-            (role_id, role, person_id, person_name(&first, &last, &pseudonym))
-        })
-        .collect();
-    credits.sort_by_cached_key(|(_, role, person_id, name)| (role.to_lowercase(), name.to_lowercase(), *person_id));
     let now = Utc::now();
-    let entries = credits
+    let entries = credited
         .into_iter()
-        .map(|(role_id, role, person_id, name)| {
+        .map(|credited| {
+            let Credited {
+                role_id,
+                role,
+                person_id,
+                name,
+            } = credited;
             opds::entry(
                 format!("urn:manax:person:{role_id}:{person_id}"),
                 &name,
@@ -387,17 +351,11 @@ async fn persons_feed(State(state): State<AppState>, caller: Caller) -> ApiResul
     security(("basic" = [])),
 )]
 async fn age_ratings_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
-    caller.require(Permission::ReadSeries)?;
-    caller.allow(&state.features, Permission::ReadAgeRatings)?;
-    let ratings: Vec<(i64, String)> = state
+    let access = Access::of(caller, &state);
+    require_all(&access, &[Permission::ReadSeries, Permission::ReadAgeRatings])?;
+    let ratings = state
         .db
-        .run(move |connection| {
-            age_ratings::table
-                .order((age_ratings::value, age_ratings::id))
-                .select((age_ratings::id, age_ratings::name))
-                .load(connection)
-                .map_err(ApiError::from)
-        })
+        .run(move |connection| access.age_ratings(connection).map_err(ApiError::from))
         .await?;
     let now = Utc::now();
     let entries = ratings
@@ -434,17 +392,11 @@ async fn age_ratings_feed(State(state): State<AppState>, caller: Caller) -> ApiR
     security(("basic" = [])),
 )]
 async fn tags_feed(State(state): State<AppState>, caller: Caller) -> ApiResult<Response> {
-    require_all(&caller, &[Permission::ReadSeries, Permission::ReadTags])?;
-    let visibility = caller.visibility;
-    let found: Vec<(i64, String)> = state
+    let access = Access::of(caller, &state);
+    require_all(&access, &[Permission::ReadSeries, Permission::ReadTags])?;
+    let found = state
         .db
-        .run(move |connection| {
-            visible_tags(visibility)
-                .select((tags::id, tags::name))
-                .order((sql::<Text>("name COLLATE NOCASE"), tags::id))
-                .load(connection)
-                .map_err(ApiError::from)
-        })
+        .run(move |connection| access.tags(connection).map_err(ApiError::from))
         .await?;
     let now = Utc::now();
     let entries = found
@@ -543,21 +495,13 @@ impl Order {
 /// of it still lists the series.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Filter {
-    query: String,
-    libraries: Vec<i64>,
-    excluded_libraries: Vec<i64>,
-    statuses: Vec<Status>,
-    excluded_statuses: Vec<Status>,
-    tags: Vec<i64>,
-    excluded_tags: Vec<i64>,
+    /// Every filter but the persons, which are asked for in a role.
+    search: Search,
     /// A person in a role, as `role:person` with the ids of both (`person=1:7`, listed in `/opds/v1.2/persons`). The
     /// persons given for one role keep the series having any of them, and the roles all have to be met: the author is
     /// Ada or Bob, and the artist is Cy.
-    people: Vec<(i64, i64)>,
-    excluded_people: Vec<(i64, i64)>,
-    age_ratings: Vec<i64>,
-    excluded_age_ratings: Vec<i64>,
-    read_statuses: Vec<ReadStatus>,
+    credits: RoleCredits,
+    /// The bounds as given, for the links; the search has them too.
     min_chapters: Option<i32>,
     max_chapters: Option<i32>,
 }
@@ -625,83 +569,69 @@ fn bound(params: &Params, name: &str) -> ApiResult<Option<i32>> {
 
 impl Filter {
     fn parse(params: &Params) -> ApiResult<Self> {
-        let filter = Self {
+        let min_chapters = bound(params, "minChapters")?;
+        let max_chapters = bound(params, "maxChapters")?;
+        let search = Search {
             query: params.first("q").unwrap_or("").to_owned(),
-            libraries: numbers(params, "library")?,
+            included_libraries: numbers(params, "library")?,
             excluded_libraries: numbers(params, "excludeLibrary")?,
-            statuses: statuses(params, "status")?,
+            included_statuses: statuses(params, "status")?,
             excluded_statuses: statuses(params, "excludeStatus")?,
-            tags: numbers(params, "tag")?,
+            included_tags: numbers(params, "tag")?,
             excluded_tags: numbers(params, "excludeTag")?,
-            people: credits(params, "person")?,
-            excluded_people: credits(params, "excludePerson")?,
-            age_ratings: numbers(params, "ageRating")?,
+            included_age_ratings: numbers(params, "ageRating")?,
             excluded_age_ratings: numbers(params, "excludeAgeRating")?,
-            read_statuses: read_statuses(params, "read")?,
-            min_chapters: bound(params, "minChapters")?,
-            max_chapters: bound(params, "maxChapters")?,
+            included_read_statuses: read_statuses(params, "read")?,
+            min_chapters: min_chapters.unwrap_or(0),
+            max_chapters: max_chapters.unwrap_or(i32::MAX),
+            ..Search::default()
+        };
+        let credits = RoleCredits {
+            included: credits(params, "person")?,
+            excluded: credits(params, "excludePerson")?,
         };
         let counts = [
-            filter.libraries.len(),
-            filter.excluded_libraries.len(),
-            filter.statuses.len(),
-            filter.excluded_statuses.len(),
-            filter.tags.len(),
-            filter.excluded_tags.len(),
-            filter.people.len(),
-            filter.excluded_people.len(),
-            filter.age_ratings.len(),
-            filter.excluded_age_ratings.len(),
-            filter.read_statuses.len(),
+            search.included_libraries.len(),
+            search.excluded_libraries.len(),
+            search.included_statuses.len(),
+            search.excluded_statuses.len(),
+            search.included_tags.len(),
+            search.excluded_tags.len(),
+            credits.included.len(),
+            credits.excluded.len(),
+            search.included_age_ratings.len(),
+            search.excluded_age_ratings.len(),
+            search.included_read_statuses.len(),
         ];
-        if filter.query.trim().chars().count() > MAX_QUERY_LENGTH || counts.iter().any(|count| *count > MAX_VALUES) {
+        if search.query.trim().chars().count() > MAX_QUERY_LENGTH || counts.iter().any(|count| *count > MAX_VALUES) {
             return Err(invalid());
         }
-        Ok(filter)
+        Ok(Self {
+            search,
+            credits,
+            min_chapters,
+            max_chapters,
+        })
     }
 
     /// Whether nothing filters the series, which then need no search.
     fn is_empty(&self) -> bool {
-        *self
-            == Self {
-                query: self.query.clone(),
-                ..Self::default()
-            }
-            && self.query.trim().is_empty()
+        let unfiltered = Self {
+            search: Search {
+                query: self.search.query.clone(),
+                // Every one by default, none as parsed: both filter nothing.
+                included_statuses: Vec::new(),
+                included_read_statuses: Vec::new(),
+                ..Search::default()
+            },
+            ..Self::default()
+        };
+        *self == unfiltered && self.text().is_empty()
     }
 
     /// The text typed, trimmed.
     fn text(&self) -> &str {
-        self.query.trim()
-    }
-
-    fn credits(&self) -> RoleCredits {
-        RoleCredits {
-            included: self.people.clone(),
-            excluded: self.excluded_people.clone(),
-        }
-    }
-
-    fn to_search(&self) -> Search {
-        // The lists of the search are included ones, which filter nothing while empty, as here.
-        Search {
-            query: self.query.clone(),
-            included_libraries: self.libraries.clone(),
-            excluded_libraries: self.excluded_libraries.clone(),
-            included_statuses: self.statuses.clone(),
-            excluded_statuses: self.excluded_statuses.clone(),
-            included_tags: self.tags.clone(),
-            excluded_tags: self.excluded_tags.clone(),
-            included_persons: Vec::new(),
-            excluded_persons: Vec::new(),
-            included_age_ratings: self.age_ratings.clone(),
-            excluded_age_ratings: self.excluded_age_ratings.clone(),
-            included_ranks: Vec::new(),
-            excluded_ranks: Vec::new(),
-            included_read_statuses: self.read_statuses.clone(),
-            min_chapters: self.min_chapters.unwrap_or(0),
-            max_chapters: self.max_chapters.unwrap_or(i32::MAX),
-        }
+        self.search.query.trim()
     }
 
     /// The filters as parameters to append to a link (each starting with `&`), so that going to another page of a list
@@ -717,37 +647,37 @@ impl Filter {
         if !self.text().is_empty() {
             add("q", self.text().to_owned());
         }
-        for id in &self.libraries {
+        for id in &self.search.included_libraries {
             add("library", id.to_string());
         }
-        for id in &self.excluded_libraries {
+        for id in &self.search.excluded_libraries {
             add("excludeLibrary", id.to_string());
         }
-        for status in &self.statuses {
+        for status in &self.search.included_statuses {
             add("status", format!("{status:?}"));
         }
-        for status in &self.excluded_statuses {
+        for status in &self.search.excluded_statuses {
             add("excludeStatus", format!("{status:?}"));
         }
-        for id in &self.tags {
+        for id in &self.search.included_tags {
             add("tag", id.to_string());
         }
-        for id in &self.excluded_tags {
+        for id in &self.search.excluded_tags {
             add("excludeTag", id.to_string());
         }
-        for (role, person) in &self.people {
+        for (role, person) in &self.credits.included {
             add("person", format!("{role}:{person}"));
         }
-        for (role, person) in &self.excluded_people {
+        for (role, person) in &self.credits.excluded {
             add("excludePerson", format!("{role}:{person}"));
         }
-        for id in &self.age_ratings {
+        for id in &self.search.included_age_ratings {
             add("ageRating", id.to_string());
         }
-        for id in &self.excluded_age_ratings {
+        for id in &self.search.excluded_age_ratings {
             add("excludeAgeRating", id.to_string());
         }
-        for read in &self.read_statuses {
+        for read in &self.search.included_read_statuses {
             add("read", format!("{read:?}"));
         }
         if let Some(minimum) = self.min_chapters {
@@ -770,10 +700,11 @@ impl Filter {
     security(("basic" = [])),
 )]
 async fn all_series(State(state): State<AppState>, caller: Caller, RawQuery(query): RawQuery) -> ApiResult<Response> {
-    caller.require(Permission::ReadSeries)?;
+    let access = Access::of(caller, &state);
+    access.require(Permission::ReadSeries)?;
     let params = Params::new(query);
     let order = Order::from(params.first("sort"), params.first("order"));
-    filtered_series(&state, &caller, "series", order, &params).await
+    filtered_series(&state, access, "series", order, &params).await
 }
 
 /// The address readers search from: `q` is the text, the other filters work as for the series.
@@ -787,24 +718,23 @@ async fn all_series(State(state): State<AppState>, caller: Caller, RawQuery(quer
     security(("basic" = [])),
 )]
 async fn search(State(state): State<AppState>, caller: Caller, RawQuery(query): RawQuery) -> ApiResult<Response> {
-    caller.require(Permission::ReadSeries)?;
+    let access = Access::of(caller, &state);
+    access.require(Permission::ReadSeries)?;
     let params = Params::new(query);
-    filtered_series(&state, &caller, "search", Order::default(), &params).await
+    filtered_series(&state, access, "search", Order::default(), &params).await
 }
 
 async fn filtered_series(
     state: &AppState,
-    caller: &Caller,
+    access: Access,
     path: &str,
     order: Order,
     params: &Params,
 ) -> ApiResult<Response> {
     let page = params.page()?;
     let mut filter = Filter::parse(params)?;
-    if !state.features.is_enabled(FeatureType::Persons) {
-        filter.people.clear();
-        filter.excluded_people.clear();
-    }
+    // Before the title and the links, which tell the filters in use.
+    access.keep_allowed(&mut filter.search, &mut filter.credits);
     let extra_query = format!("{}{}", order.query_string(), filter.query_string());
     let title = if !filter.text().is_empty() {
         format!("Search: {}", filter.text())
@@ -826,7 +756,7 @@ async fn filtered_series(
     };
     // The same filters as the search of the API: what was typed is matched literally, and what the age rating of the
     // user hides stays hidden.
-    series_feed(state, caller, listing, filter.to_search(), filter.credits()).await
+    series_feed(state, access, listing, filter.search, filter.credits).await
 }
 
 /// A page of a list of series.
@@ -839,8 +769,6 @@ struct Listing {
     order: Order,
     up: String,
 }
-
-type SerieRow = (i64, String, String, DateTime<Utc>);
 
 fn list_links(path: &str, extra_query: &str, page: i64, has_next: bool, up: &str) -> Vec<opds::Element> {
     let page_href = |number: i64| format!("{}?page={number}{extra_query}", href(path));
@@ -862,7 +790,7 @@ fn list_links(path: &str, extra_query: &str, page: i64, has_next: bool, up: &str
 /// The feed of a page of the series passing the search and the credits.
 async fn series_feed(
     state: &AppState,
-    caller: &Caller,
+    access: Access,
     listing: Listing,
     search: Search,
     credits: RoleCredits,
@@ -875,32 +803,22 @@ async fn series_feed(
         first: (page - 1) * PAGE_SIZE,
         count: PAGE_SIZE,
     };
-    let (visibility, user_id) = (caller.visibility, caller.user_id());
-    let (rows, has_next) = state
+    let (found, has_next) = state
         .db
-        .run(move |connection| -> ApiResult<(Vec<SerieRow>, bool)> {
-            let found = serie_search::page(connection, visibility, user_id, &wanted)?;
-            let mut rows: Vec<SerieRow> = visible_series(visibility)
-                .filter(series::id.eq_any(&found.ids))
-                .select((
-                    series::id,
-                    series::title,
-                    series::description,
-                    series::last_modification,
-                ))
-                .load(connection)?;
-            rows.sort_by_key(|row| found.ids.iter().position(|id| *id == row.0));
-            Ok((rows, found.total > wanted.first + wanted.count))
+        .run(move |connection| -> ApiResult<_> {
+            let found = access.page(connection, wanted)?;
+            Ok((access.series(connection, &found.ids)?, found.total > page * PAGE_SIZE))
         })
         .await?;
-    let entries = rows
+    let entries = found
         .into_iter()
-        .map(|(id, title, description, modified)| {
+        .map(|serie| {
+            let id = serie.id;
             opds::entry(
                 urn("serie", id),
-                &title,
-                modified,
-                Some(&description),
+                &serie.title,
+                serie.last_modification,
+                Some(&serie.description),
                 [
                     opds::link("subsection", href(&format!("series/{id}")), ACQUISITION_TYPE),
                     opds::link(opds::IMAGE_REL, href(&format!("series/{id}/poster")), PAGE_TYPE),
@@ -925,10 +843,16 @@ async fn series_feed(
     ))
 }
 
-type ChapterRow = (i64, i64, Option<String>, i64, DateTime<Utc>, DateTime<Utc>);
-
-fn chapter_entry(serie_id: i64, chapter: ChapterRow) -> opds::Element {
-    let (id, number, title, pages, created, updated) = chapter;
+fn chapter_entry(chapter: Listed) -> opds::Element {
+    let Listed {
+        id,
+        serie_id,
+        number,
+        title,
+        pages,
+        creation,
+        last_modification,
+    } = chapter;
     let name = match title.as_deref().filter(|title| !title.trim().is_empty()) {
         Some(title) => format!("Chapter {number}: {title}"),
         None => format!("Chapter {number}"),
@@ -936,7 +860,7 @@ fn chapter_entry(serie_id: i64, chapter: ChapterRow) -> opds::Element {
     opds::entry(
         urn("chapter", id),
         &name,
-        updated,
+        last_modification,
         None,
         [
             opds::link(
@@ -957,24 +881,8 @@ fn chapter_entry(serie_id: i64, chapter: ChapterRow) -> opds::Element {
             ),
         ],
     )
-    .children([opds::published(created), opds::number(number as u32)])
+    .children([opds::published(creation), opds::number(number as u32)])
 }
-
-const CHAPTER_COLUMNS: (
-    chapters_table::id,
-    chapters_table::number,
-    chapters_table::title,
-    chapters_table::number_of_pages,
-    chapters_table::creation,
-    chapters_table::last_modification,
-) = (
-    chapters_table::id,
-    chapters_table::number,
-    chapters_table::title,
-    chapters_table::number_of_pages,
-    chapters_table::creation,
-    chapters_table::last_modification,
-);
 
 #[utoipa::path(
     get,
@@ -992,88 +900,51 @@ async fn serie_chapters(
     Path(id): Path<i64>,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Response> {
-    require_all(&caller, &[Permission::ReadSeries, Permission::ReadChapters])?;
+    let access = Access::of(caller, &state);
+    require_all(&access, &[Permission::ReadSeries, Permission::ReadChapters])?;
     let page = Params::new(query).page()?;
-    let context = caller.read_context(&state.features);
-    let visibility = context.visibility;
-    // Names are what `api/tags` and `api/persons` give: only to a caller those would answer.
-    let tags_named = caller.allow(&state.features, Permission::ReadTags).is_ok();
-    let credits_named = context.credits && caller.allow(&state.features, Permission::ReadPersons).is_ok();
-    let (serie, tag_names, credits, mut chapters) = state
+    let (serie, mut tags, credits, mut chapters) = state
         .db
         .run(move |connection| -> ApiResult<_> {
-            let serie: (String, String, i32) = visible_series(visibility)
-                .filter(series::id.eq(id))
-                .select((series::title, series::description, series::status))
-                .first(connection)
-                .optional()?
+            let serie = access
+                .series(connection, &[id])?
+                .pop()
                 .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))?;
-            let tag_names: Vec<String> = if tags_named {
-                serie_tags::table
-                    .inner_join(tags::table)
-                    .filter(serie_tags::serie_id.eq(id))
-                    .filter(tags::id.eq_any(visible_tag_ids(visibility)))
-                    .order(tags::id)
-                    .select(tags::name)
-                    .load(connection)?
-            } else {
-                Vec::new()
-            };
-            let credits: Vec<(String, String, String, String)> = if credits_named {
-                serie_persons::table
-                    .inner_join(persons::table)
-                    .inner_join(person_roles::table)
-                    .filter(serie_persons::serie_id.eq(id))
-                    .order((persons::id, person_roles::id))
-                    .select((
-                        persons::first_name,
-                        persons::last_name,
-                        persons::pseudonym,
-                        person_roles::name,
-                    ))
-                    .load(connection)?
-            } else {
-                Vec::new()
-            };
-            let chapters: Vec<ChapterRow> = chapters_table::table
-                .filter(chapters_table::serie_id.eq(id))
-                .order((chapters_table::number, chapters_table::id))
-                .offset((page - 1) * PAGE_SIZE)
-                .limit(PAGE_SIZE + 1)
-                .select(CHAPTER_COLUMNS)
-                .load(connection)?;
-            Ok((serie, tag_names, credits, chapters))
+            let tags = access
+                .tags_of(connection, std::slice::from_ref(&serie))?
+                .remove(&id)
+                .unwrap_or_default();
+            let credits = access.credits(connection, &serie)?;
+            let chapters = access.listed_chapters(connection, id, (page - 1) * PAGE_SIZE, PAGE_SIZE + 1)?;
+            Ok((serie, tags, credits, chapters))
         })
         .await?;
+    tags.sort_by_key(|tag| tag.id);
     let has_next = chapters.len() as i64 > PAGE_SIZE;
     chapters.truncate(PAGE_SIZE as usize);
-    let entries = chapters.into_iter().map(|chapter| chapter_entry(id, chapter)).collect();
+    let entries = chapters.into_iter().map(chapter_entry).collect();
     // What the serie is, for the readers that show it: a person is known by the pseudonym, else by the name.
     let mut authors: Vec<(String, Option<String>)> = Vec::new();
-    for (first, last, pseudonym, role) in credits {
-        let author = (person_name(&first, &last, &pseudonym), Some(role));
+    for credit in credits {
+        let author = (credit.name, Some(credit.role));
         if !authors.contains(&author) {
             authors.push(author);
         }
     }
-    let (title, description, status) = serie;
-    let status = match status {
-        1 => Status::Completed,
-        2 => Status::Hiatus,
-        3 => Status::Cancelled,
-        _ => Status::Ongoing,
-    };
-    let mut categories: Vec<opds::Element> = tag_names.iter().map(|tag| opds::category(tag, None)).collect();
-    categories.push(opds::category(&format!("{status:?}"), Some(opds::STATUS_SCHEME)));
+    let mut categories: Vec<opds::Element> = tags.iter().map(|tag| opds::category(&tag.name, None)).collect();
+    categories.push(opds::category(
+        &format!("{:?}", serie.status),
+        Some(opds::STATUS_SCHEME),
+    ));
     Ok(feed(
         ACQUISITION_TYPE,
         opds::Feed {
             id: urn("serie", id),
-            title: &title,
+            title: &serie.title,
             updated: Utc::now(),
             links: list_links(&format!("series/{id}"), "", page, has_next, &href("series")),
             entries,
-            subtitle: Some(&description),
+            subtitle: Some(&serie.description),
             authors,
             categories,
         }
@@ -1094,21 +965,14 @@ async fn serie_chapters(
     security(("basic" = [])),
 )]
 async fn chapter_feed(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Response> {
-    require_all(&caller, &[Permission::ReadSeries, Permission::ReadChapters])?;
-    let visibility = caller.visibility;
-    let (serie_id, chapter): (i64, ChapterRow) = state
+    let access = Access::of(caller, &state);
+    require_all(&access, &[Permission::ReadSeries, Permission::ReadChapters])?;
+    let chapter = state
         .db
-        .run(move |connection| {
-            chapters_table::table
-                .filter(chapters_table::id.eq(id))
-                .filter(chapters_table::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select((chapters_table::serie_id, CHAPTER_COLUMNS))
-                .first(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
-        })
-        .await?;
-    let number = chapter.1;
+        .run(move |connection| access.listed_chapter(connection, id).map_err(ApiError::from))
+        .await?
+        .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
+    let (serie_id, number) = (chapter.serie_id, chapter.number);
     let links = vec![
         opds::link("self", href(&format!("chapters/{id}")), ACQUISITION_TYPE),
         opds::link("start", href("catalog"), NAVIGATION_TYPE),
@@ -1121,7 +985,7 @@ async fn chapter_feed(State(state): State<AppState>, caller: Caller, Path(id): P
             title: &format!("Chapter {number}"),
             updated: Utc::now(),
             links,
-            entries: vec![chapter_entry(serie_id, chapter)],
+            entries: vec![chapter_entry(chapter)],
             subtitle: None,
             authors: vec![],
             categories: vec![],
@@ -1131,13 +995,13 @@ async fn chapter_feed(State(state): State<AppState>, caller: Caller, Path(id): P
 }
 
 /// The archive of the API, saved under the title of the serie: it is typed by users, so it may hold what a file name
-/// cannot.
+/// cannot. 403 without `ReadSeries`.
 #[utoipa::path(
     get,
     path = "/opds/v1.2/chapters/{id}/archive",
     operation_id = "opds_archive",
     tag = "opds",
-    description = "The archive of the API, saved under the title of the serie: it is typed by users, so it may hold what a file name cannot.",
+    description = "The archive of the API, saved under the title of the serie: it is typed by users, so it may hold what a file name cannot. 403 without `ReadSeries`.",
     params(("id" = i64, Path)),
     responses((status = 200), (status = 206)),
     security(("basic" = [])),
@@ -1149,21 +1013,15 @@ async fn archive(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let visibility = caller.visibility;
+    let access = Access::of(caller.clone(), &state);
+    // The file is named after the serie.
+    access.require(Permission::ReadSeries)?;
     let mut response = chapters::archive(permit, State(state.clone()), caller, Path(id), headers).await?;
-    let named: Option<(String, i64)> = state
+    let named = state
         .db
-        .run(move |connection| {
-            chapters_table::table
-                .inner_join(series::table)
-                .filter(chapters_table::id.eq(id))
-                .filter(chapters_table::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select((series::title, chapters_table::number))
-                .first(connection)
-                .optional()
-                .map_err(ApiError::from)
-        })
-        .await?;
+        .run(move |connection| access.chapter(connection, id).map_err(ApiError::from))
+        .await?
+        .and_then(|chapter| Some((chapter.serie_title?, chapter.number)));
     if let Some((title, number)) = named {
         let name = format!("{} - {number}.cbz", file_safe(&title));
         let ascii: String = name

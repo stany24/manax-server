@@ -163,7 +163,12 @@ async fn reported_issues_are_created_listed_and_closed() {
     let types = server.issues(token, "chapters/reported/types").await;
     assert_eq!(
         types.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["Missing pages", "Wrong order", "Bad quality"]
+        [
+            "Missing pages",
+            "Wrong order",
+            "Bad quality",
+            "Previous chapter's pages"
+        ]
     );
     let serie_types = server.issues(token, "series/reported/types").await;
     assert_eq!(serie_types.len(), 3);

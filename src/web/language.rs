@@ -29,10 +29,11 @@ pub async fn choose(ctx: Ctx, headers: HeaderMap, Form(form): Form<LanguageForm>
         .and_then(path_of)
         .and_then(web_path)
         .unwrap_or("/web");
+    Ok(redirect(back, Some(choice(&ctx, LANGUAGE_COOKIE, lang.code()))))
+}
+
+/// The cookie that keeps a choice of the user in the browser.
+pub fn choice(ctx: &Ctx, name: &str, value: &str) -> String {
     let secure = if ctx.secure { "; Secure" } else { "" };
-    let cookie = format!(
-        "{LANGUAGE_COOKIE}={}; HttpOnly; SameSite=Lax; Path=/web; Max-Age={LIFETIME_SECONDS}{secure}",
-        lang.code()
-    );
-    Ok(redirect(back, Some(cookie)))
+    format!("{name}={value}; HttpOnly; SameSite=Lax; Path=/web; Max-Age={LIFETIME_SECONDS}{secure}")
 }

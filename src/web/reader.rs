@@ -180,7 +180,7 @@ async fn mark(state: AppState, visit: Visit, id: i64, how: Mark) -> Result<Respo
     let lang = visit.lang;
     Ok(part(&ChaptersPart {
         lang,
-        list: ChapterList::of(list, lang),
+        list: ChapterList::of(list, lang, visit.newest_first),
     }))
 }
 

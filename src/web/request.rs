@@ -15,6 +15,9 @@ use crate::state::AppState;
 pub const COOKIE_NAME: &str = "manax_web_session";
 /// The code of the language the user chose.
 pub const LANGUAGE_COOKIE: &str = "manax_web_language";
+/// `oldest` when the user chose the chapters oldest first.
+pub const CHAPTER_ORDER_COOKIE: &str = "manax_web_chapter_order";
+pub const OLDEST_FIRST: &str = "oldest";
 
 const FORWARDED_HOST: &str = "x-forwarded-host";
 const FORWARDED_PROTO: &str = "x-forwarded-proto";
@@ -26,6 +29,8 @@ const HX_HISTORY_RESTORE: &str = "hx-history-restore-request";
 #[derive(Debug, Clone)]
 pub struct Ctx {
     pub lang: Lang,
+    /// Whether the serie page lists the last chapter first, as the client does by default.
+    pub newest_first: bool,
     /// An htmx request that wants the content alone. A history restore wants the whole page: the cache is off, so
     /// going back never shows a bare fragment.
     pub fragment: bool,
@@ -48,6 +53,7 @@ impl Ctx {
             lang: cookie(headers, LANGUAGE_COOKIE)
                 .and_then(Lang::of_code)
                 .unwrap_or_else(|| Lang::negotiate(header(headers, ACCEPT_LANGUAGE.as_str()))),
+            newest_first: cookie(headers, CHAPTER_ORDER_COOKIE) != Some(OLDEST_FIRST),
             fragment: header(headers, HX_REQUEST) == Some("true") && header(headers, HX_HISTORY_RESTORE).is_none(),
             target: header(headers, HX_TARGET).map(str::to_owned),
             secure: forwarded(FORWARDED_PROTO).is_some_and(|proto| proto.eq_ignore_ascii_case("https")),

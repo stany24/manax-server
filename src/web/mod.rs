@@ -78,6 +78,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/ranks", get(ranks::page))
         .route("/web/stats", get(stats::page))
         .route("/web/settings", get(settings::page))
+        .route("/web/settings/chapter-order", post(settings::chapter_order))
         .route("/web/login", get(login::page).post(login::submit))
         .route("/web/logout", post(login::sign_out))
         .route("/web/language", post(language::choose))

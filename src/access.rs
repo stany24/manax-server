@@ -14,6 +14,7 @@ use diesel::sql_types::Text;
 use diesel::sqlite::Sqlite;
 use manax_library::dto::action::Action;
 use manax_library::dto::feature::FeatureType;
+use manax_library::dto::history::HistoryEntryDto;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::read::{
     ChapterProgress, ContinueReadingDto, SerieProgressDto, is_finished, reading_position, start_page,
@@ -25,6 +26,7 @@ use crate::auth::Caller;
 use crate::error::ApiResult;
 use crate::features::Features;
 use crate::reads::{continue_reading_of, progress_of, unsigned};
+use crate::routes::history::history_of;
 use crate::schema::{
     age_ratings, chapters, libraries, person_roles, persons, ranks, reads, serie_persons, series, tags, user_ranks,
     volumes,
@@ -267,8 +269,8 @@ impl Access {
             .collect())
     }
 
-    /// Whether the user may see how far they are, as `api/me/progress`.
-    fn reads_progress(&self) -> bool {
+    /// Whether the user may see how far they are and what they read, as `api/me/progress` and `api/me/history`.
+    pub fn reads_progress(&self) -> bool {
         self.caller.allow_action(&self.features, Action::ReadProgress).is_ok()
     }
 
@@ -339,6 +341,29 @@ impl Access {
             .filter_map(|item| {
                 let title = titles.get(&item.chapter.serie_id)?.clone();
                 Some((item, title))
+            })
+            .collect())
+    }
+
+    /// The last `count` series the user read, last first, each with the chapter read last and its title; `before` gives
+    /// the older ones.
+    pub fn history(
+        &self,
+        connection: &mut SqliteConnection,
+        count: usize,
+        before: Option<DateTime<Utc>>,
+    ) -> QueryResult<Vec<(HistoryEntryDto, String)>> {
+        if !self.reads_progress() {
+            return Ok(Vec::new());
+        }
+        let entries = history_of(connection, self.user_id(), self.visibility(), count, before)?;
+        let ids: Vec<i64> = entries.iter().map(|entry| entry.chapter.serie_id).collect();
+        let titles = self.titles(connection, &ids)?;
+        Ok(entries
+            .into_iter()
+            .filter_map(|entry| {
+                let title = titles.get(&entry.chapter.serie_id)?.clone();
+                Some((entry, title))
             })
             .collect())
     }

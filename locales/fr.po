@@ -370,3 +370,21 @@ msgid "volume"
 msgid_plural "volumes"
 msgstr[0] "volume"
 msgstr[1] "volumes"
+
+msgid "History"
+msgstr "Historique"
+
+msgid "Clear history"
+msgstr "Effacer l’historique"
+
+msgid "Clear"
+msgstr "Effacer"
+
+msgid "Every series leaves your history. Your reads and reading time are kept."
+msgstr "Toutes les séries quittent votre historique. Vos lectures et votre temps de lecture sont conservés."
+
+msgid "Nothing read yet."
+msgstr "Rien lu pour l’instant."
+
+msgid "Show older"
+msgstr "Voir plus anciens"

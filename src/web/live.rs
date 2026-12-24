@@ -132,6 +132,8 @@ pub enum Part {
     /// The newly added series, with their tags and credits.
     Featured,
     ContinueReading,
+    /// The series read last, with their covers.
+    History,
     /// All of a serie but its chapters.
     Serie,
     /// `chapters.html`: the chapters under their volumes, with their marks.
@@ -144,7 +146,9 @@ impl Part {
     fn topics(self) -> &'static [Topic] {
         match self {
             Self::Covers => &[Topic::Series, Topic::Images],
-            Self::Cards | Self::ContinueReading => &[Topic::Series, Topic::Images, Topic::Chapters, Topic::Reads],
+            Self::Cards | Self::ContinueReading | Self::History => {
+                &[Topic::Series, Topic::Images, Topic::Chapters, Topic::Reads]
+            }
             Self::LibraryTabs => &[Topic::Libraries],
             Self::TagChoice => &[Topic::Tags],
             Self::PersonChips => &[Topic::Persons],

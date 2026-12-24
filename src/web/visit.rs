@@ -58,6 +58,7 @@ struct Who {
     /// The first letter of the name, in the round beside it.
     initial: String,
     role: UserRole,
+    history: bool,
     categories: bool,
     ranks: bool,
     stats: bool,
@@ -74,6 +75,7 @@ impl Who {
                 .map(|first| first.to_uppercase().collect())
                 .unwrap_or_default(),
             role: user.role,
+            history: access.reads_progress(),
             categories: access.holds(Permission::ReadMyCategories),
             ranks: access.holds(Permission::ReadRanks),
             stats: access.holds(Permission::ReadSelfStats),
@@ -84,12 +86,15 @@ impl Who {
 /// The entry of the navigation a path is under, empty for none. A page swapped in tells it to `ui.js`.
 fn section(path: &str) -> &'static str {
     match path {
+        "/web/history" => "history",
         "/web/categories" => "categories",
         "/web/ranks" => "ranks",
         "/web/stats" => "stats",
         "/web/settings" => "settings",
         "/web" | "/web/series" => "home",
         path if path.starts_with("/web/series/") || path.starts_with("/web/chapters/") => "home",
+        // What its buttons do answers the page.
+        path if path.starts_with("/web/history/") => "history",
         _ => "",
     }
 }

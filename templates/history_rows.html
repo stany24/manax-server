@@ -1,0 +1,13 @@
+{% for entry in entries %}
+<li data-read="{{ entry.stamp() }}">
+  <h2 class="day"{% if !entry.starts_day %} hidden{% endif %}>{{ entry.day }}</h2>
+  <div class="history-row">
+    <img src="/web/series/{{ entry.serie_id }}/poster" alt="" loading="lazy" width="40" height="60">
+    <a class="history-name" href="/web/chapters/{{ entry.chapter_id }}"><span class="card-title">{{ entry.title }}</span><span class="card-meta">{{ lang.t("Chapter") }} {{ entry.number }}</span></a>
+    <time datetime="{{ entry.stamp() }}">{{ entry.time() }}</time>
+    {% if editable %}<button type="button" class="button" hx-post="/web/history/{{ entry.serie_id }}/remove" hx-include=".history [name=until]" hx-target="#content" hx-swap="innerHTML show:none" hx-push-url="false" aria-label="{{ lang.t("Remove") }} {{ entry.title }}">{{ lang.t("Remove") }}</button>{% endif %}
+  </div>
+</li>
+{% endfor %}
+{% if let Some(last) = entries.last() %}<li hidden><input type="hidden" name="until" value="{{ last.stamp() }}"></li>{% endif %}
+{% if let Some(older) = older %}<li class="older" id="older"><a class="button" href="{{ older }}" hx-get="{{ older }}" hx-target="#older" hx-swap="outerHTML show:none" hx-push-url="false">{{ lang.t("Show older") }}</a></li>{% endif %}

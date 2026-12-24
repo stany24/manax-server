@@ -2446,3 +2446,116 @@ async fn the_settings_page_is_open_to_every_signed_in_user() {
     // The policy lets no `style` attribute through.
     assert!(!text.contains("style=\""));
 }
+
+/// The user read the chapter last this many minutes ago.
+async fn add_history(server: &Server, user: i64, chapter: i64, minutes_ago: i64) {
+    server
+        .insert_returning_id(move |c| {
+            diesel::insert_into(history::table)
+                .values((
+                    history::chapter_id.eq(chapter),
+                    history::user_id.eq(user),
+                    history::date.eq(Utc::now() - Duration::minutes(minutes_ago)),
+                    history::seconds.eq(60),
+                    history::listed.eq(true),
+                ))
+                .execute(c)?;
+            Ok(0)
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn the_history_lists_the_series_read_last_and_forgets_them_when_asked() {
+    let server = Server::with_web().await;
+    let (browser, user) = writer(&server, "ada", "Teen").await;
+    let (other, other_user) = writer(&server, "bob", "Adult").await;
+    let hidden = server.add_serie("Hidden", Some("Adult")).await;
+    let hidden = server.add_pages(hidden, 1, 1).await;
+    add_history(&server, user, hidden, 1).await;
+    let mut series = Vec::new();
+    for index in 0..60 {
+        let serie = server.add_serie(&format!("S{index:02}"), None).await;
+        let chapter = server.add_pages(serie, 4, 1).await;
+        // A day and a half between two of them.
+        add_history(&server, user, chapter, 10 + index * 36 * 60).await;
+        series.push((serie, chapter));
+    }
+    add_history(&server, other_user, series[0].1, 5).await;
+
+    let text = browser.get("/web/history").await.text();
+    assert!(text.contains(r#"data-section="history" aria-current="page""#), "{text}");
+    let shown = titles(&text);
+    assert_eq!((shown.len(), shown[0].as_str(), shown[49].as_str()), (50, "S00", "S49"));
+    assert!(text.contains(&format!(r#"href="/web/chapters/{}""#, series[0].1)) && text.contains("Chapter 4"));
+    assert_eq!(text.matches(r#"<h2 class="day">"#).count(), 50, "a day each");
+    assert!(!text.contains("Hidden"));
+
+    // The older ones alone, when they are added to the page.
+    let older = text
+        .split(r#"hx-get=""#)
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let rest = browser
+        .get_with(&older, &[("hx-request", "true"), ("hx-target", "older")])
+        .await
+        .text();
+    assert!(!rest.contains("<html") && !rest.contains("<header"), "{rest}");
+    assert_eq!((titles(&rest).len(), titles(&rest)[0].as_str()), (10, "S50"));
+    assert!(!rest.contains("Show older"));
+
+    // One removed: the page comes back as far as it was shown, all of it here.
+    let until = |page: &str| {
+        let value = page.split(r#"name="until" value=""#).nth(1).unwrap();
+        value.split('"').next().unwrap().to_owned()
+    };
+    let removed = browser
+        .post(
+            &format!("/web/history/{}/remove", series[1].0),
+            &[("until", &until(&text)), ("until", &until(&rest))],
+        )
+        .await;
+    assert_eq!(removed.status, StatusCode::OK);
+    let left = titles(&removed.text());
+    assert_eq!(left.len(), 59);
+    assert!(!left.contains(&"S01".to_owned()));
+    // The time spent is kept.
+    assert_eq!(history_seconds(&server, user, series[1].1).await, Some(60));
+
+    let cleared = browser.post("/web/history/clear", &[]).await.text();
+    assert!(
+        cleared.contains("Nothing read yet.") && !cleared.contains("Clear history"),
+        "{cleared}"
+    );
+    assert_eq!(titles(&other.get("/web/history").await.text()), ["S00"], "theirs stays");
+}
+
+#[tokio::test]
+async fn the_history_needs_the_permissions_of_the_api() {
+    let server = Server::with_web().await;
+    let serie = server.add_serie("Moon", None).await;
+    let chapter = server.add_pages(serie, 1, 1).await;
+    let (blind, _) = own(
+        &server,
+        "blind",
+        "Adult",
+        &[Permission::ReadSeries, Permission::ReadChapters],
+    )
+    .await;
+    assert_eq!(blind.get("/web/history").await.status, StatusCode::FORBIDDEN);
+    assert!(!blind.get("/web").await.text().contains(r#"href="/web/history""#));
+    // Read, not written: nothing to remove with.
+    let (reader, user) = reader(&server, "ada", "Adult").await;
+    add_history(&server, user, chapter, 1).await;
+    let text = reader.get("/web/history").await.text();
+    assert_eq!(titles(&text), ["Moon"]);
+    assert!(!text.contains("hx-post="), "{text}");
+    for path in [format!("/web/history/{serie}/remove"), "/web/history/clear".to_owned()] {
+        assert_eq!(reader.post(&path, &[]).await.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    assert_eq!(titles(&reader.get("/web/history").await.text()), ["Moon"]);
+}

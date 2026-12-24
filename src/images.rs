@@ -172,4 +172,63 @@ mod tests {
             Err(InvalidImage::Archive(_))
         ));
     }
+
+    /// The start of a PNG, enough for its size to be read, followed by zeros up to `length`.
+    fn header(width: u32, height: u32, length: usize) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        bytes.extend(width.to_be_bytes());
+        bytes.extend(height.to_be_bytes());
+        bytes.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        bytes.resize(length.max(bytes.len()), 0);
+        bytes
+    }
+
+    #[test]
+    fn images_too_large_to_decode_are_refused() {
+        for (width, height) in [(8000, 12_500), (5000, 20_000)] {
+            let taken = check(&header(width, height, 0), ImageFormat::Png, None);
+            assert_eq!(taken.unwrap(), width);
+        }
+        for (width, height) in [(8001, 1), (1, 20_001), (8000, 12_501), (u32::MAX, u32::MAX)] {
+            let refused = check(&header(width, height, 0), ImageFormat::Png, None);
+            assert!(
+                matches!(refused, Err(InvalidImage::TooLarge)),
+                "{width}x{height}: {refused:?}"
+            );
+        }
+    }
+
+    /// Zeros take next to nothing in an archive.
+    #[test]
+    fn an_archive_too_large_once_extracted_is_refused() {
+        const ENTRY: usize = MAX_ENTRY_BYTES as usize;
+        assert!(chapter(&[("1.png", header(10, 10, ENTRY))]).is_ok());
+        let refused = chapter(&[("1.png", header(10, 10, ENTRY + 1))]);
+        assert!(matches!(refused, Err(InvalidImage::Archive(_))), "{refused:?}");
+
+        let names: Vec<String> = (0..11).map(|page| format!("{page}.png")).collect();
+        let pages: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), header(10, 10, ENTRY)))
+            .collect();
+        assert_eq!(chapter(&pages[..10]).unwrap().pages, 10);
+        let refused = chapter(&pages);
+        assert!(matches!(refused, Err(InvalidImage::Archive(_))), "{refused:?}");
+    }
+
+    #[test]
+    fn an_entry_lying_about_its_size_is_refused() {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer.start_file("1.png", SimpleFileOptions::default()).unwrap();
+        writer.write_all(&header(10, 10, 5000)).unwrap();
+        let mut archive = writer.finish().unwrap().into_inner();
+        let read = |archive: &[u8]| check_chapter(Cursor::new(archive.to_vec()), ImageFormat::Png, 100, 500);
+        assert!(read(&archive).is_ok());
+        // The size once extracted, in the central directory.
+        let entry = archive.windows(4).rposition(|bytes| bytes == b"PK\x01\x02").unwrap();
+        assert_eq!(archive[entry + 24..entry + 28], 5000u32.to_le_bytes());
+        archive[entry + 24..entry + 28].copy_from_slice(&100u32.to_le_bytes());
+        let refused = read(&archive);
+        assert!(matches!(refused, Err(InvalidImage::Archive(_))), "{refused:?}");
+    }
 }

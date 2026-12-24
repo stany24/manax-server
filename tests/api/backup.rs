@@ -19,6 +19,7 @@ use manax_library::backup::{
     UploadDto, VERSION_HEADER,
 };
 use manax_library::dto::backup::BackupError;
+use manax_server::backup::Backup;
 use manax_server::backup::sync::{self, Syncer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -603,4 +604,37 @@ async fn data_folder_changes_reach_the_backup_through_the_journal() {
     assert_eq!(status(&server, &token).await["pendingChanges"], 1);
     syncer.pass().await.unwrap();
     assert!(stand_in.file(None, &name).is_none());
+}
+
+#[tokio::test]
+async fn the_settings_and_the_last_copy_are_there_after_a_restart() {
+    let (server, stand_in, _, _) = backed_up().await;
+    Syncer::new(server.state.clone()).pass().await.unwrap();
+    let before = server.state.backup.status(0).last_complete_copy;
+    assert!(before.is_some());
+
+    let restarted = Backup::load(server.dir.path());
+
+    assert_eq!(restarted.status(0).last_complete_copy, before);
+    let target = restarted.target().expect("the backup is off");
+    assert_eq!(target.address, stand_in.address);
+    assert_eq!(target.key, KEY);
+    assert_eq!(target.fingerprint, stand_in.fingerprint);
+    assert_eq!(target.retention_days, 7);
+}
+
+#[tokio::test]
+async fn unreadable_settings_leave_the_backup_off_until_they_are_set_again() {
+    let (server, stand_in, _, _) = backed_up().await;
+    let path = server.dir.path().join("backup.json");
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+
+    let restarted = Backup::load(server.dir.path());
+    assert!(restarted.target().is_none());
+    assert!(restarted.settings().is_none());
+
+    let update = serde_json::from_value(stand_in.settings()).unwrap();
+    assert!(restarted.set(update).unwrap());
+    assert!(Backup::load(server.dir.path()).target().is_some());
 }

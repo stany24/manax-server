@@ -180,3 +180,75 @@ fn seed_issue_types(connection: &mut SqliteConnection) -> QueryResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use manax_library::dto::permission::Permission;
+
+    use super::*;
+    use crate::schema::{chapters, login_attempts, series, sessions, user_permissions, users};
+
+    /// A server of the first version, with data, started on this one.
+    #[tokio::test]
+    async fn a_database_of_the_first_version_keeps_its_data() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("manax.db");
+        {
+            let mut connection = <SqliteConnection as diesel::Connection>::establish(path.to_str().unwrap()).unwrap();
+            connection.batch_execute("PRAGMA foreign_keys = ON;").unwrap();
+            connection.run_next_migration(MIGRATIONS).unwrap();
+            connection
+                .batch_execute(
+                    "INSERT INTO age_ratings VALUES (1, 'Mine', 7);
+                     INSERT INTO save_points VALUES (1, '/save', '2026-01-01 00:00:00+00:00');
+                     INSERT INTO users VALUES (1, 'owner', 'hash', 3, '2026-01-01 00:00:00+00:00', NULL, 1);
+                     INSERT INTO user_permissions VALUES (1, 1), (1, 81), (1, 82), (1, 122);
+                     INSERT INTO sessions VALUES
+                         (1, 1, 'token', NULL, '2026-01-01 00:00:00+00:00', '2027-01-01 00:00:00+00:00');
+                     INSERT INTO login_attempts VALUES (1, 'owner', '::1', '2026-01-01 00:00:00+00:00', 1);
+                     INSERT INTO series (id, save_point_id, title, status, creation, last_modification)
+                         VALUES (1, 1, 'Serie', 0, '2026-01-01 00:00:00+00:00', '2026-01-01 00:00:00+00:00');
+                     INSERT INTO chapters (id, serie_id, uploader_id, number, number_of_pages, creation, last_modification)
+                         VALUES (1, 1, 1, 4, 20, '2026-01-01 00:00:00+00:00', '2026-01-01 00:00:00+00:00');",
+                )
+                .unwrap();
+        }
+
+        let database = Database::open(&path).unwrap();
+        database
+            .run(|connection| -> Result<(), DbError> {
+                let permissions: Vec<i32> = user_permissions::table
+                    .select(user_permissions::permission)
+                    .load(connection)?;
+                assert_eq!(permissions, [1], "a retired permission is left, or another is gone");
+                assert!(Permission::RETIRED.iter().all(|retired| !permissions.contains(retired)));
+                let session: (String, i32) = sessions::table
+                    .select((sessions::token_hash, sessions::kind))
+                    .get_result(connection)?;
+                assert_eq!(session, ("token".to_owned(), 0));
+                let attempt: String = login_attempts::table
+                    .select(login_attempts::kind)
+                    .get_result(connection)?;
+                assert_eq!(attempt, "Login");
+                let user: String = users::table.select(users::username).get_result(connection)?;
+                assert_eq!(user, "owner");
+                let serie: (String, Option<i64>) = series::table
+                    .select((series::title, series::poster_width))
+                    .get_result(connection)?;
+                assert_eq!(serie, ("Serie".to_owned(), None));
+                let chapter: (i64, i64) = chapters::table
+                    .select((chapters::number, chapters::number_of_pages))
+                    .get_result(connection)?;
+                assert_eq!(chapter, (4, 20));
+                // Seeded on an empty table alone.
+                let ratings: Vec<String> = age_ratings::table.select(age_ratings::name).load(connection)?;
+                assert_eq!(ratings, ["Mine"]);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // Nothing left to migrate.
+        drop(database);
+        Database::open(&path).unwrap();
+    }
+}

@@ -409,3 +409,9 @@ msgstr "Tous les rôles"
 
 msgid "No related series."
 msgstr "Aucune série liée."
+
+msgid "Newest first"
+msgstr "Plus récents d’abord"
+
+msgid "Oldest first"
+msgstr "Plus anciens d’abord"

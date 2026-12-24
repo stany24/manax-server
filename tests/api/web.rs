@@ -2738,3 +2738,93 @@ async fn the_people_of_the_newly_added_series_lead_to_their_page() {
     let (bare, _) = own(&server, "bare", "Adult", &[Permission::ReadSeries]).await;
     assert_eq!(line(&bare.get("/web").await.text()), "");
 }
+
+#[tokio::test]
+async fn the_chapters_come_newest_first_unless_the_user_chose_otherwise() {
+    let server = Server::with_web().await;
+    let (browser, _) = own(
+        &server,
+        "ada",
+        "Adult",
+        &[
+            Permission::ReadSeries,
+            Permission::ReadChapters,
+            Permission::ReadChapterRead,
+            Permission::WriteChapterRead,
+            Permission::ReadVolumes,
+        ],
+    )
+    .await;
+    let serie = server.add_serie("Moon", None).await;
+    let first = server.add_pages(serie, 1, 1).await;
+    for number in 2..=4 {
+        server.add_pages(serie, number, 1).await;
+    }
+    server
+        .insert_returning_id(move |c| {
+            diesel::insert_into(volumes::table)
+                .values((
+                    volumes::serie_id.eq(serie),
+                    volumes::start_index.eq(1),
+                    volumes::end_index.eq(2),
+                    volumes::title.eq("Book one"),
+                ))
+                .returning(volumes::id)
+                .get_result(c)
+        })
+        .await;
+    let numbers = |page: &str| -> Vec<String> {
+        page.split(r#"<span class="chapter-number">Ch. "#)
+            .skip(1)
+            .map(|part| part.split("</span>").next().unwrap().to_owned())
+            .collect()
+    };
+    let path = format!("/web/series/{serie}");
+    let page = browser.get(&path).await.text();
+    assert_eq!(numbers(&page), ["4", "3", "2", "1"]);
+    assert!(
+        page.find("No volume").unwrap() < page.find("Book one").unwrap(),
+        "the volumes too"
+    );
+    assert!(page.contains("Start · Ch. 1"), "read from the first all the same");
+    let settings = browser.get("/web/settings").await.text();
+    assert!(settings.contains(r#"value="newest" aria-current="true""#), "{settings}");
+
+    let chosen = browser
+        .post("/web/settings/chapter-order", &[("order", "oldest")])
+        .await;
+    assert_eq!(
+        (chosen.status, chosen.header("location").as_str()),
+        (StatusCode::SEE_OTHER, "/web/settings")
+    );
+    let cookie = chosen.header("set-cookie");
+    assert!(
+        cookie.starts_with("manax_web_chapter_order=oldest; ") && cookie.contains("Path=/web"),
+        "{cookie}"
+    );
+    let cookies = format!(
+        "manax_web_session={}; manax_web_chapter_order=oldest",
+        browser.cookie().unwrap()
+    );
+    let nobody = Browser::new(&server);
+    let oldest = [("cookie", cookies.as_str())];
+    let page = nobody.get_with(&path, &oldest).await.text();
+    assert_eq!(numbers(&page), ["1", "2", "3", "4"]);
+    let settings = nobody.get_with("/web/settings", &oldest).await.text();
+    assert!(settings.contains(r#"value="oldest" aria-current="true""#), "{settings}");
+    // What a mark swaps in place keeps the order.
+    let origin = format!("http://{WEB_HOST}");
+    let headers = [("cookie", cookies.as_str()), ("origin", origin.as_str())];
+    let mark = format!("/web/chapters/{first}/mark-read");
+    assert_eq!(
+        numbers(&nobody.post_with(&mark, &[], &headers).await.text()),
+        ["1", "2", "3", "4"]
+    );
+    assert_eq!(numbers(&browser.post(&mark, &[]).await.text()), ["4", "3", "2", "1"]);
+
+    let unknown = browser
+        .post("/web/settings/chapter-order", &[("order", "random")])
+        .await;
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+    assert!(!unknown.headers.contains_key("set-cookie"));
+}

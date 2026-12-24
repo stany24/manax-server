@@ -19,6 +19,8 @@ use crate::state::AppState;
 
 pub struct Visit {
     pub lang: Lang,
+    /// Whether the last chapter of a serie comes first.
+    pub newest_first: bool,
     /// The `id` of the element an htmx request swaps into, when it is one of the page's own parts.
     pub part: Option<String>,
     pub user: WebUser,
@@ -43,6 +45,7 @@ impl FromRequestParts<AppState> for Visit {
             .map_err(IntoResponse::into_response)?;
         Ok(Self {
             lang: ctx.lang,
+            newest_first: ctx.newest_first,
             part: ctx.target.clone().filter(|_| ctx.fragment),
             access: user.access(state),
             user,

@@ -420,11 +420,12 @@ pub(super) struct ChaptersPart {
 }
 
 impl ChapterList {
-    pub(super) fn of(list: Chapters, lang: Lang) -> Self {
+    /// By number, from the last when `newest_first`: the volumes and the chapters of each.
+    pub(super) fn of(list: Chapters, lang: Lang, newest_first: bool) -> Self {
         let numbers: Vec<u32> = list.chapters.iter().map(|chapter| chapter.number).collect();
         let ranges: Vec<(u32, u32)> = list.volumes.iter().map(|volume| volume.range).collect();
         let mut left = list.chapters.into_iter().enumerate();
-        let groups = volume_range::runs(&numbers, &ranges)
+        let mut groups: Vec<ChapterGroup> = volume_range::runs(&numbers, &ranges)
             .into_iter()
             .map(|run| {
                 let rows = left
@@ -443,6 +444,12 @@ impl ChapterList {
                 ChapterGroup::of(run.volume.map(|place| &list.volumes[place]), rows, lang)
             })
             .collect();
+        if newest_first {
+            groups.reverse();
+            for group in &mut groups {
+                group.rows.reverse();
+            }
+        }
         Self {
             groups,
             headed: !list.volumes.is_empty(),
@@ -591,6 +598,7 @@ pub async fn serie(
     RawQuery(raw): RawQuery,
 ) -> Result<Response, WebError> {
     let (lang, access) = (visit.lang, visit.access.clone());
+    let newest_first = visit.newest_first;
     access.require(Permission::ReadSeries)?;
     let page = state
         .db
@@ -620,7 +628,9 @@ pub async fn serie(
                 related,
                 similar,
                 rank: access.rank_of(connection, &serie)?,
-                chapters: access.chapters(connection, id)?.map(|list| ChapterList::of(list, lang)),
+                chapters: access
+                    .chapters(connection, id)?
+                    .map(|list| ChapterList::of(list, lang, newest_first)),
                 title: serie.title,
                 description: serie.description,
                 alternative_titles: serie

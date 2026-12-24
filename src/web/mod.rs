@@ -24,6 +24,7 @@ mod series;
 pub mod session;
 mod settings;
 mod stats;
+mod tags;
 mod visit;
 
 use askama::Template;
@@ -69,6 +70,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/history", get(history::page))
         .route("/web/history/clear", post(history::clear))
         .route("/web/history/{serie_id}/remove", post(history::remove))
+        .route("/web/tags", get(tags::page))
         .route("/web/categories", get(categories::page))
         .route("/web/ranks", get(ranks::page))
         .route("/web/stats", get(stats::page))

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use diesel::dsl::{IntoBoxed, Select, sql};
+use diesel::dsl::{IntoBoxed, Select, count_star, sql};
 use diesel::prelude::*;
 use diesel::sql_types::Text;
 use diesel::sqlite::Sqlite;
@@ -28,8 +28,8 @@ use crate::features::Features;
 use crate::reads::{continue_reading_of, progress_of, unsigned};
 use crate::routes::history::history_of;
 use crate::schema::{
-    age_ratings, chapters, libraries, person_roles, persons, ranks, reads, serie_persons, series, tags, user_ranks,
-    volumes,
+    age_ratings, chapters, libraries, person_roles, persons, ranks, reads, serie_persons, serie_tags, series, tags,
+    user_ranks, volumes,
 };
 use crate::serie::search::{self, Page, RoleCredits, Wanted};
 use crate::serie::{load_series, person_name};
@@ -68,6 +68,22 @@ pub struct TagLabel {
     pub name: String,
     /// `#rrggbb`.
     pub color: String,
+}
+
+/// A tag among all of them.
+pub struct ListedTag {
+    pub label: TagLabel,
+    /// The series of the tag the user may see; `None` to one who may not see series.
+    pub series: Option<u64>,
+    /// The name of its age rating, to a user who may see them.
+    pub age_rating: Option<String>,
+}
+
+impl ListedTag {
+    /// Whether there is a serie to show for it.
+    pub fn has_series(&self) -> bool {
+        self.series.is_some_and(|count| count > 0)
+    }
 }
 
 pub struct Library {
@@ -171,6 +187,16 @@ pub struct Linked {
     pub cover: Cover,
     /// `None` for a similar serie.
     pub relation: Option<SerieRelationType>,
+}
+
+impl TagLabel {
+    fn new(id: i64, name: String, argb: i32) -> Self {
+        Self {
+            id,
+            name,
+            color: format!("#{:06x}", argb.cast_unsigned() & 0x00ff_ffff),
+        }
+    }
 }
 
 type ListedColumns = (
@@ -662,6 +688,39 @@ impl Access {
             .load(connection)
     }
 
+    /// Every tag, by name, with its series.
+    pub fn listed_tags(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<ListedTag>> {
+        if !self.holds(Permission::ReadTags) {
+            return Ok(Vec::new());
+        }
+        let found: Vec<(i64, String, i32, Option<i64>)> = visible_tags(self.visibility())
+            .select((tags::id, tags::name, tags::color_argb, tags::age_rating_id))
+            .load(connection)?;
+        let series: Option<HashMap<i64, i64>> = if self.holds(Permission::ReadSeries) {
+            let counted: Vec<(i64, i64)> = serie_tags::table
+                .filter(serie_tags::serie_id.eq_any(visible_serie_ids(self.visibility())))
+                .group_by(serie_tags::tag_id)
+                .select((serie_tags::tag_id, count_star()))
+                .load(connection)?;
+            Some(counted.into_iter().collect())
+        } else {
+            None
+        };
+        let ratings: HashMap<i64, String> = self.age_ratings(connection)?.into_iter().collect();
+        let mut listed: Vec<ListedTag> = found
+            .into_iter()
+            .map(|(id, name, argb, rating)| ListedTag {
+                series: series
+                    .as_ref()
+                    .map(|series| series.get(&id).map_or(0, |count| count.unsigned_abs())),
+                age_rating: rating.and_then(|rating| ratings.get(&rating).cloned()),
+                label: TagLabel::new(id, name, argb),
+            })
+            .collect();
+        listed.sort_by_cached_key(|tag| (tag.label.name.to_lowercase(), tag.label.id));
+        Ok(listed)
+    }
+
     /// The names of the age ratings, lowest first.
     pub fn age_ratings(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<(i64, String)>> {
         if !self.holds(Permission::ReadAgeRatings) {
@@ -723,11 +782,7 @@ impl Access {
         found.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
         let labels: Vec<TagLabel> = found
             .into_iter()
-            .map(|(id, name, argb)| TagLabel {
-                id,
-                name,
-                color: format!("#{:06x}", argb.cast_unsigned() & 0x00ff_ffff),
-            })
+            .map(|(id, name, argb)| TagLabel::new(id, name, argb))
             .collect();
         Ok(series
             .iter()

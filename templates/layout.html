@@ -24,6 +24,7 @@
     <p class="nav-heading">{{ lang.t("Library") }}</p>
     <a href="/web" data-section="home"{% if section == "home" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span>{{ lang.t("Home") }}</span></a>
     {% if who.history %}<a href="/web/history" data-section="history"{% if section == "history" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span>{{ lang.t("History") }}</span></a>{% endif %}
+    {% if who.tags %}<a href="/web/tags" data-section="tags"{% if section == "tags" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-tag"/></svg><span>{{ lang.t("Tags") }}</span></a>{% endif %}
     {% if who.categories %}<a href="/web/categories" data-section="categories"{% if section == "categories" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span>{{ lang.t("Categories") }}</span></a>{% endif %}
     {% if who.ranks || who.stats %}<p class="nav-heading">{{ lang.t("Manage") }}</p>{% endif %}
     {% if who.ranks %}<a href="/web/ranks" data-section="ranks"{% if section == "ranks" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg><span>{{ lang.t("Ranks") }}</span></a>{% endif %}

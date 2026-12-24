@@ -59,6 +59,7 @@ struct Who {
     initial: String,
     role: UserRole,
     history: bool,
+    tags: bool,
     categories: bool,
     ranks: bool,
     stats: bool,
@@ -76,6 +77,7 @@ impl Who {
                 .unwrap_or_default(),
             role: user.role,
             history: access.reads_progress(),
+            tags: access.holds(Permission::ReadTags),
             categories: access.holds(Permission::ReadMyCategories),
             ranks: access.holds(Permission::ReadRanks),
             stats: access.holds(Permission::ReadSelfStats),
@@ -87,6 +89,7 @@ impl Who {
 fn section(path: &str) -> &'static str {
     match path {
         "/web/history" => "history",
+        "/web/tags" => "tags",
         "/web/categories" => "categories",
         "/web/ranks" => "ranks",
         "/web/stats" => "stats",

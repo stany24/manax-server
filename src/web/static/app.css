@@ -50,8 +50,6 @@
   --control-height: 36px;
   /* The height of the bar over a page. */
   --bar: 56px;
-  /* Where what sticks to the top stops: under the navigation when it is a bar. */
-  --top: 0px;
 
   --text-caption: 0.625rem;
   --text-badge: 0.6875rem;
@@ -77,6 +75,8 @@
 
 body {
   margin: 0;
+  /* The page is drawn under the notch of a phone held sideways. */
+  padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
   background: var(--background);
   color: var(--foreground);
   font: var(--text)/1.45 "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -239,6 +239,11 @@ select {
   font-weight: 600;
 }
 
+/* The way to `/web/more`, on phones only. */
+.sidebar nav .nav-more {
+  display: none;
+}
+
 .account {
   display: flex;
   align-items: center;
@@ -354,7 +359,7 @@ select {
 .page-header,
 .tabs {
   position: sticky;
-  top: var(--top);
+  top: 0;
   z-index: 4;
   display: flex;
   height: var(--bar);
@@ -1958,6 +1963,54 @@ a.tag-card:hover {
   margin: 0;
 }
 
+/* ---- what the navigation of a phone has no room for ---- */
+
+.more-page {
+  gap: 16px;
+}
+
+.more-page .card {
+  display: grid;
+  gap: 8px;
+}
+
+.more-page .menu {
+  gap: 0;
+  padding: 6px;
+}
+
+.menu a,
+.menu button,
+.signed-in {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--foreground);
+  text-align: left;
+  text-decoration: none;
+}
+
+.menu button {
+  cursor: pointer;
+}
+
+.menu a:hover,
+.menu button:hover {
+  background: var(--control);
+}
+
+.menu .icon {
+  width: 20px;
+  height: 20px;
+  color: var(--muted);
+}
+
 /* ---- signing in ---- */
 
 .welcome {
@@ -2003,6 +2056,7 @@ a.tag-card:hover {
   z-index: 10;
   display: flex;
   flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   background: var(--background);
 }
 
@@ -2080,77 +2134,81 @@ a.tag-card:hover {
   color: var(--danger);
 }
 
-/* ---- narrow windows and phones: the navigation is a bar over the page ---- */
+/* ---- tablets: the navigation is a rail, each name under its icon ---- */
 
-@media (max-width: 50rem) {
-  :root {
-    --page-padding: 12px;
-    --bar: 48px;
-    --top: 52px;
-    --text: 0.875rem;
-  }
-
+@media (max-width: 68.75rem) {
   .app {
-    display: block;
+    grid-template-columns: 80px minmax(0, 1fr);
   }
 
   .sidebar {
-    flex-direction: row;
     align-items: center;
-    gap: 6px;
-    height: var(--top);
-    padding: 0 8px;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
+    padding: 12px 4px 8px;
   }
 
-  .sidebar nav {
-    flex-direction: row;
-    justify-content: center;
-    overflow: visible;
+  .brand {
+    padding: 0 0 8px;
+    font-size: 16px;
   }
 
   .nav-heading {
     display: none;
   }
 
+  .sidebar nav {
+    align-self: stretch;
+    gap: 4px;
+    scrollbar-width: none;
+  }
+
   .sidebar nav a {
-    flex: 0 1 44px;
+    flex-direction: column;
     justify-content: center;
-    height: 40px;
-    padding: 0;
+    gap: 4px;
+    height: 56px;
+    padding: 0 2px;
+    font-size: var(--text-badge);
+    line-height: 1.2;
+  }
+
+  .sidebar nav a span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .sidebar nav .icon {
-    width: 20px;
-    height: 20px;
-  }
-
-  /* Still read out. */
-  .sidebar nav a span,
-  .account .who {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
+    width: 22px;
+    height: 22px;
   }
 
   .account {
-    padding: 0;
-    border: 0;
+    flex-direction: column;
   }
 
-  .account .panel {
-    top: calc(100% + 4px);
-    right: 0;
-    bottom: auto;
-    left: auto;
+  .account .drop {
+    flex: none;
+  }
+
+  /* Its button is named by its label. */
+  .account .who {
+    display: none;
   }
 
   .icon-button {
     width: 34px;
     height: 34px;
+  }
+}
+
+/* ---- narrow windows and phones ---- */
+
+@media (max-width: 50rem) {
+  :root {
+    --page-padding: 12px;
+    --bar: 48px;
+    --text: 0.875rem;
   }
 
   .tabs {
@@ -2275,10 +2333,67 @@ a.tag-card:hover {
   }
 }
 
-/* The home entry is enough where the navigation needs the room. */
-@media (max-width: 28rem) {
-  .brand {
+/* ---- phones: the navigation is a bar under the page, within reach of the thumb ---- */
+
+@media (max-width: 37.4375rem) {
+  :root {
+    --nav: calc(60px + env(safe-area-inset-bottom));
+    /* What the focus moves to stops over the bar. */
+    scroll-padding-bottom: var(--nav);
+  }
+
+  .app {
+    display: block;
+    padding-bottom: var(--nav);
+  }
+
+  .sidebar {
+    position: fixed;
+    inset: auto 0 0;
+    height: var(--nav);
+    padding: 0 4px env(safe-area-inset-bottom);
+    border-top: 1px solid var(--border);
+    border-right: 0;
+  }
+
+  /* On `/web/more`. */
+  .brand,
+  .account,
+  .sidebar nav .nav-minor {
     display: none;
+  }
+
+  .sidebar nav {
+    flex-direction: row;
+    align-items: center;
+    overflow: visible;
+  }
+
+  .sidebar nav a,
+  .sidebar nav .nav-more {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    height: 52px;
+  }
+
+  .sidebar nav [data-section="tags"] {
+    order: 1;
+  }
+
+  .sidebar nav .nav-more {
+    order: 2;
+  }
+
+  /* A page reached from it. */
+  .sidebar nav:has(.nav-minor[aria-current]) .nav-more {
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    font-weight: 600;
+  }
+
+  .sidebar nav:has(.nav-minor[aria-current]) .nav-more .icon {
+    color: var(--accent-soft-text);
   }
 }
 

@@ -2122,7 +2122,8 @@ async fn the_navigation_offers_the_pages_of_the_user_their_feature_and_permissio
     assert!(home.contains(r#"data-section="home" aria-current="page""#));
     let ranks = all.get("/web/ranks").await.text();
     assert!(ranks.contains(r#"data-section="ranks" aria-current="page""#));
-    assert_eq!(ranks.matches("data-section=").count(), 5);
+    // With the one of phones, "More".
+    assert_eq!(ranks.matches("data-section=").count(), 6);
     // Refusals carry the navigation too.
     let missing = all.get("/web/nowhere").await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
@@ -2445,6 +2446,41 @@ async fn the_settings_page_is_open_to_every_signed_in_user() {
     }
     // The policy lets no `style` attribute through.
     assert!(!text.contains("style=\""));
+}
+
+#[tokio::test]
+async fn the_more_page_offers_what_the_navigation_of_a_phone_leaves_out() {
+    let server = Server::with_web().await;
+    let unsigned = Browser::new(&server).get("/web/more").await;
+    assert_eq!(unsigned.status, StatusCode::SEE_OTHER);
+
+    set_feature(&server, FeatureType::Ranks, true);
+    let (all, _) = own(&server, "all", "Adult", &OWN_PERMISSIONS).await;
+    let (bare, _) = own(&server, "bare", "Everyone", &[]).await;
+    let content = |text: String| text.split("<main").nth(1).unwrap().to_owned();
+
+    let page = all.get("/web/more").await;
+    assert!(is_page(&page));
+    let text = page.text();
+    assert!(text.contains(r#"data-section="more" aria-current="page""#), "{text}");
+    let offered = content(text);
+    for link in ["/web/ranks", "/web/stats", "/web/settings"] {
+        assert!(offered.contains(&format!(r#"href="{link}""#)), "{link}");
+    }
+
+    // Without the permissions, what is everyone's only.
+    let offered = content(bare.get("/web/more").await.text());
+    for link in ["/web/persons", "/web/ranks", "/web/stats"] {
+        assert!(!offered.contains(&format!(r#"href="{link}""#)), "{link}");
+    }
+    for part in [
+        r#"href="/web/settings""#,
+        r#"action="/web/logout""#,
+        r#"action="/web/language""#,
+        "data-theme-toggle",
+    ] {
+        assert!(offered.contains(part), "{part}");
+    }
 }
 
 /// The user read the chapter last this many minutes ago.

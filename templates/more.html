@@ -1,0 +1,18 @@
+<header class="page-header"><h1>{{ lang.t("More") }}</h1></header>
+<div class="page more-page">
+<nav class="card menu" aria-label="{{ lang.t("More") }}">
+  {% if who.persons %}<a href="/web/persons"><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg>{{ lang.t("People") }}</a>{% endif %}
+  {% if who.ranks %}<a href="/web/ranks"><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg>{{ lang.t("Ranks") }}</a>{% endif %}
+  {% if who.stats %}<a href="/web/stats"><svg class="icon" aria-hidden="true"><use href="#i-bars"/></svg>{{ lang.t("Statistics") }}</a>{% endif %}
+  <a href="/web/settings"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg>{{ lang.t("UI settings") }}</a>
+  <button type="button" data-theme-toggle><svg class="icon to-dark" aria-hidden="true"><use href="#i-moon"/></svg><svg class="icon to-light" aria-hidden="true"><use href="#i-sun"/></svg>{{ lang.t("Light or dark theme") }}</button>
+</nav>
+<section class="card">
+  <h2>{{ lang.t("Language") }}</h2>
+  {% include "languages.html" %}
+</section>
+<section class="card menu">
+  <p class="signed-in"><span class="avatar" aria-hidden="true">{{ who.initial }}</span>{{ who.username }}</p>
+  <form method="post" action="/web/logout" hx-boost="false"><button type="submit">{{ lang.t("Sign out") }}</button></form>
+</section>
+</div>

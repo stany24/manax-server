@@ -298,6 +298,9 @@ msgstr "Tout lu"
 msgid "{} of {} read"
 msgstr "{} sur {} lus"
 
+msgid "More"
+msgstr "Plus"
+
 msgid "More actions"
 msgstr "Plus d’actions"
 

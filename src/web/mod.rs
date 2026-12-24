@@ -15,6 +15,7 @@ pub mod lang;
 mod language;
 mod live;
 mod login;
+mod more;
 mod pages;
 mod persons;
 mod push;
@@ -77,6 +78,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/categories", get(categories::page))
         .route("/web/ranks", get(ranks::page))
         .route("/web/stats", get(stats::page))
+        .route("/web/more", get(more::page))
         .route("/web/settings", get(settings::page))
         .route("/web/settings/chapter-order", post(settings::chapter_order))
         .route("/web/login", get(login::page).post(login::submit))

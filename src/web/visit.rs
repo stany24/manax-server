@@ -29,6 +29,11 @@ pub struct Visit {
 }
 
 impl Visit {
+    /// The user as the navigation shows them.
+    pub fn who(&self) -> Who {
+        Who::of(&self.user, &self.access)
+    }
+
     pub fn page<T: Template>(&self, title: &str, content: &T) -> Response {
         page_for(&self.ctx, Some((&self.user, &self.access)), title, content)
     }
@@ -56,17 +61,17 @@ impl FromRequestParts<AppState> for Visit {
 
 /// The signed-in user as the layout shows them: their name, and which of the pages of their own the navigation
 /// offers (each needs its feature on and its permission held, as the API route of it does).
-struct Who {
-    username: String,
+pub struct Who {
+    pub username: String,
     /// The first letter of the name, in the round beside it.
-    initial: String,
-    role: UserRole,
-    history: bool,
-    tags: bool,
-    persons: bool,
-    categories: bool,
-    ranks: bool,
-    stats: bool,
+    pub initial: String,
+    pub role: UserRole,
+    pub history: bool,
+    pub tags: bool,
+    pub persons: bool,
+    pub categories: bool,
+    pub ranks: bool,
+    pub stats: bool,
 }
 
 impl Who {
@@ -100,6 +105,7 @@ fn section(path: &str) -> &'static str {
         "/web/ranks" => "ranks",
         "/web/stats" => "stats",
         "/web/settings" => "settings",
+        "/web/more" => "more",
         "/web" | "/web/series" => "home",
         path if path.starts_with("/web/series/") || path.starts_with("/web/chapters/") => "home",
         path if path.starts_with("/web/persons/") => "persons",

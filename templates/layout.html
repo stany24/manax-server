@@ -2,7 +2,7 @@
 <html lang="{{ lang.code() }}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"[45]..","swap":true,"error":true},{"code":"...","swap":false}]}'>
 <title>{{ title }} · Manax</title>
@@ -25,13 +25,15 @@
     <a href="/web" data-section="home"{% if section == "home" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span>{{ lang.t("Home") }}</span></a>
     {% if who.history %}<a href="/web/history" data-section="history"{% if section == "history" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span>{{ lang.t("History") }}</span></a>{% endif %}
     {% if who.tags %}<a href="/web/tags" data-section="tags"{% if section == "tags" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-tag"/></svg><span>{{ lang.t("Tags") }}</span></a>{% endif %}
-    {% if who.persons %}<a href="/web/persons" data-section="persons"{% if section == "persons" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg><span>{{ lang.t("People") }}</span></a>{% endif %}
+    {% if who.persons %}<a class="nav-minor" href="/web/persons" data-section="persons"{% if section == "persons" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg><span>{{ lang.t("People") }}</span></a>{% endif %}
     {% if who.categories %}<a href="/web/categories" data-section="categories"{% if section == "categories" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span>{{ lang.t("Categories") }}</span></a>{% endif %}
     {% if who.ranks || who.stats %}<p class="nav-heading">{{ lang.t("Manage") }}</p>{% endif %}
-    {% if who.ranks %}<a href="/web/ranks" data-section="ranks"{% if section == "ranks" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg><span>{{ lang.t("Ranks") }}</span></a>{% endif %}
-    {% if who.stats %}<a href="/web/stats" data-section="stats"{% if section == "stats" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-bars"/></svg><span>{{ lang.t("Statistics") }}</span></a>{% endif %}
+    {% if who.ranks %}<a class="nav-minor" href="/web/ranks" data-section="ranks"{% if section == "ranks" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg><span>{{ lang.t("Ranks") }}</span></a>{% endif %}
+    {% if who.stats %}<a class="nav-minor" href="/web/stats" data-section="stats"{% if section == "stats" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-bars"/></svg><span>{{ lang.t("Statistics") }}</span></a>{% endif %}
     <p class="nav-heading">{{ lang.t("Settings") }}</p>
-    <a href="/web/settings" data-section="settings"{% if section == "settings" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span>{{ lang.t("UI settings") }}</span></a>
+    <a class="nav-minor" href="/web/settings" data-section="settings"{% if section == "settings" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span>{{ lang.t("UI settings") }}</span></a>
+    {# On phones only, for the entries that have no room there. #}
+    <a class="nav-more" href="/web/more" data-section="more"{% if section == "more" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg><span>{{ lang.t("More") }}</span></a>
   </nav>
   <div class="account">
     <details class="drop">

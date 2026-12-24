@@ -1083,7 +1083,8 @@ a.poster-card:focus-visible .cover {
   gap: 10px;
 }
 
-.filters + .grid {
+.filters + .grid,
+.filters + .tag-cards {
   margin-top: -18px;
 }
 
@@ -1576,6 +1577,70 @@ a.poster-card:focus-visible .cover {
 .older {
   padding: 16px;
   text-align: center;
+}
+
+/* ---- the tags ---- */
+
+.tag-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: 12px;
+}
+
+.tag-cards > p {
+  grid-column: 1 / -1;
+}
+
+.tag-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  height: 66px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-large);
+  background: var(--surface);
+  color: var(--foreground);
+  text-decoration: none;
+}
+
+a.tag-card:hover {
+  border-color: var(--field-border);
+}
+
+.tag-color {
+  flex: none;
+  align-self: stretch;
+  width: 6px;
+  height: auto;
+  border: 1px solid var(--field-border);
+  border-radius: 3px;
+}
+
+.tag-body {
+  flex: 1;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tag-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.tag-rating {
+  flex: none;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: var(--control);
+  color: var(--muted);
+  font-size: var(--text-small);
+  line-height: 20px;
 }
 
 /* ---- the user's ranks: the client's tier list ---- */

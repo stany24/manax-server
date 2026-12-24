@@ -2559,3 +2559,62 @@ async fn the_history_needs_the_permissions_of_the_api() {
     }
     assert_eq!(titles(&reader.get("/web/history").await.text()), ["Moon"]);
 }
+
+#[tokio::test]
+async fn the_tags_page_lists_the_tags_searched_and_sorted_with_their_series() {
+    let server = Server::with_web().await;
+    let moon = server.add_serie("Moon", None).await;
+    let sun = server.add_serie("Sun", None).await;
+    let hidden = server.add_serie("Hidden", Some("Adult")).await;
+    let space = server.add_tag("Space <3", &[moon]).await;
+    let action = server.add_tag("action", &[moon, sun, hidden]).await;
+    server.add_tag("Unused", &[]).await;
+    let (browser, _) = reader(&server, "ada", "Teen").await;
+    let names = |page: &str| -> Vec<String> {
+        page.split(r#"<span class="tag-name">"#)
+            .skip(1)
+            .map(|part| part.split("</span>").next().unwrap().to_owned())
+            .collect()
+    };
+
+    let text = browser.get("/web/tags").await.text();
+    assert!(text.contains(r#"data-section="tags" aria-current="page""#), "{text}");
+    assert!(text.contains("<h1>Tags (3)</h1>"));
+    assert_eq!(names(&text), ["action", "Space &#60;3", "Unused"]);
+    let card = |tag: i64| {
+        let start = format!(r#"<a class="tag-card" href="/web/series?tag={tag}">"#);
+        text.split(&start).nth(1).unwrap().split("</a>").next().unwrap()
+    };
+    assert!(card(action).contains("2 series"), "the hidden serie is not counted");
+    assert!(card(space).contains("1 series") && card(space).contains(r##"fill="#000000""##));
+    assert_eq!(
+        text.matches(r#"<a class="tag-card""#).count(),
+        2,
+        "nothing to open for the unused one"
+    );
+
+    let sorted = browser.get("/web/tags?sort=series").await.text();
+    assert_eq!(names(&sorted), ["action", "Space &#60;3", "Unused"]);
+    server.add_tag("Zoo", &[moon, sun]).await;
+    let sorted = browser.get("/web/tags?sort=series").await.text();
+    assert_eq!(names(&sorted), ["action", "Zoo", "Space &#60;3", "Unused"]);
+    // Searched, the cards come alone.
+    let found = browser
+        .get_with("/web/tags?q=SPA", &[("hx-request", "true"), ("hx-target", "results")])
+        .await
+        .text();
+    assert!(!found.contains("<form"), "{found}");
+    assert_eq!(names(&found), ["Space &#60;3"]);
+    assert!(browser.get("/web/tags?q=nope").await.text().contains("No tags found."));
+
+    let (blind, _) = own(&server, "blind", "Adult", &[Permission::ReadSeries]).await;
+    assert_eq!(blind.get("/web/tags").await.status, StatusCode::FORBIDDEN);
+    // Without the series, neither how many there are nor a way to them.
+    let (tagger, _) = own(&server, "tagger", "Adult", &[Permission::ReadTags]).await;
+    let text = tagger.get("/web/tags").await.text();
+    assert_eq!(names(&text).len(), 4);
+    assert!(
+        !text.contains("card-meta") && !text.contains("/web/series?tag="),
+        "{text}"
+    );
+}

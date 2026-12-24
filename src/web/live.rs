@@ -125,6 +125,8 @@ pub enum Part {
     /// `card.html`: covers with their chapters and what is left to read.
     Cards,
     LibraryTabs,
+    /// Every tag, with its series counted.
+    TagList,
     /// The tags to filter on.
     TagChoice,
     /// The persons filtered on.
@@ -150,6 +152,7 @@ impl Part {
                 &[Topic::Series, Topic::Images, Topic::Chapters, Topic::Reads]
             }
             Self::LibraryTabs => &[Topic::Libraries],
+            Self::TagList => &[Topic::Series, Topic::Tags],
             Self::TagChoice => &[Topic::Tags],
             Self::PersonChips => &[Topic::Persons],
             Self::Featured => &[Topic::Series, Topic::Images, Topic::Tags, Topic::Persons],

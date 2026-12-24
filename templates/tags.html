@@ -1,0 +1,19 @@
+<header class="page-header"><h1>{{ lang.t("Tags") }} ({{ count }})</h1></header>
+{% include "live.html" %}
+<div class="page">
+<form class="filters" method="get" action="/web/tags" hx-get="/web/tags" hx-target="#results" hx-swap="innerHTML" hx-push-url="true" hx-trigger="submit, change, keyup changed delay:300ms from:find [name=q]">
+  <label class="search">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+    <input type="search" name="q" value="{{ query }}" placeholder="{{ lang.t("Search a tag") }}" aria-label="{{ lang.t("Search a tag") }}" maxlength="200">
+  </label>
+  <span class="select">
+    <select name="sort" aria-label="{{ lang.t("Sort by") }}">
+      <option value="name"{% if !by_series %} selected{% endif %}>{{ lang.t("Name") }}</option>
+      <option value="series"{% if by_series %} selected{% endif %}>{{ lang.t("Series") }}</option>
+    </select>
+    <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
+  </span>
+  <noscript><button class="button" type="submit">{{ lang.t("Search") }}</button></noscript>
+</form>
+<div id="results" class="tag-cards" aria-live="polite">{{ results|safe }}</div>
+</div>

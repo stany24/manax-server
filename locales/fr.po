@@ -388,3 +388,12 @@ msgstr "Rien lu pour l’instant."
 
 msgid "Show older"
 msgstr "Voir plus anciens"
+
+msgid "Search a tag"
+msgstr "Rechercher une étiquette"
+
+msgid "No tags yet."
+msgstr "Aucune étiquette pour l'instant."
+
+msgid "No tags found."
+msgstr "Aucune étiquette trouvée."

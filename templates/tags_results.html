@@ -1,0 +1,8 @@
+{% if none %}<p class="muted">{{ lang.t("No tags yet.") }}</p>{% else if tags.is_empty() %}<p class="muted">{{ lang.t("No tags found.") }}</p>{% endif %}
+{% for tag in tags %}
+{% if tag.has_series() %}<a class="tag-card" href="/web/series?tag={{ tag.label.id }}">{% else %}<div class="tag-card">{% endif %}
+  <svg class="tag-color" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1" fill="{{ tag.label.color }}"/></svg>
+  <span class="tag-body"><span class="tag-name">{{ tag.label.name }}</span>{% if let Some(count) = tag.series %}<span class="card-meta">{{ count }} {{ lang.plural("series", "series", **count) }}</span>{% endif %}</span>
+  {% if let Some(rating) = tag.age_rating %}<span class="tag-rating">{{ rating }}</span>{% endif %}
+{% if tag.has_series() %}</a>{% else %}</div>{% endif %}
+{% endfor %}

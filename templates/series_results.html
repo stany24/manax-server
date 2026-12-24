@@ -8,4 +8,4 @@
 {% endif %}
 {% if empty %}<p class="muted">{{ lang.t("No series found.") }}</p>{% endif %}
 {% for card in cards %}{% include "card.html" %}{% endfor %}
-{% if let Some(next) = next %}<a class="more" id="more-{{ page }}" href="{{ next }}" hx-get="{{ next }}" hx-trigger="revealed" hx-target="this" hx-swap="outerHTML" hx-push-url="false">{{ lang.t("Load more") }}</a>{% endif %}
+{% if let Some(next) = next %}<a class="more" id="more-{{ page }}" href="{{ next }}" hx-get="{{ next }}" hx-trigger="near" hx-target="this" hx-swap="outerHTML" hx-push-url="false">{{ lang.t("Load more") }}</a>{% endif %}

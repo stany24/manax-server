@@ -346,6 +346,12 @@ msgstr "Les grilles l’ajustent pour remplir leur largeur."
 msgid "Lines of the title"
 msgstr "Lignes du titre"
 
+msgid "Libraries"
+msgstr "Bibliothèques"
+
+msgid "Same search, filters and order for all libraries"
+msgstr "Même recherche, mêmes filtres et même ordre pour toutes les bibliothèques"
+
 msgid "Show the chapter count"
 msgstr "Afficher le nombre de chapitres"
 

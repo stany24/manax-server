@@ -234,37 +234,38 @@ struct ListPage<'a> {
 pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): RawQuery) -> Result<Response, WebError> {
     let (lang, access) = (visit.lang, visit.access.clone());
     access.require(Permission::ReadSeries)?;
-    let listing = Listing::parse(raw.as_deref());
-    let wanted = Wanted {
-        search: listing.search(),
-        order: Order {
-            key: listing.sort,
-            descending: listing.descending,
-        },
-        first: i64::try_from((listing.page - 1).saturating_mul(PAGE_SIZE)).unwrap_or(i64::MAX),
-        count: PAGE_SIZE as i64,
-        ..Wanted::default()
-    };
+    let mut listing = Listing::parse(raw.as_deref());
     let more_target = visit.part.as_deref().is_some_and(|id| id.starts_with("more-"));
-    let (shown, total, libraries, tag_picks, person_picks) = {
-        let listing = listing.clone();
-        state
-            .db
-            .run(move |connection| -> Result<_, ApiError> {
-                let found = access.page(connection, wanted)?;
-                let total = usize::try_from(found.total).unwrap_or(0);
-                let shown = access.cards(connection, &found.ids)?;
-                if more_target {
-                    return Ok((shown, total, Vec::new(), Vec::new(), Vec::new()));
-                }
-                let libraries = access.libraries(connection)?;
-                let tag_picks = named(access.tags(connection)?, &listing.tags);
-                let persons = access.person_names(connection, &listing.persons)?;
-                let person_picks = named(persons.into_iter().collect(), &listing.persons);
-                Ok((shown, total, libraries, tag_picks, person_picks))
-            })
-            .await?
-    };
+    let (listing, shown, total, libraries, tag_picks, person_picks) = state
+        .db
+        .run(move |connection| -> Result<_, ApiError> {
+            let tags = access.tags(connection)?;
+            let persons = access.person_names(connection, &listing.persons)?;
+            // A tag or person that is gone no longer filters: the browser remembers the filters.
+            listing.tags.retain(|id| tags.iter().any(|(tag, _)| tag == id));
+            listing.persons.retain(|id| persons.contains_key(id));
+            let wanted = Wanted {
+                search: listing.search(),
+                order: Order {
+                    key: listing.sort,
+                    descending: listing.descending,
+                },
+                first: i64::try_from((listing.page - 1).saturating_mul(PAGE_SIZE)).unwrap_or(i64::MAX),
+                count: PAGE_SIZE as i64,
+                ..Wanted::default()
+            };
+            let found = access.page(connection, wanted)?;
+            let total = usize::try_from(found.total).unwrap_or(0);
+            let shown = access.cards(connection, &found.ids)?;
+            if more_target {
+                return Ok((listing, shown, total, Vec::new(), Vec::new(), Vec::new()));
+            }
+            let libraries = access.libraries(connection)?;
+            let tag_picks = named(tags, &listing.tags);
+            let person_picks = named(persons.into_iter().collect(), &listing.persons);
+            Ok((listing, shown, total, libraries, tag_picks, person_picks))
+        })
+        .await?;
     let results_alone = visit.part.as_deref() == Some("results");
     let chosen_tags = tag_picks.iter().filter(|tag| tag.checked).count();
     let summary = (listing.page == 1).then(|| Summary {

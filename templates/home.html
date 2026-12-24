@@ -17,7 +17,7 @@
         <h3><a href="/web/series/{{ item.id }}">{{ item.title }}</a></h3>
         {% if !item.tags.is_empty() %}<p class="slide-tags">{% for tag in item.tags %}<span class="tag"><svg class="swatch" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="{{ tag.color }}"/></svg>{{ tag.name }}</span>{% endfor %}</p>{% endif %}
         <p class="slide-description">{{ item.description }}</p>
-        <p class="slide-persons">{{ item.persons }}</p>
+        <p class="slide-persons">{% for person in item.persons %}<a href="/web/persons/{{ person.0 }}">{{ person.1 }}</a>{% if !loop.last %}, {% endif %}{% endfor %}</p>
       </div>
     </article>
     {% endfor %}

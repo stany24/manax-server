@@ -1012,6 +1012,15 @@ a.poster-card:focus-visible .cover {
   line-height: 36px;
 }
 
+.slide-persons a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.slide-persons a:hover {
+  color: var(--accent);
+}
+
 .slide-controls {
   position: absolute;
   right: var(--page-padding);

@@ -32,7 +32,7 @@ use crate::schema::{
     user_ranks, volumes,
 };
 use crate::serie::search::{self, Page, RoleCredits, Wanted};
-use crate::serie::{load_series, person_name};
+use crate::serie::{load_persons, load_series, person_name};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_libraries, visible_serie_ids, visible_tags};
 
@@ -104,6 +104,17 @@ pub struct Credit {
     pub person_id: i64,
     pub name: String,
     pub role: String,
+}
+
+/// A person with what they made.
+pub struct Person {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    /// The roles they have in the series below, by name.
+    pub roles: Vec<(i64, String)>,
+    /// The series the user may see with a credit of theirs, by title, and the roles they have in each.
+    pub series: Vec<(Card, Vec<i64>)>,
 }
 
 /// How far the user is in a chapter.
@@ -806,6 +817,58 @@ impl Access {
             .into_iter()
             .map(|(id, first, last, pseudonym)| (id, person_name(&first, &last, &pseudonym)))
             .collect())
+    }
+
+    /// The names of every person, credited or not, by name.
+    pub fn persons(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<(i64, String)>> {
+        if !self.holds(Permission::ReadPersons) {
+            return Ok(Vec::new());
+        }
+        let found: Vec<(i64, String, String, String)> = persons::table
+            .select((persons::id, persons::first_name, persons::last_name, persons::pseudonym))
+            .load(connection)?;
+        let mut named: Vec<(i64, String)> = found
+            .into_iter()
+            .map(|(id, first, last, pseudonym)| (id, person_name(&first, &last, &pseudonym)))
+            .collect();
+        named.sort_by_cached_key(|(id, name)| (name.to_lowercase(), *id));
+        Ok(named)
+    }
+
+    /// One person; `None` when there is no such person for the user. Without the series, none is named, nor a role.
+    pub fn person(&self, connection: &mut SqliteConnection, id: i64) -> ApiResult<Option<Person>> {
+        if !self.holds(Permission::ReadPersons) {
+            return Ok(None);
+        }
+        let Some(person) = load_persons(connection, self.visibility(), Some(&[id]))?.pop() else {
+            return Ok(None);
+        };
+        let mut credits: HashMap<i64, Vec<i64>> = HashMap::new();
+        for credit in &person.series {
+            credits.entry(credit.serie_id).or_default().push(credit.person_role_id);
+        }
+        let mut series: Vec<(Card, Vec<i64>)> = self
+            .cards(connection, &person.serie_ids)?
+            .into_iter()
+            .map(|card| {
+                let roles = credits.remove(&card.id).unwrap_or_default();
+                (card, roles)
+            })
+            .collect();
+        series.sort_by_cached_key(|(card, _)| (card.title.to_lowercase(), card.id));
+        let held: HashSet<i64> = series.iter().flat_map(|(_, roles)| roles.iter().copied()).collect();
+        let mut roles: Vec<(i64, String)> = person_roles::table
+            .filter(person_roles::id.eq_any(held))
+            .select((person_roles::id, person_roles::name))
+            .load(connection)?;
+        roles.sort_by_cached_key(|(id, name)| (name.to_lowercase(), *id));
+        Ok(Some(Person {
+            id,
+            name: person_name(&person.first_name, &person.last_name, &person.pseudonym),
+            description: person.description,
+            roles,
+            series,
+        }))
     }
 
     /// Who made the serie, and as what.

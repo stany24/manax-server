@@ -628,7 +628,8 @@ input[type="number"]:focus,
   background: var(--control);
 }
 
-.pill:has(:checked) {
+.pill:has(:checked),
+.pill[aria-current] {
   border-color: transparent;
   background: var(--accent-soft);
   color: var(--accent-soft-text);
@@ -1643,6 +1644,64 @@ a.tag-card:hover {
   line-height: 20px;
 }
 
+/* ---- the people ---- */
+
+.person-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(130px, 100%), 1fr));
+  gap: 18px 14px;
+}
+
+.person-cards .cover img {
+  aspect-ratio: 3 / 4;
+}
+
+.person {
+  display: flex;
+  align-items: flex-start;
+  gap: 28px;
+}
+
+.person img {
+  flex: none;
+  width: 180px;
+  height: 240px;
+  object-fit: cover;
+  border-radius: var(--radius-large);
+  background: var(--control);
+}
+
+.person > div {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.person h1 {
+  font-size: var(--text-title);
+  line-height: 1.2;
+  letter-spacing: -0.8px;
+  overflow-wrap: anywhere;
+}
+
+.person-description {
+  max-width: 860px;
+  color: var(--secondary);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.roles .pill {
+  text-decoration: none;
+}
+
 /* ---- the user's ranks: the client's tier list ---- */
 
 .tiers {
@@ -2146,6 +2205,20 @@ a.tag-card:hover {
   .panels {
     padding-right: 12px;
     padding-left: 12px;
+  }
+
+  .person {
+    gap: 12px;
+  }
+
+  .person img {
+    width: 100px;
+    height: 133px;
+  }
+
+  .person h1 {
+    font-size: var(--text-section);
+    letter-spacing: 0;
   }
 
   .chapters li {

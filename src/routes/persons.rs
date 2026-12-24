@@ -273,6 +273,10 @@ async fn poster(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    person_poster(state, caller, id, headers).await
+}
+
+pub(crate) async fn person_poster(state: AppState, caller: Caller, id: i64, headers: HeaderMap) -> ApiResult<Response> {
     caller.allow(&state.features, Permission::ReadPersons)?;
     state.db.run(move |connection| find(connection, id).map(|_| ())).await?;
     let path = DataFile::PersonPoster(id).path(&state.config.data_dir);

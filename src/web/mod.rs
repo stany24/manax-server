@@ -16,6 +16,7 @@ mod language;
 mod live;
 mod login;
 mod pages;
+mod persons;
 mod push;
 mod ranks;
 mod reader;
@@ -71,6 +72,8 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/history/clear", post(history::clear))
         .route("/web/history/{serie_id}/remove", post(history::remove))
         .route("/web/tags", get(tags::page))
+        .route("/web/persons", get(persons::list))
+        .route("/web/persons/{id}", get(persons::person))
         .route("/web/categories", get(categories::page))
         .route("/web/ranks", get(ranks::page))
         .route("/web/stats", get(stats::page))
@@ -83,6 +86,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
     let files = Router::new()
         .route("/web/series/{id}/poster", get(series::poster))
         .route("/web/series/{id}/banner", get(series::banner))
+        .route("/web/persons/{id}/poster", get(persons::poster))
         .route("/web/chapters/{id}/layout", get(reader::layout))
         .route("/web/chapters/{id}/pages/{number}", get(reader::page))
         .route("/web/chapters/{id}/progress", post(reader::progress))

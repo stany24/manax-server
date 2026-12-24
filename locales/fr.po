@@ -397,3 +397,15 @@ msgstr "Aucune étiquette pour l'instant."
 
 msgid "No tags found."
 msgstr "Aucune étiquette trouvée."
+
+msgid "No people yet."
+msgstr "Aucune personne pour l’instant."
+
+msgid "No description."
+msgstr "Aucune description."
+
+msgid "All roles"
+msgstr "Tous les rôles"
+
+msgid "No related series."
+msgstr "Aucune série liée."

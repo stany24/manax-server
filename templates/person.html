@@ -1,0 +1,27 @@
+{% include "live.html" %}
+<div class="page">
+<article class="person">
+  <img src="/web/persons/{{ id }}/poster" alt="" width="180" height="240">
+  <div>
+    <h1>{{ name }}</h1>
+    <p class="person-description">{% if description.is_empty() %}{{ lang.t("No description.") }}{% else %}{{ description }}{% endif %}</p>
+  </div>
+</article>
+{% if let Some(series) = series %}
+<section>
+  <h2>{{ lang.t("Related series") }}</h2>
+  {% if !roles.is_empty() %}
+  <nav class="roles" aria-label="{{ lang.t("Related series") }}" hx-swap="innerHTML show:none">
+    {% for role in roles %}<a class="pill" href="{{ role.href }}"{% if role.selected %} aria-current="page"{% endif %}>{{ role.name }}</a>{% endfor %}
+  </nav>
+  {% endif %}
+  {% if series.is_empty() %}
+  <p class="muted">{{ lang.t("No related series.") }}</p>
+  {% else %}
+  <div class="grid">
+    {% for card in series %}{% include "card.html" %}{% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+</div>

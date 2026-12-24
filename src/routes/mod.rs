@@ -4,7 +4,7 @@ mod backup;
 pub(crate) mod chapters;
 mod features;
 mod filesystem;
-mod history;
+pub(crate) mod history;
 mod issues;
 mod libraries;
 mod limits;

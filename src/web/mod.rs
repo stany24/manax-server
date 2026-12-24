@@ -10,6 +10,7 @@
 
 mod assets;
 mod categories;
+mod history;
 pub mod lang;
 mod language;
 mod live;
@@ -65,6 +66,9 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/chapters/{id}/mark-read", post(reader::mark_read))
         .route("/web/chapters/{id}/mark-unread", post(reader::mark_unread))
         .route("/web/chapters/{id}/mark-before", post(reader::mark_before))
+        .route("/web/history", get(history::page))
+        .route("/web/history/clear", post(history::clear))
+        .route("/web/history/{serie_id}/remove", post(history::remove))
         .route("/web/categories", get(categories::page))
         .route("/web/ranks", get(ranks::page))
         .route("/web/stats", get(stats::page))

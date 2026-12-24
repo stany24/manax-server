@@ -225,6 +225,25 @@
     }
   }
 
+  // ---- the history ---------------------------------------------------------------------------------------------
+
+  // Its days and times come in UTC: written again in the time zone of the browser, a day over its first entry only.
+  function showLocalTimes() {
+    const two = (number) => String(number).padStart(2, '0');
+    let above = null;
+    for (const entry of document.querySelectorAll('[data-read]')) {
+      const date = new Date(entry.dataset.read);
+      const [year, month, day] = [date.getFullYear(), two(date.getMonth() + 1), two(date.getDate())];
+      // As `Lang::date`.
+      const text = document.documentElement.lang === 'fr' ? `${day}/${month}/${year}` : `${year}-${month}-${day}`;
+      const heading = entry.querySelector('.day');
+      heading.textContent = text;
+      heading.hidden = text === above;
+      above = text;
+      entry.querySelector('time').textContent = `${two(date.getHours())}:${two(date.getMinutes())}`;
+    }
+  }
+
   // ---- menus -------------------------------------------------------------------------------------------------
 
   function closeMenus(except) {
@@ -301,6 +320,7 @@
   function scan() {
     markSection();
     fillSettings();
+    showLocalTimes();
     const root = document.querySelector('[data-featured]');
     if (turning && turning.root !== root) {
       turning.stop();

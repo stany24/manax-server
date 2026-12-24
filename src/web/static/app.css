@@ -1483,6 +1483,101 @@ a.poster-card:focus-visible .cover {
   font-size: var(--text-small);
 }
 
+/* ---- the history ---- */
+
+.header-action {
+  margin-left: auto;
+}
+
+.header-action .panel {
+  right: 0;
+  left: auto;
+}
+
+.panel.confirm {
+  gap: 12px;
+  width: min(320px, 100vw - 2 * var(--page-padding));
+  padding: 14px;
+}
+
+.day {
+  padding: 16px 0 6px;
+  font: 600 var(--text)/1.3 "Inter", system-ui, sans-serif;
+}
+
+.history > li:first-child .day {
+  padding-top: 0;
+}
+
+.history-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 76px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.history-row:hover {
+  background: var(--surface);
+}
+
+.history-row img {
+  flex: none;
+  width: 40px;
+  height: 60px;
+  object-fit: cover;
+  border-radius: var(--radius-small);
+  background: var(--control);
+}
+
+.history-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--foreground);
+  text-decoration: none;
+}
+
+.history-name .card-title {
+  font-weight: 600;
+}
+
+.history-name .card-meta {
+  display: block;
+}
+
+/* The whole row opens the chapter; its button is over this. */
+.history-name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.history-name:focus-visible {
+  outline: none;
+}
+
+.history-name:focus-visible::after {
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-small);
+}
+
+.history-row time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-row .button {
+  position: relative;
+  flex: none;
+}
+
+.older {
+  padding: 16px;
+  text-align: center;
+}
+
 /* ---- the user's ranks: the client's tier list ---- */
 
 .tiers {

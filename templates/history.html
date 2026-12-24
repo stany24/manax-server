@@ -1,0 +1,19 @@
+<header class="page-header"><h1>{{ lang.t("History") }}</h1>
+{% if rows.editable && !rows.entries.is_empty() %}
+<details class="drop header-action">
+  <summary class="button">{{ lang.t("Clear history") }}</summary>
+  <div class="panel confirm">
+    <p>{{ lang.t("Every series leaves your history. Your reads and reading time are kept.") }}</p>
+    <button type="button" class="button primary" hx-post="/web/history/clear" hx-target="#content" hx-push-url="false">{{ lang.t("Clear") }}</button>
+  </div>
+</details>
+{% endif %}
+</header>
+{% include "live.html" %}
+<div class="page">
+{% if rows.entries.is_empty() %}
+<p class="muted">{{ lang.t("Nothing read yet.") }}</p>
+{% else %}
+<ul class="history">{{ rows|safe }}</ul>
+{% endif %}
+</div>

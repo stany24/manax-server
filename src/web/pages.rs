@@ -1,5 +1,7 @@
 //! The home page: what was added last, where the user left off, and what changed last.
 
+use std::collections::HashSet;
+
 use askama::Template;
 use axum::extract::State;
 use axum::response::Response;
@@ -30,8 +32,8 @@ struct Featured {
     title: String,
     description: String,
     tags: Vec<TagLabel>,
-    /// The names of its credits, once each.
-    persons: String,
+    /// Those it credits, once each.
+    persons: Vec<(i64, String)>,
 }
 
 struct Reading {
@@ -123,7 +125,7 @@ fn first_by(connection: &mut SqliteConnection, access: &Access, key: OrderKey, c
     Ok(access.page(connection, wanted)?.ids)
 }
 
-/// The series added last, newest first, with their tags and the names of their credits.
+/// The series added last, newest first, with their tags and the persons they credit.
 fn featured(connection: &mut SqliteConnection, access: &Access) -> QueryResult<Vec<Featured>> {
     let ids = first_by(connection, access, OrderKey::Created, FEATURED)?;
     let series = access.series(connection, &ids)?;
@@ -136,18 +138,20 @@ fn featured(connection: &mut SqliteConnection, access: &Access) -> QueryResult<V
     Ok(series
         .into_iter()
         .map(|serie| {
-            let mut names: Vec<&str> = Vec::new();
-            for name in serie.persons.iter().filter_map(|credit| known.get(&credit.person_id)) {
-                if !names.contains(&name.as_str()) {
-                    names.push(name);
-                }
-            }
+            let mut seen = HashSet::new();
+            let persons = serie
+                .persons
+                .iter()
+                .map(|credit| credit.person_id)
+                .filter(|id| seen.insert(*id))
+                .filter_map(|id| Some((id, known.get(&id)?.clone())))
+                .collect();
             Featured {
                 id: serie.id,
                 title: serie.title,
                 description: serie.description,
                 tags: tags.remove(&serie.id).unwrap_or_default(),
-                persons: names.join(", "),
+                persons,
             }
         })
         .collect())

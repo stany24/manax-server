@@ -2701,3 +2701,40 @@ async fn the_people_have_a_page_each_with_their_series_by_role() {
     assert_eq!(browser.get("/web/persons").await.status, StatusCode::FORBIDDEN);
     assert!(!browser.get("/web").await.text().contains(r#"href="/web/persons""#));
 }
+
+#[tokio::test]
+async fn the_people_of_the_newly_added_series_lead_to_their_page() {
+    let server = Server::with_web().await;
+    let serie = server.add_serie("Moon", None).await;
+    let (author, countess) = server.add_credit("Lovelace", "Countess", "author", &[serie]).await;
+    let (_, byron) = server.add_credit("Byron", "", "author", &[serie]).await;
+    // A second role names them once.
+    server
+        .insert_returning_id(move |c| {
+            use manax_server::schema::{person_roles, serie_persons};
+            let other: i64 = person_roles::table
+                .filter(person_roles::id.ne(author))
+                .select(person_roles::id)
+                .first(c)?;
+            diesel::insert_into(serie_persons::table)
+                .values((
+                    serie_persons::serie_id.eq(serie),
+                    serie_persons::person_id.eq(countess),
+                    serie_persons::person_role_id.eq(other),
+                ))
+                .execute(c)?;
+            Ok(0)
+        })
+        .await;
+    let (browser, _) = reader(&server, "ada", "Adult").await;
+    let line = |page: &str| {
+        let line = page.split(r#"<p class="slide-persons">"#).nth(1).unwrap();
+        line.split("</p>").next().unwrap().to_owned()
+    };
+    assert_eq!(
+        line(&browser.get("/web").await.text()),
+        format!(r#"<a href="/web/persons/{countess}">Countess</a>, <a href="/web/persons/{byron}">Ada Byron</a>"#)
+    );
+    let (bare, _) = own(&server, "bare", "Adult", &[Permission::ReadSeries]).await;
+    assert_eq!(line(&bare.get("/web").await.text()), "");
+}

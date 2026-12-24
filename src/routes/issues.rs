@@ -19,6 +19,7 @@ use manax_library::dto::permission::Permission;
 use manax_library::notification::Notification;
 
 use crate::auth::Caller;
+use crate::db::Connection;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
 use crate::schema::{
@@ -250,20 +251,19 @@ async fn reported_series(State(state): State<AppState>, caller: Caller) -> ApiRe
 )]
 async fn chapter_types(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<IssueReportedTypeDto>>> {
     read_access(&caller, &state, FeatureType::ReportedIssues)?;
-    let rows: Vec<(i64, String)> = state
-        .db
-        .run(|connection| -> ApiResult<_> {
-            Ok(reported_chapter_issue_types::table
-                .order(reported_chapter_issue_types::id)
-                .select((reported_chapter_issue_types::id, reported_chapter_issue_types::name))
-                .load(connection)?)
-        })
-        .await?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|(id, name)| IssueReportedTypeDto { id, name })
-            .collect(),
-    ))
+    Ok(Json(state.db.run(chapter_problems).await?))
+}
+
+/// The problems a user may report on a chapter, for the API and the web UI alike.
+pub(crate) fn chapter_problems(connection: &mut Connection) -> ApiResult<Vec<IssueReportedTypeDto>> {
+    let rows: Vec<(i64, String)> = reported_chapter_issue_types::table
+        .order(reported_chapter_issue_types::id)
+        .select((reported_chapter_issue_types::id, reported_chapter_issue_types::name))
+        .load(connection)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name)| IssueReportedTypeDto { id, name })
+        .collect())
 }
 
 #[utoipa::path(
@@ -310,11 +310,28 @@ async fn report_chapter(
     caller: Caller,
     Json(wanted): Json<IssueChapterReportedCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
+    let id = report_on_chapter(&state, &caller, wanted).await?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::LOCATION, "/api/issues/chapters/reported")],
+        Json(id),
+    ))
+}
+
+/// Stores the report of a chapter and tells who reads the issues, for the API and the web UI alike. Returns its id. 403
+/// without `WriteIssues`, 404 for a chapter hidden from the caller or a type that does not exist, 409 when the caller
+/// reported this problem on this chapter already.
+pub(crate) async fn report_on_chapter(
+    state: &AppState,
+    caller: &Caller,
+    wanted: IssueChapterReportedCreateDto,
+) -> ApiResult<i64> {
     // Not `Action::ReportIssue`, the client's rule: it also needs `ReadAllIssues`, to list the problem types.
     caller.allow(&state.features, Permission::WriteIssues)?;
     state.features.require(FeatureType::ReportedIssues)?;
     let visibility = caller.visibility;
     let user_id = caller.user_id();
+    let reporter = caller.log_name();
     state
         .change(
             move |connection| {
@@ -359,7 +376,7 @@ async fn report_chapter(
                 let id = issue.id;
                 tracing::info!(
                     "{} reported problem {} on chapter {} (issue {id})",
-                    caller.log_name(),
+                    reporter,
                     issue.problem_id,
                     issue.chapter_id
                 );
@@ -371,11 +388,7 @@ async fn report_chapter(
                     },
                     Notification::ReportedChapterIssueCreated(issue),
                 );
-                (
-                    StatusCode::CREATED,
-                    [(header::LOCATION, "/api/issues/chapters/reported".to_owned())],
-                    Json(id),
-                )
+                id
             },
         )
         .await

@@ -165,6 +165,7 @@ fn seed_issue_types(connection: &mut SqliteConnection) -> QueryResult<()> {
                 reported_chapter_issue_types::name.eq("Missing pages"),
                 reported_chapter_issue_types::name.eq("Wrong order"),
                 reported_chapter_issue_types::name.eq("Bad quality"),
+                reported_chapter_issue_types::name.eq("Previous chapter's pages"),
             ])
             .execute(connection)?;
     }

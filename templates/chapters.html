@@ -22,13 +22,19 @@
       <a class="chapter-name" href="/web/chapters/{{ chapter.id }}"><span class="chapter-number">{{ lang.t("Ch.") }} {{ chapter.number }}</span>{% if let Some(name) = chapter.title %} <span class="chapter-title">{{ name }}</span>{% endif %}</a>
       {% if let Some(ReadState::Started(page)) = chapter.state %}<span class="chapter-pages started">{{ lang.t("p.") }} {{ page }} / {{ chapter.pages }}</span>{% else %}<span class="chapter-pages">{{ chapter.pages }} {{ lang.t("p.") }}</span>{% endif %}
       <span class="chapter-date">{{ chapter.added }}</span>
-      {% if list.marks %}
+      {% if list.marks || list.reports %}
       <details class="drop row-menu">
         <summary aria-label="{{ lang.t("More actions") }}"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary>
         <div class="panel">
+          {% if list.marks %}
           <button type="button" class="option" hx-post="/web/chapters/{{ chapter.id }}/mark-read" hx-target="#chapters" hx-swap="outerHTML show:none" hx-push-url="false">{{ lang.t("Mark as read") }}</button>
           <button type="button" class="option" hx-post="/web/chapters/{{ chapter.id }}/mark-unread" hx-target="#chapters" hx-swap="outerHTML show:none" hx-push-url="false">{{ lang.t("Mark as unread") }}</button>
           {% if chapter.follows %}<button type="button" class="option" hx-post="/web/chapters/{{ chapter.id }}/mark-before" hx-target="#chapters" hx-swap="outerHTML show:none" hx-push-url="false">{{ lang.t("Read up to here") }}</button>{% endif %}
+          {% endif %}
+          {% if list.reports %}
+          <button type="button" class="option" hx-get="/web/chapters/{{ chapter.id }}/report" hx-target="next .report" hx-swap="innerHTML show:none" hx-push-url="false">{{ lang.t("Report an issue…") }}</button>
+          <div class="report" aria-live="polite"></div>
+          {% endif %}
         </div>
       </details>
       {% endif %}

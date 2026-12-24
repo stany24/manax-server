@@ -1685,6 +1685,94 @@ async fn chapters_are_marked_read_unread_and_read_up_to_here_in_place() {
     assert_eq!(server.stored_read(two, user).await, None);
 }
 
+#[tokio::test]
+async fn an_issue_with_a_chapter_is_reported_from_its_menu() {
+    let server = Server::with_web().await;
+    let owner = server.sign_in("owner", PASSWORD).await.access_token;
+    let permissions = [
+        Permission::ReadSeries,
+        Permission::ReadChapters,
+        Permission::ReadAllIssues,
+        Permission::WriteIssues,
+    ];
+    let (browser, user) = own(&server, "ada", "Everyone", &permissions).await;
+    // May report by the API, but not list the problems: as in the client, nothing is offered.
+    let (blind, _) = own(
+        &server,
+        "blind",
+        "Everyone",
+        &[
+            Permission::ReadSeries,
+            Permission::ReadChapters,
+            Permission::WriteIssues,
+        ],
+    )
+    .await;
+    let serie = server.add_serie("Moon", None).await;
+    let chapter = server.add_pages(serie, 1, 3).await;
+    let hidden_serie = server.add_serie("Hidden", Some("Adult")).await;
+    let hidden = server.add_pages(hidden_serie, 1, 3).await;
+    let page = format!("/web/series/{serie}");
+    let report = format!("/web/chapters/{chapter}/report");
+    let offered = format!(r#"hx-get="{report}""#);
+
+    set_feature(&server, FeatureType::ReportedIssues, false);
+    assert!(!browser.get(&page).await.text().contains(&offered));
+    assert_eq!(browser.get(&report).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        browser.post(&format!("{report}/1"), &[]).await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    set_feature(&server, FeatureType::ReportedIssues, true);
+    assert!(!blind.get(&page).await.text().contains(&offered));
+    assert_eq!(blind.get(&report).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        blind.post(&format!("{report}/1"), &[]).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let list = browser.get(&page).await.text();
+    assert!(list.contains(&offered), "{list}");
+    assert!(!list.contains("mark-read"), "the marks need their own permission");
+
+    let types = server.issues(&owner, "chapters/reported/types").await;
+    let problems = browser.get(&report).await.text();
+    assert!(!problems.contains("<html"), "{problems}");
+    for problem in &types {
+        // As the template escapes it.
+        let name = problem["name"].as_str().unwrap().replace('\'', "&#39;");
+        assert!(problems.contains(&name), "{problems}");
+        assert!(
+            problems.contains(&format!(r#"hx-post="{report}/{}""#, problem["id"])),
+            "{problems}"
+        );
+    }
+
+    let problem = types[0]["id"].as_i64().unwrap();
+    let sent = browser.post(&format!("{report}/{problem}"), &[]).await;
+    assert_eq!(sent.status, StatusCode::OK);
+    assert!(sent.text().contains("Issue reported."), "{}", sent.text());
+    let again = browser.post(&format!("{report}/{problem}"), &[]).await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert!(again.text().contains("You already reported this problem."));
+    for missing in [
+        format!("/web/chapters/{hidden}/report/{problem}"),
+        format!("{report}/999"),
+    ] {
+        assert_eq!(
+            browser.post(&missing, &[]).await.status,
+            StatusCode::NOT_FOUND,
+            "{missing}"
+        );
+    }
+
+    let reported = server.issues(&owner, "chapters/reported").await;
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0]["chapterId"], chapter);
+    assert_eq!(reported[0]["problemId"], problem);
+    assert_eq!(reported[0]["userId"], user);
+}
+
 // Live updates: `/web/push`, the push channel of the pages. The script that turns the events into refreshes has no
 // browser test harness here; what the server must give it is tested.
 

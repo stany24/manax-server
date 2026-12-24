@@ -5,7 +5,7 @@ pub(crate) mod chapters;
 mod features;
 mod filesystem;
 pub(crate) mod history;
-mod issues;
+pub(crate) mod issues;
 mod libraries;
 mod limits;
 pub(crate) mod notifications;

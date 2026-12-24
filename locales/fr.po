@@ -298,6 +298,21 @@ msgstr "Tout lu"
 msgid "{} of {} read"
 msgstr "{} sur {} lus"
 
+msgid "Report an issue…"
+msgstr "Signaler un problème…"
+
+msgid "Report an issue with this chapter"
+msgstr "Signaler un problème avec ce chapitre"
+
+msgid "Reporting issues helps the admins fix them."
+msgstr "Signaler les problèmes aide les admins à les résoudre."
+
+msgid "Issue reported."
+msgstr "Problème signalé."
+
+msgid "You already reported this problem."
+msgstr "Vous avez déjà signalé ce problème."
+
 msgid "More actions"
 msgstr "Plus d’actions"
 

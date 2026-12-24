@@ -244,6 +244,34 @@
     }
   }
 
+  // ---- the next page of a list ---------------------------------------------------------------------------------
+
+  // Asked for when its end is this many rows below the screen, as `ROW_MARGIN` in the client. htmx's own `revealed`
+  // waits for the end itself to be on screen.
+  const ROW_MARGIN = 2;
+  let ends = null;
+
+  function watchEnd() {
+    ends?.disconnect();
+    ends = null;
+    const end = document.querySelector('.more[hx-trigger="near"]');
+    const card = end?.parentElement.querySelector('.poster-card');
+    if (!card) return;
+    const row = card.offsetHeight + (parseFloat(getComputedStyle(end.parentElement).rowGap) || 0);
+    ends = new IntersectionObserver(
+      (entries, observer) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        end.dispatchEvent(new CustomEvent('near'));
+      },
+      { rootMargin: `0px 0px ${Math.ceil(ROW_MARGIN * row)}px 0px` },
+    );
+    ends.observe(end);
+  }
+
+  // The height of a row follows the width of the page.
+  window.addEventListener('resize', watchEnd);
+
   // ---- menus -------------------------------------------------------------------------------------------------
 
   function closeMenus(except) {
@@ -321,6 +349,7 @@
     markSection();
     fillSettings();
     showLocalTimes();
+    watchEnd();
     const root = document.querySelector('[data-featured]');
     if (turning && turning.root !== root) {
       turning.stop();

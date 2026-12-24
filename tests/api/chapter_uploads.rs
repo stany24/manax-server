@@ -177,3 +177,80 @@ async fn chapters_being_written_leave_the_database_to_the_other_requests() {
         .json();
     assert!(left.is_empty());
 }
+
+/// Puts a folder where the file of the chapter goes, so that it can be written but not put in place.
+fn block(file: &std::path::Path) {
+    let _ = std::fs::remove_file(file);
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+}
+
+#[tokio::test]
+async fn a_chapter_whose_file_cannot_be_put_in_place_is_not_added() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    let folder = server.save_point.join(serie.to_string());
+    let fields = [("SerieId", serie.to_string()), ("Number", "1".to_owned())];
+    block(&folder.join("1.cbz"));
+
+    let refused = post_chapter(&server, "/api/chapters", &token, &fields, 1).await;
+    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let chapters = server.call(Method::GET, "/api/chapters", Some(&token), None).await;
+    assert!(chapters.json::<Vec<i64>>().is_empty());
+    assert!(!folder.join("1.cbz.tmp").exists());
+
+    // Nothing is left that would refuse it the next time.
+    std::fs::remove_dir_all(folder.join("1.cbz")).unwrap();
+    let added = post_chapter(&server, "/api/chapters", &token, &fields, 1).await;
+    assert_eq!(added.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn a_replacement_whose_file_cannot_be_put_in_place_changes_nothing() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    let folder = server.save_point.join(serie.to_string());
+    std::fs::create_dir_all(&folder).unwrap();
+    let fields = [("SerieId", serie.to_string()), ("Number", "1".to_owned())];
+    let added = post_chapter(&server, "/api/chapters", &token, &fields, 2).await;
+    assert_eq!(added.status, StatusCode::CREATED);
+    let before = chapter_with_pages(&server, serie, 2).await;
+    block(&folder.join("1.cbz"));
+
+    let refused = post_chapter(&server, "/api/chapters/replacements", &token, &fields, 3).await;
+    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(chapter_with_pages(&server, serie, 2).await, before);
+    assert!(!folder.join("1.cbz.tmp").exists());
+}
+
+#[tokio::test]
+async fn a_replacement_the_database_does_not_take_keeps_the_file() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    let folder = server.save_point.join(serie.to_string());
+    std::fs::create_dir_all(&folder).unwrap();
+    let fields = [("SerieId", serie.to_string()), ("Number", "1".to_owned())];
+    let added = post_chapter(&server, "/api/chapters", &token, &fields, 2).await;
+    assert_eq!(added.status, StatusCode::CREATED);
+    let before = std::fs::read(folder.join("1.cbz")).unwrap();
+    server
+        .db
+        .run(|c| {
+            diesel::sql_query("CREATE TRIGGER refuse BEFORE UPDATE ON chapters BEGIN SELECT RAISE(ABORT, 'no'); END")
+                .execute(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+
+    let refused = post_chapter(&server, "/api/chapters/replacements", &token, &fields, 3).await;
+    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        std::fs::read(folder.join("1.cbz")).unwrap() == before,
+        "the file was replaced"
+    );
+    chapter_with_pages(&server, serie, 2).await;
+    assert!(!folder.join("1.cbz.tmp").exists());
+}

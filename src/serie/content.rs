@@ -269,19 +269,22 @@ pub(crate) async fn replace_chapter(
         let replaced = state
             .db
             .run(move |connection| -> ApiResult<Chapter> {
-                // The previous file survives until here, the new one being complete.
-                staged.commit().map_err(|error| unstored(serie_id, number, error))?;
                 let now = Utc::now();
-                Ok(diesel::update(chapters::table.find(chapter_id))
-                    .set((
-                        chapters::title.eq(chapter.title),
-                        chapters::number_of_pages.eq(pages),
-                        chapters::min_page_width.eq(i64::from(width)),
-                        chapters::creation.eq(not_later(chapter.creation, now).unwrap_or(creation)),
-                        chapters::last_modification.eq(not_later(chapter.last_modification, now).unwrap_or(now)),
-                    ))
-                    .returning(Chapter::as_returning())
-                    .get_result::<Chapter>(connection)?)
+                // The file goes in place last, the row being undone if it cannot: the previous one survives until then.
+                connection.immediate_transaction(|connection| -> ApiResult<Chapter> {
+                    let replaced = diesel::update(chapters::table.find(chapter_id))
+                        .set((
+                            chapters::title.eq(chapter.title),
+                            chapters::number_of_pages.eq(pages),
+                            chapters::min_page_width.eq(i64::from(width)),
+                            chapters::creation.eq(not_later(chapter.creation, now).unwrap_or(creation)),
+                            chapters::last_modification.eq(not_later(chapter.last_modification, now).unwrap_or(now)),
+                        ))
+                        .returning(Chapter::as_returning())
+                        .get_result::<Chapter>(connection)?;
+                    staged.commit().map_err(|error| unstored(serie_id, number, error))?;
+                    Ok(replaced)
+                })
             })
             .await?;
         drop(serie);

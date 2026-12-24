@@ -303,3 +303,28 @@ fn hash(token: &str) -> String {
         .map(|byte| format!("{byte:02X}"))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_access_token_is_refused_once_expired() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = TokenStore::new(Arc::new(Settings::load(dir.path()).unwrap()));
+        let add = |token: &str, expiry| {
+            let access = AccessToken {
+                user_id: 1,
+                session_id: 1,
+                username: "owner".to_owned(),
+                permissions: Arc::default(),
+                expiry,
+            };
+            store.access.write().unwrap().insert(token.to_owned(), access);
+        };
+        add("valid", Utc::now() + Duration::minutes(1));
+        add("expired", Utc::now() - Duration::milliseconds(1));
+        assert!(store.validate("valid").is_some());
+        assert!(store.validate("expired").is_none());
+    }
+}

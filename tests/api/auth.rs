@@ -10,6 +10,7 @@ use manax_server::auth::lockout;
 use manax_server::auth::lockout::AttemptKind;
 use manax_server::db::DbError;
 use manax_server::schema::login_attempts;
+use manax_server::schema::sessions;
 use manax_server::schema::users;
 use serde_json::Value;
 use serde_json::json;
@@ -467,4 +468,47 @@ async fn guesses_sent_at_once_are_locked_out_as_well() {
         .filter(|status| **status == StatusCode::TOO_MANY_REQUESTS)
         .count();
     assert_eq!((refused, locked), (6, 14), "{statuses:?}");
+}
+
+#[tokio::test]
+async fn an_access_token_lasts_half_an_hour() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let left = server.state.tokens.validate(&token).unwrap().expiry - chrono::Utc::now();
+    assert!(left <= chrono::TimeDelta::minutes(30) && left > chrono::TimeDelta::minutes(29));
+}
+
+async fn set_expiry(server: &Server, expiry: chrono::DateTime<chrono::Utc>) {
+    let change = move |c: &mut manax_server::db::Connection| {
+        diesel::update(sessions::table)
+            .set(sessions::expiry.eq(expiry))
+            .execute(c)
+            .map_err(DbError::from)
+    };
+    server.db.run(change).await.unwrap();
+}
+
+async fn expiries(server: &Server) -> Vec<chrono::DateTime<chrono::Utc>> {
+    let load =
+        |c: &mut manax_server::db::Connection| sessions::table.select(sessions::expiry).load(c).map_err(DbError::from);
+    server.db.run(load).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_session_unused_past_its_idle_time_ends_and_a_refresh_extends_it() {
+    let server = Server::start().await;
+    let idle = server.state.limits.current().refresh_idle_days;
+    let first = server.sign_in("owner", PASSWORD).await;
+
+    set_expiry(&server, chrono::Utc::now() + chrono::TimeDelta::minutes(1)).await;
+    let second: UserLoginResultDto = server.refresh("/api/auth/refresh", &first.refresh_token).await.json();
+    let extended = expiries(&server).await[0] - chrono::Utc::now();
+    assert!(extended > chrono::TimeDelta::days(i64::from(idle) - 1), "{extended}");
+
+    set_expiry(&server, chrono::Utc::now() - chrono::TimeDelta::seconds(1)).await;
+    server
+        .refresh("/api/auth/refresh", &second.refresh_token)
+        .await
+        .assert_refused(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken);
+    assert!(expiries(&server).await.is_empty());
 }

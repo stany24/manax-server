@@ -2054,14 +2054,14 @@ a.tag-card:hover {
   position: fixed;
   inset: 0;
   z-index: 10;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template: "bar controls" auto "stage stage" minmax(0, 1fr) / minmax(0, 1fr) auto;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   background: var(--background);
 }
 
-.reader-bar {
-  flex: none;
+.reader-bar,
+.reader-controls {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2070,7 +2070,28 @@ a.tag-card:hover {
   border-bottom: 1px solid var(--border);
 }
 
-.reader.bare .reader-bar {
+.reader-bar {
+  grid-area: bar;
+}
+
+.reader-controls {
+  grid-area: controls;
+  padding-left: 0;
+}
+
+.reader-turns {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* For fingers: see tablets. */
+.reader-slider {
+  display: none;
+}
+
+.reader.bare .reader-bar,
+.reader.bare .reader-controls {
   display: none;
 }
 
@@ -2089,7 +2110,9 @@ a.tag-card:hover {
 }
 
 .reader-stage {
-  flex: 1 1 auto;
+  grid-area: stage;
+  /* The pages of a strip tell where they are in it. */
+  position: relative;
   min-height: 0;
   outline: none;
   overscroll-behavior: contain;
@@ -2127,6 +2150,12 @@ a.tag-card:hover {
   height: auto;
   margin: 0 auto;
   background: var(--surface);
+}
+
+.reader-next {
+  display: flex;
+  height: 48px;
+  margin: 24px auto calc(24px + env(safe-area-inset-bottom));
 }
 
 .reader-page.failed {
@@ -2199,6 +2228,38 @@ a.tag-card:hover {
   .icon-button {
     width: 34px;
     height: 34px;
+  }
+
+  /* The controls of the reader are under the pages, within reach of the thumb. */
+  .reader {
+    grid-template: "bar" auto "stage" minmax(0, 1fr) "controls" auto / minmax(0, 1fr);
+  }
+
+  .reader-controls {
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+    border-bottom: 0;
+  }
+
+  .reader-turns {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .reader.rtl .reader-turns {
+    flex-direction: row-reverse;
+  }
+
+  .reader-turns .button {
+    height: 44px;
+  }
+
+  .reader-slider {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    height: 44px;
+    margin: 0;
   }
 }
 
@@ -2312,25 +2373,6 @@ a.tag-card:hover {
     grid-template: "name number" auto "meter meter" auto / 1fr auto;
     gap: 4px 12px;
   }
-
-  .reader-bar {
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 6px;
-  }
-
-  .reader-title {
-    flex-basis: calc(100% - 160px);
-  }
-
-  /* On a second line, with the chapters before and after. */
-  .reader-bar .select {
-    flex: 1 0 120px;
-  }
-
-  .reader-bar .select select {
-    width: 100%;
-  }
 }
 
 /* ---- phones: the navigation is a bar under the page, within reach of the thumb ---- */
@@ -2383,6 +2425,38 @@ a.tag-card:hover {
 
   .sidebar nav .nav-more {
     order: 2;
+  }
+
+  /* The chapter to read next stays at hand, over the rows. */
+  .actions .primary {
+    position: fixed;
+    right: calc(12px + env(safe-area-inset-right));
+    bottom: calc(var(--nav) + 12px);
+    z-index: 3;
+    height: 48px;
+    border-radius: 24px;
+    box-shadow: 0 4px 14px var(--shadow);
+  }
+
+  .hero:has(.actions .primary) ~ .panels {
+    padding-bottom: 76px;
+  }
+
+  .reader-controls {
+    flex-wrap: wrap;
+  }
+
+  /* The chapters and the slider are on a line of their own. */
+  .reader-controls .select {
+    flex: 1;
+  }
+
+  .reader-controls .select select {
+    width: 100%;
+  }
+
+  .reader-turns {
+    flex-basis: 100%;
   }
 
   /* A page reached from it. */

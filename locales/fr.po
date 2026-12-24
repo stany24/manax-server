@@ -178,6 +178,9 @@ msgstr[1] "chapitres"
 msgid "This page could not be loaded."
 msgstr "Cette page n'a pas pu être chargée."
 
+msgid "Page"
+msgstr "Page"
+
 msgid "Previous chapter"
 msgstr "Chapitre précédent"
 

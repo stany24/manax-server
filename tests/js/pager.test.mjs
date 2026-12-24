@@ -98,6 +98,15 @@ test('the other keys go the way of the reading whatever its direction', () => {
   }
 });
 
+test('a jump shows the view that holds the page', () => {
+  const paired = pager('double');
+  paired.jump(5);
+  assert.deepEqual([paired.view, paired.page, paired.reached], [[4, 5], 4, 5]);
+  const single = pager('rtl', 4);
+  single.jump(1);
+  assert.deepEqual([single.view, single.page], [[1], 1]);
+});
+
 test('a strip leaves keys, taps and swipes to the browser', () => {
   const pages = pager('strip');
   assert.deepEqual([pages.key('ArrowDown'), pages.tap(0.1), pages.swipe(-80, 0)], [null, null, null]);

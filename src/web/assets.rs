@@ -20,9 +20,10 @@ const HTMX: &str = "htmx-2.0.11.min.js";
 const READER: &str = "reader.js";
 const LIVE: &str = "live.js";
 const UI: &str = "ui.js";
+const LISTS: &str = "lists.js";
 const ICON: &str = "icon.svg";
 
-const ASSETS: [Asset; 10] = [
+const ASSETS: [Asset; 12] = [
     Asset {
         name: CSS,
         content_type: "text/css; charset=utf-8",
@@ -58,6 +59,17 @@ const ASSETS: [Asset; 10] = [
         name: UI,
         content_type: "text/javascript; charset=utf-8",
         bytes: include_bytes!("static/ui.js"),
+    },
+    Asset {
+        name: LISTS,
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("static/lists.js"),
+    },
+    // What it imports.
+    Asset {
+        name: "filters.js",
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("static/filters.js"),
     },
     Asset {
         name: ICON,
@@ -106,6 +118,7 @@ pub struct Urls {
     pub reader: String,
     pub live: String,
     pub ui: String,
+    pub lists: String,
     pub icon: String,
 }
 
@@ -117,6 +130,7 @@ pub fn urls() -> &'static Urls {
         reader: url(READER),
         live: url(LIVE),
         ui: url(UI),
+        lists: url(LISTS),
         icon: url(ICON),
     })
 }

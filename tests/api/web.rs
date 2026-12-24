@@ -476,6 +476,8 @@ async fn the_stylesheet_and_htmx_are_served_under_a_versioned_path_for_good() {
         ("ui.js", "text/javascript"),
         ("pager.js", "text/javascript"),
         ("clock.js", "text/javascript"),
+        ("lists.js", "text/javascript"),
+        ("filters.js", "text/javascript"),
     ] {
         let answer = browser.get(&format!("{base}{name}")).await;
         assert_eq!(answer.status, StatusCode::OK, "{name}");
@@ -876,6 +878,18 @@ async fn the_series_list_is_sorted_searched_and_filtered() {
             .text()
             .contains(r#"<a class="chip" href="/web/series?sort=name&#38;order=asc" aria-label="Remove fun">fun"#),
         "a filter leads to the list without it"
+    );
+    let gone = browser
+        .get(&format!("/web/series?tag={tag}&tag=9999&person=9999"))
+        .await;
+    assert_eq!(
+        titles(&gone.text()),
+        ["Alpha", "Gamma"],
+        "a tag or person that is gone does not filter"
+    );
+    assert!(
+        !gone.text().contains("9999"),
+        "nor is it kept in the links and the form"
     );
     let escaped = browser.get("/web/series?q=%25").await;
     assert!(titles(&escaped.text()).is_empty(), "a wildcard is matched literally");
@@ -2425,6 +2439,7 @@ async fn the_settings_page_is_open_to_every_signed_in_user() {
         "previewTitleLines",
         "previewChapterCount",
         "previewTitleOverCover",
+        "sharedFilters",
     ] {
         assert!(text.contains(&format!(r#"data-setting="{setting}""#)), "{setting}");
     }

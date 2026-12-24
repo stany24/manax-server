@@ -123,6 +123,7 @@
     previewChapterCount: true,
     previewTitleOverCover: false,
     previewTitleLines: 2,
+    sharedFilters: true,
   };
   const LIMITS = { previewWidth: [100, 260], previewTitleLines: [1, 5] };
 
@@ -162,6 +163,8 @@
     root.style.setProperty('--title-lines', String(appearance.previewTitleLines));
     root.dataset.chapterCount = appearance.previewChapterCount ? 'on' : 'off';
     root.dataset.titles = appearance.previewTitleOverCover ? 'over' : 'below';
+    // For `lists.js`.
+    root.dataset.sharedFilters = appearance.sharedFilters ? 'on' : 'off';
     fillSettings();
   }
 

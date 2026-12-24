@@ -1072,7 +1072,7 @@ async fn the_serie_page_shows_its_parts_by_feature_and_permission() {
     assert!(text.contains(&format!(r#"src="/web/series/{serie}/banner""#)));
     assert!(text.contains(&format!(r#"href="/web/series?library={shelf}">Main shelf"#)));
     assert!(text.contains(&format!(r#"href="/web/series?tag={tag}""#)) && text.contains("</svg>space</a>"));
-    assert!(text.contains(&format!(r#"href="/web/series?person={person}">Countess"#)));
+    assert!(text.contains(&format!(r#"href="/web/persons/{person}">Countess"#)));
     assert!(text.contains("author"));
     assert!(text.contains("Book one"));
     assert!(text.contains("Chapters 1–2") && text.contains("1 of 2 read"));
@@ -2617,4 +2617,87 @@ async fn the_tags_page_lists_the_tags_searched_and_sorted_with_their_series() {
         !text.contains("card-meta") && !text.contains("/web/series?tag="),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn the_people_have_a_page_each_with_their_series_by_role() {
+    let server = Server::with_web().await;
+    let moon = server.add_serie("Moon", None).await;
+    let sun = server.add_serie("Sun", None).await;
+    let hidden = server.add_serie("Hidden", Some("Adult")).await;
+    let (author, countess) = server
+        .add_credit("Lovelace", "Countess", "author", &[sun, moon, hidden])
+        .await;
+    let (_, idle) = server.add_credit("Byron", "", "author", &[]).await;
+    let artist = server
+        .insert_returning_id(move |c| {
+            use manax_server::schema::{person_roles, serie_persons};
+            let role = diesel::insert_into(person_roles::table)
+                .values(person_roles::name.eq("Inker"))
+                .returning(person_roles::id)
+                .get_result::<i64>(c)?;
+            diesel::insert_into(serie_persons::table)
+                .values((
+                    serie_persons::serie_id.eq(sun),
+                    serie_persons::person_id.eq(countess),
+                    serie_persons::person_role_id.eq(role),
+                ))
+                .execute(c)?;
+            Ok(role)
+        })
+        .await;
+    let (browser, _) = reader(&server, "ada", "Teen").await;
+
+    let text = browser.get("/web/persons").await.text();
+    assert!(text.contains(r#"data-section="persons" aria-current="page""#), "{text}");
+    assert!(text.contains("<h1>People (2)</h1>"));
+    assert_eq!(titles(&text), ["Ada Byron", "Countess"]);
+    assert!(text.contains(&format!(r#"href="/web/persons/{countess}""#)));
+
+    let path = format!("/web/persons/{countess}");
+    let text = browser.get(&path).await.text();
+    assert!(text.contains(r#"data-section="persons" aria-current="page""#));
+    assert!(
+        text.contains("<h1>Countess</h1>") && text.contains("No description."),
+        "{text}"
+    );
+    assert_eq!(titles(&text), ["Moon", "Sun"], "by title, without the hidden one");
+    assert!(text.contains(&format!(r#"href="{path}" aria-current="page">All roles"#)));
+    assert!(text.contains(&format!(r#"href="{path}?role={author}""#)));
+    let inked = browser.get(&format!("{path}?role={artist}")).await.text();
+    assert_eq!(titles(&inked), ["Sun"]);
+    assert!(inked.contains(&format!(r#"href="{path}?role={artist}" aria-current="page">Inker"#)));
+    // A role they do not have filters nothing.
+    assert_eq!(titles(&browser.get(&format!("{path}?role=9999")).await.text()).len(), 2);
+    let text = browser.get(&format!("/web/persons/{idle}")).await.text();
+    assert!(text.contains("No related series.") && !text.contains("All roles"));
+    assert_eq!(browser.get("/web/persons/9999").await.status, StatusCode::NOT_FOUND);
+
+    // The poster, with the cookie; without one, a bare refusal.
+    let poster = format!("{path}/poster");
+    let missing = browser.get(&poster).await;
+    assert_eq!((missing.status, missing.body.len()), (StatusCode::NOT_FOUND, 0));
+    let folder = server.state.config.data_dir.join("persons");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(countess.to_string()), png(15, 20)).unwrap();
+    let found = browser.get(&poster).await;
+    assert_eq!(found.status, StatusCode::OK);
+    assert_eq!(found.header("content-type"), "image/png");
+    assert_eq!(found.header("cache-control"), "private, no-cache");
+
+    // Without the series, none is named, nor what they did.
+    let (blind, _) = own(&server, "blind", "Adult", &[Permission::ReadPersons]).await;
+    let text = blind.get(&path).await.text();
+    assert!(text.contains("<h1>Countess</h1>"));
+    assert!(
+        titles(&text).is_empty() && !text.contains("Inker") && !text.contains("Related series"),
+        "{text}"
+    );
+    let (bare, _) = own(&server, "bare", "Adult", &[Permission::ReadSeries]).await;
+    for path in ["/web/persons", path.as_str(), poster.as_str()] {
+        assert_eq!(bare.get(path).await.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    set_feature(&server, FeatureType::Persons, false);
+    assert_eq!(browser.get("/web/persons").await.status, StatusCode::FORBIDDEN);
+    assert!(!browser.get("/web").await.text().contains(r#"href="/web/persons""#));
 }

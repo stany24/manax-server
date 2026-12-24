@@ -12,7 +12,7 @@
     <p class="facts">{{ status }} · {{ chapter_count }} {{ lang.plural("chapter", "chapters", *chapter_count) }}{% if let Some(list) = chapters %}{% if list.volumes > 0 %} · {{ list.volumes }} {{ lang.plural("volume", "volumes", *list.volumes) }}{% endif %}{% endif %} · {{ lang.t("Updated") }} {{ updated }}{% if let Some(library) = library %} · <a href="/web/series?library={{ library.0 }}">{{ library.1 }}</a>{% endif %}</p>
     {% if !credits.is_empty() %}
     <ul class="credits">
-      {% for credit in credits %}<li>{% if !credit.role.is_empty() %}<span class="muted">{{ credit.role }}</span> {% endif %}<a href="/web/series?person={{ credit.person_id }}">{{ credit.name }}</a></li>{% endfor %}
+      {% for credit in credits %}<li>{% if !credit.role.is_empty() %}<span class="muted">{{ credit.role }}</span> {% endif %}<a href="/web/persons/{{ credit.person_id }}">{{ credit.name }}</a></li>{% endfor %}
     </ul>
     {% endif %}
     {% if !tags.is_empty() %}
@@ -35,7 +35,7 @@
 {% when Some(Panel::Chapters) %}{% if let Some(list) = chapters %}{% include "chapters.html" %}{% endif %}
 {% when Some(Panel::People) %}
 <ul class="people">
-  {% for credit in credits %}<li><a href="/web/series?person={{ credit.person_id }}">{{ credit.name }}{% if !credit.role.is_empty() %}<span>{{ credit.role }}</span>{% endif %}</a></li>{% endfor %}
+  {% for credit in credits %}<li><a href="/web/persons/{{ credit.person_id }}">{{ credit.name }}{% if !credit.role.is_empty() %}<span>{{ credit.role }}</span>{% endif %}</a></li>{% endfor %}
 </ul>
 {% when Some(Panel::Related) %}{% let linked = related %}{% include "linked.html" %}
 {% when Some(Panel::Similar) %}{% let linked = similar %}{% include "linked.html" %}

@@ -21,6 +21,8 @@ enum Topic {
     Tags,
     /// Persons and their roles.
     Persons,
+    /// A person nothing credits yet, or the poster of one: on their own pages only.
+    People,
     Ranks,
     /// No part of a page but the whole of it, and its navigation: it is loaded again.
     Page,
@@ -38,6 +40,7 @@ impl Topic {
             Self::Libraries => "libraries",
             Self::Tags => "tags",
             Self::Persons => "persons",
+            Self::People => "people",
             Self::Ranks => "ranks",
             Self::Page => "page",
         }
@@ -80,11 +83,11 @@ fn refresh(kind: NotificationType) -> Option<Refresh> {
         T::VolumeCreated | T::VolumeUpdated => (Topic::Volumes, Some(Serie::SerieId)),
         // Its id only.
         T::VolumeDeleted => (Topic::Volumes, None),
-        // Shown once a serie credits them, which is a change of the serie.
-        T::PersonCreated | T::PersonRoleCreated => return None,
+        // The pages of series show a person once a serie credits them, which is a change of the serie.
+        T::PersonCreated | T::PersonPosterUpdated => (Topic::People, None),
+        T::PersonRoleCreated => return None,
         // On no page.
-        T::PersonPosterUpdated
-        | T::UserCreated
+        T::UserCreated
         | T::UserUpdated
         | T::UserDeleted
         | T::ReportedChapterIssueCreated
@@ -129,6 +132,8 @@ pub enum Part {
     TagList,
     /// The tags to filter on.
     TagChoice,
+    /// Persons with their posters.
+    People,
     /// The persons filtered on.
     PersonChips,
     /// The newly added series, with their tags and credits.
@@ -154,6 +159,7 @@ impl Part {
             Self::LibraryTabs => &[Topic::Libraries],
             Self::TagList => &[Topic::Series, Topic::Tags],
             Self::TagChoice => &[Topic::Tags],
+            Self::People => &[Topic::Persons, Topic::People],
             Self::PersonChips => &[Topic::Persons],
             Self::Featured => &[Topic::Series, Topic::Images, Topic::Tags, Topic::Persons],
             Self::Serie => &[
@@ -203,7 +209,7 @@ mod tests {
 
     use super::*;
 
-    const TOPICS: [Topic; 10] = [
+    const TOPICS: [Topic; 11] = [
         Topic::Series,
         Topic::Images,
         Topic::Chapters,
@@ -212,6 +218,7 @@ mod tests {
         Topic::Libraries,
         Topic::Tags,
         Topic::Persons,
+        Topic::People,
         Topic::Ranks,
         Topic::Page,
     ];

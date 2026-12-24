@@ -1,0 +1,11 @@
+<header class="page-header"><h1>{{ lang.t("People") }} ({{ persons.len() }})</h1></header>
+{% include "live.html" %}
+<div class="page">
+{% if persons.is_empty() %}
+<p class="muted">{{ lang.t("No people yet.") }}</p>
+{% else %}
+<div class="person-cards">
+  {% for person in persons %}<a class="poster-card" href="/web/persons/{{ person.0 }}"><span class="cover"><img src="/web/persons/{{ person.0 }}/poster" alt="" loading="lazy" width="150" height="200"></span><span class="card-title">{{ person.1 }}</span></a>{% endfor %}
+</div>
+{% endif %}
+</div>

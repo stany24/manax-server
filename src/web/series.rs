@@ -409,6 +409,8 @@ pub(super) struct ChapterList {
     next: Option<Next>,
     /// Whether a chapter may be marked read or unread: the user may write reads.
     marks: bool,
+    /// Whether an issue may be reported with a chapter.
+    reports: bool,
 }
 
 /// The chapters of the serie page, alone: what a mark swaps in place.
@@ -456,6 +458,7 @@ impl ChapterList {
             volumes: list.volumes.len() as u64,
             next: list.next,
             marks: list.marks,
+            reports: list.reports,
         }
     }
 }

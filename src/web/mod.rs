@@ -20,6 +20,7 @@ mod persons;
 mod push;
 mod ranks;
 mod reader;
+mod report;
 pub mod request;
 mod series;
 pub mod session;
@@ -68,6 +69,8 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/chapters/{id}/mark-read", post(reader::mark_read))
         .route("/web/chapters/{id}/mark-unread", post(reader::mark_unread))
         .route("/web/chapters/{id}/mark-before", post(reader::mark_before))
+        .route("/web/chapters/{id}/report", get(report::pick))
+        .route("/web/chapters/{id}/report/{problem}", post(report::send))
         .route("/web/history", get(history::page))
         .route("/web/history/clear", post(history::clear))
         .route("/web/history/{serie_id}/remove", post(history::remove))

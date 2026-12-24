@@ -1,0 +1,12 @@
+{% match step %}
+{% when Step::Pick(problems) %}
+<p class="report-title">{{ lang.t("Report an issue with this chapter") }}</p>
+<p class="muted">{{ lang.t("Reporting issues helps the admins fix them.") }}</p>
+{% for problem in problems %}
+<button type="button" class="option"{% if loop.first %} autofocus{% endif %} hx-post="/web/chapters/{{ chapter }}/report/{{ problem.id }}" hx-target="closest .report" hx-swap="innerHTML show:none" hx-push-url="false">{{ problem.name }}</button>
+{% endfor %}
+{% when Step::Reported %}
+<p>{{ lang.t("Issue reported.") }}</p>
+{% when Step::Already %}
+<p>{{ lang.t("You already reported this problem.") }}</p>
+{% endmatch %}

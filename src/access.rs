@@ -173,6 +173,8 @@ pub struct Chapters {
     pub next: Option<Next>,
     /// Whether the user may mark a chapter read or unread.
     pub marks: bool,
+    /// Whether the user may report an issue with a chapter.
+    pub reports: bool,
 }
 
 /// A chapter to read, and where it is in its serie.
@@ -529,6 +531,7 @@ impl Access {
                 .collect(),
             next,
             marks: self.holds(Permission::WriteChapterRead),
+            reports: self.caller.allow_action(&self.features, Action::ReportIssue).is_ok(),
         }))
     }
 
@@ -1079,6 +1082,7 @@ mod tests {
                         list.is_some_and(|list| list.chapters.iter().any(|chapter| chapter.state.is_some())),
                     ),
                     ("marks", list.is_some_and(|list| list.marks)),
+                    ("issues", list.is_some_and(|list| list.reports)),
                     ("listed", !access.listed_chapters(connection, 1, 0, 10)?.is_empty()),
                     ("listed alone", access.listed_chapter(connection, 1)?.is_some()),
                     ("reader", open.is_some()),
@@ -1118,6 +1122,15 @@ mod tests {
             fixture.shown(&[ReadChapters, WriteChapterRead]).await,
             ["chapters", "marks", "listed", "listed alone", "reader", "reports"]
         );
+        // The problems to pick from are listed with `ReadAllIssues`.
+        assert_eq!(
+            fixture.shown(&[ReadChapters, ReadAllIssues, WriteIssues]).await,
+            ["chapters", "issues", "listed", "listed alone", "reader"]
+        );
+        assert_eq!(
+            fixture.shown(&[ReadChapters, WriteIssues]).await,
+            ["chapters", "listed", "listed alone", "reader"]
+        );
         // Nothing of the chapters without the chapters.
         assert!(
             fixture
@@ -1138,7 +1151,7 @@ mod tests {
     #[tokio::test]
     async fn a_part_whose_feature_is_off_is_left_out_whatever_the_permissions() {
         let fixture = Fixture::new().await;
-        assert_eq!(fixture.shown(Permission::ALL).await.len(), 24);
+        assert_eq!(fixture.shown(Permission::ALL).await.len(), 25);
         fixture.set_features(false);
         let shown = fixture.shown(Permission::ALL).await;
         for off in [
@@ -1149,6 +1162,7 @@ mod tests {
             "credits",
             "rank",
             "volumes",
+            "issues",
         ] {
             assert!(!shown.contains(&off), "{off}");
         }

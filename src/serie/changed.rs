@@ -17,7 +17,7 @@ pub enum SerieChange {
         /// The persons whose credits on it changed: their credits list the serie.
         persons: Vec<i64>,
     },
-    /// Its chapters were added, replaced or removed.
+    /// Its chapters were added, replaced, renamed or removed.
     Chapters(i64),
     Deleted(i64),
 }

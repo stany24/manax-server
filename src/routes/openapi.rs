@@ -64,6 +64,7 @@ fn opds_page() {}
         opds_page,
         super::chapters::list,
         super::chapters::lookup,
+        super::chapters::set_titles,
         super::chapters::one,
         super::chapters::delete,
         super::chapters::archive,

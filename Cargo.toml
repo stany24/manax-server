@@ -62,9 +62,15 @@ harness = false
 name = "api"
 harness = false
 
+# Full debug info is written again into every test binary at each link, most of the time of a rebuild. Backtraces keep
+# the lines of this crate; for variables in a debugger: `CARGO_PROFILE_DEV_DEBUG=full`.
+[profile.dev]
+debug = "line-tables-only"
+
 # Argon2 and image header reads are slow unoptimized: dependencies are built optimized even in debug.
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.release]
 lto = "thin"

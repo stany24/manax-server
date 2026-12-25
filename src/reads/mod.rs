@@ -18,7 +18,7 @@ use manax_library::notification::Notification;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
-use crate::schema::{chapters, reads};
+use crate::schema::{chapters, reads, users};
 use crate::serie::Chapter;
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_serie_ids};
@@ -77,12 +77,37 @@ fn store(
 /// `mark` it also enters the history, with its `seconds`, finished chapter or not. 403 without `WriteChapterRead`.
 pub(crate) async fn record(state: &AppState, caller: &Caller, create: ReadCreateDto) -> ApiResult<()> {
     let (visibility, user_id) = writer(caller)?;
+    save(state, visibility, user_id, create, false).await
+}
+
+/// Records what another user read elsewhere, for a migration: a read as far or further is left alone, and so is the
+/// history. 403 for all but the owner, 404 for an unknown user.
+pub(crate) async fn record_for(
+    state: &AppState,
+    caller: &Caller,
+    user_id: i64,
+    create: ReadCreateDto,
+) -> ApiResult<()> {
+    caller.require_owner(state).await?;
+    save(state, caller.visibility, user_id, create, true).await
+}
+
+async fn save(
+    state: &AppState,
+    visibility: Visibility,
+    user_id: i64,
+    create: ReadCreateDto,
+    imported: bool,
+) -> ApiResult<()> {
     state
         .change(
             move |connection| {
                 connection.immediate_transaction(|connection| -> ApiResult<Option<ReadDto>> {
                     let (_, _, pages) = visible_chapter(connection, visibility, create.chapter_id)?;
                     let pages = unsigned(pages);
+                    if imported && users::table.find(user_id).count().get_result::<i64>(connection)? == 0 {
+                        return Err(ApiError::not_found(ErrorCode::UserDoesNotExist));
+                    }
                     let existing: Option<i64> = reads::table
                         .find((create.chapter_id, user_id))
                         .select(reads::page)
@@ -90,7 +115,7 @@ pub(crate) async fn record(state: &AppState, caller: &Caller, create: ReadCreate
                         .optional()?;
                     let now = Utc::now();
                     let date = create.date.filter(|date| *date < now).unwrap_or(now);
-                    if !create.mark {
+                    if !create.mark && !imported {
                         history::record(connection, user_id, create.chapter_id, date, create.seconds)?;
                     }
                     // A finished chapter stays finished, with the date it was read on, until it is marked as unread.
@@ -98,6 +123,9 @@ pub(crate) async fn record(state: &AppState, caller: &Caller, create: ReadCreate
                         return Ok(None);
                     }
                     let page = i64::from(create.page.min(last_page(pages)));
+                    if imported && existing.is_some_and(|existing| existing >= page) {
+                        return Ok(None);
+                    }
                     store(connection, user_id, create.chapter_id, page, date).map(Some)
                 })
             },

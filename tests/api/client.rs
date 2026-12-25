@@ -298,6 +298,8 @@ async fn reads() {
     assert_eq!(api.my_stats().await.unwrap().chapters_total, 1);
     api.server_stats().await.unwrap();
     api.mark_previous_as_read(chapter).await.unwrap();
+    let me = api.serie_reads(serie).await.unwrap()[0].user_id;
+    api.mark_as_read_for(me, &read).await.unwrap();
     api.mark_as_unread(chapter).await.unwrap();
     assert!(api.serie_reads(serie).await.unwrap().is_empty());
 }

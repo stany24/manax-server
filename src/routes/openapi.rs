@@ -175,6 +175,7 @@ fn opds_page() {}
         super::reads::continue_reading,
         super::reads::progress,
         super::reads::read,
+        super::reads::read_for,
         super::reads::read_previous,
         super::reads::unread,
         super::history::list,

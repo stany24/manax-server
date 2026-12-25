@@ -532,3 +532,40 @@ async fn reading_progress_needs_its_permissions() {
             .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
     }
 }
+
+#[tokio::test]
+async fn the_owner_alone_imports_the_reads_of_another_user() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = &owner.access_token;
+    let serie = server.add_serie("One", None).await;
+    let chapter = server.add_pages(serie, 1, 5).await;
+    server
+        .add_user("reader", PASSWORD, "Everyone", &[Permission::WriteChapterRead])
+        .await;
+    let reader = server.sign_in("reader", PASSWORD).await;
+    let url = format!("/api/users/{}/reads", reader.user.id);
+    let import = async |token: &str, url: &str, page: u32| {
+        let body = json!({ "chapterId": chapter, "page": page, "date": "2020-01-02T03:04:05Z" });
+        server.call(Method::POST, url, Some(token), Some(body)).await
+    };
+
+    assert_eq!(
+        import(&reader.access_token, &url, 1).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert!(server.stored_read(chapter, reader.user.id).await.is_none());
+
+    assert_eq!(import(token, &url, 3).await.status, StatusCode::OK);
+    assert_eq!(server.stored_read(chapter, reader.user.id).await.unwrap().0, 3);
+    assert!(server.stored_read(chapter, owner.user.id).await.is_none());
+
+    // A read not as far is left alone.
+    assert_eq!(import(token, &url, 1).await.status, StatusCode::OK);
+    assert_eq!(server.stored_read(chapter, reader.user.id).await.unwrap().0, 3);
+
+    assert_eq!(
+        import(token, "/api/users/999/reads", 1).await.status,
+        StatusCode::NOT_FOUND
+    );
+}

@@ -11,7 +11,7 @@ use manax_library::dto::read::{ContinueReadingDto, ReadCreateDto, SerieProgressD
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
-use crate::reads::{continue_reading_of, forget, progress_of, record, record_before};
+use crate::reads::{continue_reading_of, forget, progress_of, record, record_before, record_for};
 use crate::state::AppState;
 
 const MAX_CONTINUE_READING: i64 = 100;
@@ -23,6 +23,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/me/reads", post(read))
         .route("/api/me/reads/before/{id}", post(read_previous))
         .route("/api/me/reads/{id}", delete(unread))
+        .route("/api/users/{id}/reads", post(read_for))
 }
 
 /// Replaces the page reached before, unless the chapter was already finished. A date later than now is now.
@@ -39,6 +40,28 @@ pub fn routes() -> Router<AppState> {
 )]
 async fn read(State(state): State<AppState>, caller: Caller, Json(create): Json<ReadCreateDto>) -> ApiResult<()> {
     record(&state, &caller, create).await
+}
+
+/// Records what another user read elsewhere, for a migration. A read as far or further is left alone, and so is the
+/// history. For the owner alone.
+#[utoipa::path(
+    post,
+    path = "/api/users/{id}/reads",
+    operation_id = "reads_read_for",
+    tag = "reads",
+    description = "Records what another user read elsewhere, for a migration. A read as far or further is left alone, and so is the history. For the owner alone.",
+    params(("id" = i64, Path)),
+    request_body = ReadCreateDto,
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
+async fn read_for(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    Json(create): Json<ReadCreateDto>,
+) -> ApiResult<()> {
+    record_for(&state, &caller, id, create).await
 }
 
 /// Finishes every chapter of the serie numbered before this one. Finished ones keep the date they were read on.

@@ -38,16 +38,28 @@ use manax_server::settings::Settings;
 use manax_server::storage::SerieFolders;
 use serde_json::Value;
 use serde_json::json;
+use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use tempfile::TempDir;
 use tower::ServiceExt;
 use utoipa::OpenApi;
 
 /// Meets the rule for a new password, as a claim needs.
 pub(crate) const PASSWORD: &str = "Correct-horse-1";
+
+/// The stored hash of a test user's password, computed once for each password: hashing is slow on purpose, and most
+/// tests add users with the same few. Signing in still checks the password for real.
+fn stored_hash(password: &str) -> String {
+    static HASHES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+    let mut hashes = HASHES.lock().unwrap();
+    hashes
+        .entry(password.to_owned())
+        .or_insert_with(|| password::hash(password))
+        .clone()
+}
 
 pub(crate) struct Server {
     pub(crate) app: Router,
@@ -260,7 +272,7 @@ impl Server {
         permissions: &[Permission],
     ) -> i64 {
         let rating = self.rating(rating).await;
-        let hash = password::hash(password);
+        let hash = stored_hash(password);
         let username = username.to_owned();
         let permissions = permissions.to_vec();
         self.db

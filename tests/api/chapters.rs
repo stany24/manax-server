@@ -160,6 +160,93 @@ async fn chapter_archives_are_served_with_ranges_and_revalidation() {
 }
 
 #[tokio::test]
+async fn titles_change_and_nothing_else() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = Some(owner.access_token.as_str());
+    let uploader_id = server
+        .add_user(
+            "uploader",
+            PASSWORD,
+            "Teen",
+            &[Permission::ReadChapters, Permission::UploadChapter],
+        )
+        .await;
+    let uploader = server.sign_in("uploader", PASSWORD).await;
+    server
+        .add_user("reader", PASSWORD, "Adult", &[Permission::ReadChapters])
+        .await;
+    let reader = server.sign_in("reader", PASSWORD).await;
+    let serie = server.add_serie("Serie", None).await;
+    let hidden_serie = server.add_serie("Hidden", Some("Adult")).await;
+    let chapter = server.add_chapter(serie, 1, &[("0.png", png(1, 1))]).await;
+    let hidden = server.add_chapter(hidden_serie, 1, &[("0.png", png(1, 1))]).await;
+    let one = async |id: i64| -> ChapterDto {
+        server
+            .call(Method::GET, &format!("/api/chapters/{id}"), token, None)
+            .await
+            .json()
+    };
+    let modified = async || -> serde_json::Value {
+        let serie: serde_json::Value = server
+            .call(Method::GET, &format!("/api/series/{serie}"), token, None)
+            .await
+            .json();
+        serie["lastModification"].clone()
+    };
+    let set = async |token: &str, body: serde_json::Value| {
+        server
+            .call(Method::PUT, "/api/chapters/titles", Some(token), Some(body))
+            .await
+    };
+    let before = one(chapter).await;
+    let serie_modified = modified().await;
+    let address = server.listen().await;
+    let mut socket = connect(address, &uploader.access_token).await;
+
+    set(&reader.access_token, json!([{"id": chapter, "title": "No"}]))
+        .await
+        .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+    let too_many: Vec<_> = (0..101).map(|id| json!({"id": id, "title": null})).collect();
+    set(&uploader.access_token, json!(too_many))
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::TooManyChaptersRequested);
+
+    // The hidden and the unknown ones are left out.
+    let titles = json!([
+        {"id": chapter, "title": "Romance Dawn"}, {"id": hidden, "title": "Seen"}, {"id": 999, "title": "None"}
+    ]);
+    for _ in 0..2 {
+        let answer = set(&uploader.access_token, titles.clone()).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    }
+    let named = one(chapter).await;
+    assert_eq!(named.title.as_deref(), Some("Romance Dawn"));
+    assert_eq!(
+        (named.creation, named.last_modification),
+        (before.creation, before.last_modification)
+    );
+    assert_eq!(modified().await, serie_modified);
+    assert_eq!(one(hidden).await.title, None);
+
+    set(&uploader.access_token, json!([{"id": chapter, "title": " "}])).await;
+    let cleared = one(chapter).await;
+    assert_eq!(cleared.title, None);
+
+    server
+        .hub
+        .notify(Audience::User(uploader_id), Notification::PersonDeleted(0));
+    // One event a change: setting the same title again sends none.
+    assert_eq!(
+        events(&mut socket).await,
+        [
+            serde_json::to_value(Notification::ChapterUpdated(named)).unwrap(),
+            serde_json::to_value(Notification::ChapterUpdated(cleared)).unwrap(),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn chapters_are_deleted_with_their_file() {
     let server = Server::start().await;
     let owner = server.sign_in("owner", PASSWORD).await;

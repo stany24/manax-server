@@ -3,6 +3,7 @@
 //! [`serie_changed`]. Once started it runs to its end, even when the client gives up and its request is dropped
 //! ([`AppState::to_the_end`]). What is refused whatever the folder holds (an invalid archive) is refused before it is held.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::chapter::NewChapterDto;
+use manax_library::dto::chapter::{ChapterTitleDto, NewChapterDto};
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::Status;
 use manax_library::dto::setting::ArchiveFormat;
@@ -21,6 +22,7 @@ use manax_library::notification::Notification;
 
 use super::{Chapter, SerieChange, serie_changed};
 use crate::auth::Caller;
+use crate::db::Connection;
 use crate::error::{ApiError, ApiResult};
 use crate::files::Staged;
 use crate::hub::{Audience, Rated};
@@ -298,6 +300,55 @@ pub(crate) async fn replace_chapter(
         Ok(())
     })
     .await
+}
+
+/// Changes the titles of the chapters the caller may see, nothing else of them: their dates and their serie's stay.
+/// The folders are not held, no file changes.
+pub(crate) async fn set_chapter_titles(
+    state: &AppState,
+    caller: &Caller,
+    titles: Vec<ChapterTitleDto>,
+) -> ApiResult<()> {
+    let caller = caller.clone();
+    let visibility = caller.visibility;
+    let work = move |connection: &mut Connection| {
+        connection.immediate_transaction(|connection| -> ApiResult<Vec<Chapter>> {
+            let mut changed = Vec::new();
+            for ChapterTitleDto { id, title } in titles {
+                let title = title.filter(|title| !title.trim().is_empty());
+                let chapter = chapters::table
+                    .find(id)
+                    .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+                    .select(Chapter::as_select())
+                    .first(connection)
+                    .optional()?;
+                if chapter.is_none_or(|chapter| chapter.title == title) {
+                    continue;
+                }
+                changed.push(
+                    diesel::update(chapters::table.find(id))
+                        .set(chapters::title.eq(title))
+                        .returning(Chapter::as_returning())
+                        .get_result::<Chapter>(connection)?,
+                );
+            }
+            Ok(changed)
+        })
+    };
+    let follow = async move |state: AppState, changed: Vec<Chapter>| {
+        tracing::info!("{} changed the titles of {} chapters", caller.log_name(), changed.len());
+        let series: BTreeSet<i64> = changed.iter().map(|chapter| chapter.serie_id).collect();
+        for chapter in changed {
+            state.hub.notify(
+                readers(chapter.serie_id, Permission::ReadChapters),
+                Notification::ChapterUpdated(chapter.into_dto()),
+            );
+        }
+        for serie_id in series {
+            serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+        }
+    };
+    state.change(work, follow).await
 }
 
 /// Deletes the chapter and its file.

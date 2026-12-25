@@ -12,7 +12,7 @@ pub(crate) struct Chapter {
     pub(crate) id: i64,
     pub(crate) serie_id: i64,
     pub(crate) number: i64,
-    title: Option<String>,
+    pub(crate) title: Option<String>,
     pub(crate) number_of_pages: i64,
     creation: DateTime<Utc>,
     last_modification: DateTime<Utc>,

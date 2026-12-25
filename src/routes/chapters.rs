@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::chapter::{ChapterDto, PageSizeDto};
+use manax_library::dto::chapter::{ChapterDto, ChapterTitleDto, MAX_CHAPTER_TITLES, PageSizeDto};
 use manax_library::dto::permission::Permission;
 
 use crate::auth::Caller;
@@ -24,6 +24,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/chapters", get(list))
         .route("/api/chapters/lookup", post(lookup))
+        .route("/api/chapters/titles", put(set_titles))
         .route("/api/chapters/{id}", get(one).delete(delete))
         .route("/api/chapters/{id}/archive", get(archive))
         .route("/api/chapters/{id}/page-sizes", get(page_sizes))
@@ -117,6 +118,31 @@ async fn lookup(
         })
         .await?;
     Ok(Json(chapters.into_iter().map(Chapter::into_dto).collect()))
+}
+
+/// A missing or blank title removes the one there. The files and the dates stay as they are. Unknown and hidden ids are
+/// left out.
+#[utoipa::path(
+    put,
+    path = "/api/chapters/titles",
+    operation_id = "chapters_set_titles",
+    tag = "chapters",
+    description = "At most 100 chapters, else 400 `TooManyChaptersRequested`. A missing or blank title removes the one there. The files and the dates stay as they are. Unknown and hidden ids are left out.",
+    request_body = Vec<ChapterTitleDto>,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
+async fn set_titles(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(titles): Json<Vec<ChapterTitleDto>>,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::UploadChapter)?;
+    if titles.len() > MAX_CHAPTER_TITLES {
+        return Err(ApiError::bad_request(ErrorCode::TooManyChaptersRequested));
+    }
+    content::set_chapter_titles(&state, &caller, titles).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn chapter_file(state: &AppState, caller: &Caller, id: i64) -> ApiResult<PathBuf> {

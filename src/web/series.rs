@@ -10,6 +10,7 @@ use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieRelationType, Status};
 use manax_library::dto::volume::volume_range;
 
+use super::batch::Actions;
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::session::WebUser;
@@ -134,7 +135,7 @@ impl Listing {
         if self.descending { "desc" } else { "asc" }
     }
 
-    fn search(&self) -> Search {
+    pub(super) fn search(&self) -> Search {
         Search {
             included_libraries: self.library.into_iter().collect(),
             included_tags: self.tags.clone(),
@@ -227,6 +228,7 @@ struct ListPage<'a> {
     chosen_tags: usize,
     sorts: Vec<Choice>,
     descending: bool,
+    actions: Actions,
 }
 
 /// `GET /web/series`: the series the caller may see, searched, filtered and sorted. A whole page, the content of it,
@@ -236,7 +238,7 @@ pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): Ra
     access.require(Permission::ReadSeries)?;
     let mut listing = Listing::parse(raw.as_deref());
     let more_target = visit.part.as_deref().is_some_and(|id| id.starts_with("more-"));
-    let (listing, shown, total, libraries, tag_picks, person_picks) = state
+    let (listing, shown, total, libraries, tag_picks, person_picks, actions) = state
         .db
         .run(move |connection| -> Result<_, ApiError> {
             let tags = access.tags(connection)?;
@@ -258,12 +260,21 @@ pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): Ra
             let total = usize::try_from(found.total).unwrap_or(0);
             let shown = access.cards(connection, &found.ids)?;
             if more_target {
-                return Ok((listing, shown, total, Vec::new(), Vec::new(), Vec::new()));
+                return Ok((
+                    listing,
+                    shown,
+                    total,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Actions::default(),
+                ));
             }
             let libraries = access.libraries(connection)?;
             let tag_picks = named(tags, &listing.tags);
             let person_picks = named(persons.into_iter().collect(), &listing.persons);
-            Ok((listing, shown, total, libraries, tag_picks, person_picks))
+            let actions = Actions::load(&access, connection)?;
+            Ok((listing, shown, total, libraries, tag_picks, person_picks, actions))
         })
         .await?;
     let results_alone = visit.part.as_deref() == Some("results");
@@ -305,6 +316,7 @@ pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): Ra
                 })
                 .collect(),
             descending: listing.descending,
+            actions,
         },
     ))
 }

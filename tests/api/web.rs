@@ -12,6 +12,8 @@ use manax_server::schema::users;
 use manax_server::schema::{
     history, ranks, reads, series, sessions, user_categories, user_category_series, user_ranks, volumes,
 };
+use serde_json::Value;
+use serde_json::json;
 
 use crate::common::{Browser, PASSWORD, Server, Setup, WEB_HOST, png};
 
@@ -1292,7 +1294,7 @@ async fn the_covers_show_what_is_left_to_read() {
 
     let page = browser.get("/web/series").await.text();
     let card = |serie: i64| {
-        let start = format!(r#"<a class="poster-card preview" href="/web/series/{serie}">"#);
+        let start = format!(r#"<a class="poster-card preview" href="/web/series/{serie}" data-serie="{serie}">"#);
         page.split(&start).nth(1).unwrap().split("</a>").next().unwrap()
     };
     assert!(card(going).contains("</span>2</span>") && card(going).contains(r#"<progress max="3" value="1""#));
@@ -2915,4 +2917,97 @@ async fn the_chapters_come_newest_first_unless_the_user_chose_otherwise() {
         .await;
     assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
     assert!(!unknown.headers.contains_key("set-cookie"));
+}
+
+#[tokio::test]
+async fn selected_series_are_marked_categorized_and_ranked() {
+    let server = Server::with_web().await;
+    set_feature(&server, FeatureType::UserCategories, true);
+    set_feature(&server, FeatureType::Ranks, true);
+    let permissions = [
+        Permission::ReadSeries,
+        Permission::ReadRanks,
+        Permission::SetMyRank,
+        Permission::ReadMyCategories,
+        Permission::WriteMyCategories,
+        Permission::WriteChapterRead,
+    ];
+    let (browser, user) = own(&server, "kid", "Everyone", &permissions).await;
+    let first = server.add_serie("First", Some("Everyone")).await;
+    let second = server.add_serie("Second", Some("Everyone")).await;
+    let adult = server.add_serie("Adult only", Some("Adult")).await;
+    let chapter = server.add_pages(first, 1, 2).await;
+    add_category(&server, user, "Later", 1, &[first]).await;
+
+    for path in ["/web/series", "/web/categories"] {
+        let page = browser.get(path).await.text();
+        assert!(page.contains("data-select-start"), "{path}");
+        assert!(page.contains(&format!(r#"data-serie="{first}""#)), "{path}");
+        assert!(page.contains("Later</label>"), "{path}");
+    }
+    let ids: Vec<i64> = browser.get("/web/series/ids?q=fir").await.json();
+    assert_eq!(ids, [first]);
+    let ids: Vec<i64> = browser.get("/web/series/ids?sort=name").await.json();
+    assert_eq!(ids, [first, second]);
+
+    let (serie, hidden) = (first.to_string(), adult.to_string());
+    let both = [("serie", serie.as_str()), ("serie", hidden.as_str())];
+    let answer = browser
+        .post("/web/series/batch/read", &[both[0], both[1], ("read", "true")])
+        .await;
+    assert_eq!(answer.json::<Value>(), json!({"failed": 1}));
+    assert_eq!(server.stored_read(chapter, user).await.unwrap().0, 1);
+    browser
+        .post("/web/series/batch/read", &[both[0], ("read", "false")])
+        .await;
+    assert_eq!(server.stored_read(chapter, user).await, None);
+
+    let category = server
+        .insert_returning_id(|c| {
+            user_categories::table
+                .filter(user_categories::name.eq("Later"))
+                .select(user_categories::id)
+                .first(c)
+        })
+        .await
+        .to_string();
+    let second = second.to_string();
+    let answer = browser
+        .post(
+            "/web/series/batch/categories",
+            &[("serie", &second), ("add", &category)],
+        )
+        .await;
+    assert_eq!(answer.json::<Value>(), json!({"failed": 0}));
+    assert!(
+        browser
+            .get("/web/categories")
+            .await
+            .text()
+            .contains(&format!(r#"data-serie="{second}""#))
+    );
+
+    let best = rank(&server, "S").await.to_string();
+    let answer = browser
+        .post("/web/series/batch/rank", &[("serie", &serie), ("rank", &best)])
+        .await;
+    assert_eq!(answer.json::<Value>(), json!({"failed": 0}));
+    assert!(browser.get("/web/ranks").await.text().contains("First"));
+    browser
+        .post("/web/series/batch/rank", &[("serie", &serie), ("rank", "")])
+        .await;
+    assert!(!browser.get("/web/ranks").await.text().contains("First"));
+}
+
+#[tokio::test]
+async fn selecting_is_offered_only_for_what_the_user_may_change() {
+    let server = Server::with_web().await;
+    let serie = server.add_serie("Serie", None).await.to_string();
+    let browser = Browser::new(&server);
+    browser.sign_in("reader", PASSWORD).await;
+    assert!(!browser.get("/web/series").await.text().contains("data-select-start"));
+    let answer = browser
+        .post("/web/series/batch/read", &[("serie", &serie), ("read", "true")])
+        .await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
 }

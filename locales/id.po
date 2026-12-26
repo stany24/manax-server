@@ -427,3 +427,42 @@ msgstr "Terbaru dulu"
 
 msgid "Oldest first"
 msgstr "Terlama dulu"
+
+msgid "Select"
+msgstr "Pilih"
+
+msgid "Selected:"
+msgstr "Dipilih:"
+
+msgid "Select all"
+msgstr "Pilih semua"
+
+msgid "Rank"
+msgstr "Peringkat"
+
+msgid "Done"
+msgstr "Selesai"
+
+msgid "No rank"
+msgstr "Tanpa peringkat"
+
+msgid "Cancel"
+msgstr "Batal"
+
+msgid "Apply"
+msgstr "Terapkan"
+
+msgid "Series not changed:"
+msgstr "Seri yang tidak diubah:"
+
+msgid "Something went wrong."
+msgstr "Terjadi kesalahan."
+
+msgid "Mark all chapters of the selected series as read?"
+msgstr "Tandai semua bab dari seri yang dipilih sebagai sudah dibaca?"
+
+msgid "Mark all chapters of the selected series as unread? Your reading position in them is lost."
+msgstr "Tandai semua bab dari seri yang dipilih sebagai belum dibaca? Posisi baca Anda di dalamnya akan hilang."
+
+msgid "Checked adds, unchecked removes, a dash leaves it as it is."
+msgstr "Dicentang menambahkan, kosong menghapus, tanda setrip membiarkannya."

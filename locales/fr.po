@@ -430,3 +430,42 @@ msgstr "Plus récents d’abord"
 
 msgid "Oldest first"
 msgstr "Plus anciens d’abord"
+
+msgid "Select"
+msgstr "Sélectionner"
+
+msgid "Selected:"
+msgstr "Sélectionnées :"
+
+msgid "Select all"
+msgstr "Tout sélectionner"
+
+msgid "Rank"
+msgstr "Rang"
+
+msgid "Done"
+msgstr "Terminé"
+
+msgid "No rank"
+msgstr "Aucun rang"
+
+msgid "Cancel"
+msgstr "Annuler"
+
+msgid "Apply"
+msgstr "Appliquer"
+
+msgid "Series not changed:"
+msgstr "Séries non modifiées :"
+
+msgid "Something went wrong."
+msgstr "Une erreur s'est produite."
+
+msgid "Mark all chapters of the selected series as read?"
+msgstr "Marquer comme lus tous les chapitres des séries sélectionnées ?"
+
+msgid "Mark all chapters of the selected series as unread? Your reading position in them is lost."
+msgstr "Marquer comme non lus tous les chapitres des séries sélectionnées ? Votre position de lecture y sera perdue."
+
+msgid "Checked adds, unchecked removes, a dash leaves it as it is."
+msgstr "Cochée ajoute, décochée retire, un tiret ne change rien."

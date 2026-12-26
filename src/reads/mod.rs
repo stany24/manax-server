@@ -3,11 +3,12 @@
 //! minus 1. A finished read is final until it is deleted. Reads of chapters hidden from the user are neither read nor
 //! changed. A change asks for the caller and checks their permission; what is only read asks for the user.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::batch::{BatchResultDto, MAX_BATCH_SERIES, SeriesReadDto};
 use manax_library::dto::permission::Permission;
 use manax_library::dto::read::{
     ChapterProgress, ContinueReadingDto, ReadCreateDto, ReadDto, SerieProgressDto, is_finished, last_page,
@@ -16,6 +17,7 @@ use manax_library::dto::read::{
 use manax_library::notification::Notification;
 
 use crate::auth::Caller;
+use crate::batch;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::schema::{chapters, reads, users};
@@ -209,6 +211,60 @@ pub(crate) async fn forget(state: &AppState, caller: &Caller, id: i64) -> ApiRes
                 if deleted > 0 {
                     state.hub.notify(Audience::User(user_id), Notification::ReadDeleted(id));
                 }
+            },
+        )
+        .await
+}
+
+/// Finishes every chapter of the series, finished ones keeping the date they were read on, or forgets how far the
+/// user read any of them. The history is left alone. 403 without `WriteChapterRead`.
+pub(crate) async fn mark_series(state: &AppState, caller: &Caller, mark: SeriesReadDto) -> ApiResult<BatchResultDto> {
+    let (visibility, user_id) = writer(caller)?;
+    let ids = batch::serie_ids(mark.serie_ids, MAX_BATCH_SERIES)?;
+    let read = mark.read;
+    state
+        .change(
+            move |connection| {
+                connection.immediate_transaction(|connection| -> ApiResult<_> {
+                    let (found, failed) = batch::visible(connection, visibility, &ids)?;
+                    let chapters: Vec<(i64, i64, i64, Option<i64>)> = chapters::table
+                        .left_join(reads::table.on(reads::chapter_id.eq(chapters::id).and(reads::user_id.eq(user_id))))
+                        .filter(chapters::serie_id.eq_any(&found))
+                        .select((
+                            chapters::serie_id,
+                            chapters::id,
+                            chapters::number_of_pages,
+                            reads::page.nullable(),
+                        ))
+                        .load(connection)?;
+                    let now = Utc::now();
+                    let mut changed = BTreeSet::new();
+                    for (serie_id, chapter_id, pages, page) in chapters {
+                        let pages = unsigned(pages);
+                        if read {
+                            if page.is_some_and(|page| is_finished(unsigned(page), pages)) {
+                                continue;
+                            }
+                            store(connection, user_id, chapter_id, i64::from(last_page(pages)), now)?;
+                        } else {
+                            if page.is_none() {
+                                continue;
+                            }
+                            diesel::delete(reads::table.find((chapter_id, user_id))).execute(connection)?;
+                        }
+                        changed.insert(serie_id);
+                    }
+                    Ok((changed, failed))
+                })
+            },
+            async move |state, (changed, failed)| {
+                if !changed.is_empty() {
+                    let series = changed.into_iter().collect();
+                    state
+                        .hub
+                        .notify(Audience::User(user_id), Notification::ReadsChanged(series));
+                }
+                BatchResultDto { failed }
             },
         )
         .await

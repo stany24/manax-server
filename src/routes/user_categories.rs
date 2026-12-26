@@ -7,15 +7,17 @@ use std::collections::HashSet;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::batch::{BatchResultDto, MAX_BATCH_SERIES, SeriesCategoriesDto};
 use manax_library::dto::permission::Permission;
 use manax_library::dto::user_category::{UserCategoryCreateDto, UserCategoryDto, UserCategoryUpdateDto};
 
 use crate::auth::Caller;
+use crate::batch;
 use crate::error::{ApiError, ApiResult};
 use crate::schema::{series, user_categories, user_category_series};
 use crate::state::AppState;
@@ -25,6 +27,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/me/categories", get(list).post(create))
         .route("/api/me/categories/order", put(order))
+        .route("/api/me/categories/series", post(change_series))
         .route("/api/me/categories/{id}", put(rename).delete(delete))
         .route(
             "/api/me/categories/{id}/series/{serie_id}",
@@ -259,6 +262,75 @@ async fn order(State(state): State<AppState>, caller: Caller, Json(ids): Json<Ve
         })
         .await?;
     Ok(StatusCode::OK)
+}
+
+/// Puts many series in some of the caller's categories and takes them out of others, for the API and the web UI.
+pub(crate) async fn categorize(
+    state: &AppState,
+    caller: &Caller,
+    change: SeriesCategoriesDto,
+) -> ApiResult<BatchResultDto> {
+    caller.allow(&state.features, Permission::WriteMyCategories)?;
+    let (user_id, visibility) = (caller.user_id(), caller.visibility);
+    let SeriesCategoriesDto {
+        serie_ids,
+        add_category_ids: added,
+        remove_category_ids: removed,
+    } = change;
+    let ids = batch::serie_ids(serie_ids, MAX_BATCH_SERIES)?;
+    if (added.is_empty() && removed.is_empty()) || added.iter().any(|id| removed.contains(id)) {
+        return Err(ApiError::bad_request(ErrorCode::InvalidRequest));
+    }
+    state
+        .db
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<BatchResultDto> {
+                for &category in added.iter().chain(&removed) {
+                    find(connection, user_id, category)?;
+                }
+                let (found, failed) = batch::visible(connection, visibility, &ids)?;
+                let now = Utc::now();
+                for &category in &added {
+                    for &serie_id in &found {
+                        diesel::insert_into(user_category_series::table)
+                            .values((
+                                user_category_series::user_category_id.eq(category),
+                                user_category_series::serie_id.eq(serie_id),
+                                user_category_series::added.eq(now),
+                            ))
+                            .on_conflict_do_nothing()
+                            .execute(connection)?;
+                    }
+                }
+                diesel::delete(
+                    user_category_series::table
+                        .filter(user_category_series::user_category_id.eq_any(&removed))
+                        .filter(user_category_series::serie_id.eq_any(&found)),
+                )
+                .execute(connection)?;
+                Ok(BatchResultDto { failed })
+            })
+        })
+        .await
+}
+
+/// Puts many series in categories and takes them out of others.
+#[utoipa::path(
+    post,
+    path = "/api/me/categories/series",
+    operation_id = "user_categories_change_series",
+    tag = "user_categories",
+    description = "Puts the series in the categories added and takes them out of those removed; they stay as they are in the others. At most 100 series. 404 `UserCategoryDoesNotExist` for a category that is not the caller's. The series unknown or hidden are answered, the others are done.",
+    request_body = SeriesCategoriesDto,
+    responses((status = 200, body = BatchResultDto)),
+    security(("bearer" = [])),
+)]
+async fn change_series(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(change): Json<SeriesCategoriesDto>,
+) -> ApiResult<Json<BatchResultDto>> {
+    Ok(Json(categorize(&state, &caller, change).await?))
 }
 
 /// Does nothing when the serie is in it. 404 for a category that is not the caller's, or a serie that does not exist

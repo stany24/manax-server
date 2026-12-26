@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{self, get, put};
+use axum::routing::{self, get, post, put};
 use axum::{Json, Router};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::batch::{BatchResultDto, MAX_BATCH_SERIES, SeriesRankDto};
 use manax_library::dto::permission::Permission;
 use manax_library::dto::rank::{
     RankCreateDto, RankDeletionAction, RankDto, RankUpdateDto, UserRankCreateDto, UserRankDto,
@@ -18,6 +19,7 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use crate::auth::Caller;
+use crate::batch;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::logging::sanitize;
@@ -30,6 +32,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/ranks", get(list).post(create))
         .route("/api/ranks/{id}", put(update).delete(delete))
         .route("/api/me/ranks", get(my_ranks).post(set_my_rank))
+        .route("/api/me/ranks/series", post(set_series_rank))
         .route("/api/me/ranks/{serie_id}", routing::delete(remove_my_rank))
 }
 
@@ -360,6 +363,69 @@ async fn set_my_rank(
         })
         .await?;
     Ok(StatusCode::OK)
+}
+
+/// Gives many series the caller's rank, or drops theirs, for the API and the web UI.
+pub(crate) async fn rank_series(state: &AppState, caller: &Caller, wanted: SeriesRankDto) -> ApiResult<BatchResultDto> {
+    caller.allow(&state.features, Permission::SetMyRank)?;
+    let (user_id, visibility) = (caller.user_id(), caller.visibility);
+    let ids = batch::serie_ids(wanted.serie_ids, MAX_BATCH_SERIES)?;
+    let rank_id = wanted.rank_id;
+    state
+        .db
+        .run(move |connection| {
+            connection.immediate_transaction(|connection| -> ApiResult<BatchResultDto> {
+                if let Some(rank_id) = rank_id {
+                    find(connection, rank_id)?;
+                }
+                let (found, failed) = batch::visible(connection, visibility, &ids)?;
+                match rank_id {
+                    Some(rank_id) => {
+                        for serie_id in found {
+                            diesel::insert_into(user_ranks::table)
+                                .values((
+                                    user_ranks::user_id.eq(user_id),
+                                    user_ranks::serie_id.eq(serie_id),
+                                    user_ranks::rank_id.eq(rank_id),
+                                ))
+                                .on_conflict((user_ranks::user_id, user_ranks::serie_id))
+                                .do_update()
+                                .set(user_ranks::rank_id.eq(rank_id))
+                                .execute(connection)?;
+                        }
+                    }
+                    None => {
+                        diesel::delete(
+                            user_ranks::table
+                                .filter(user_ranks::user_id.eq(user_id))
+                                .filter(user_ranks::serie_id.eq_any(found)),
+                        )
+                        .execute(connection)?;
+                    }
+                }
+                Ok(BatchResultDto { failed })
+            })
+        })
+        .await
+}
+
+/// Gives many series one rank, or drops theirs.
+#[utoipa::path(
+    post,
+    path = "/api/me/ranks/series",
+    operation_id = "ranks_rank_series",
+    tag = "ranks",
+    description = "Gives the series the caller's rank, or with no `rankId` drops the one they had. At most 100 series. 404 `RankDoesNotExist` for an unknown rank. The series unknown or hidden are answered, the others are done.",
+    request_body = SeriesRankDto,
+    responses((status = 200, body = BatchResultDto)),
+    security(("bearer" = [])),
+)]
+async fn set_series_rank(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(wanted): Json<SeriesRankDto>,
+) -> ApiResult<Json<BatchResultDto>> {
+    Ok(Json(rank_series(&state, &caller, wanted).await?))
 }
 
 /// Drops the rank the caller gave the serie; nothing to drop is no error. 404 for an unknown or hidden serie.

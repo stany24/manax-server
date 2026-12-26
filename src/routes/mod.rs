@@ -19,6 +19,7 @@ mod serie_edit;
 mod serie_links;
 mod serie_search;
 pub(crate) mod series;
+mod series_batch;
 mod settings;
 mod source_plugins;
 pub(crate) mod stats;
@@ -48,6 +49,7 @@ pub fn router(state: AppState) -> Router {
         .merge(auth::routes())
         .merge(backup::routes())
         .merge(series::routes())
+        .merge(series_batch::routes())
         .merge(chapters::routes())
         .merge(settings::routes())
         .merge(limits::routes())

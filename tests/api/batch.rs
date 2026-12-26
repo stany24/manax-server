@@ -208,3 +208,51 @@ async fn series_are_deleted_with_their_folders_and_a_held_one_is_left() {
         .await
         .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
 }
+
+#[tokio::test]
+async fn series_are_put_in_categories_and_ranked_together() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    server.set_feature(&token, FeatureType::UserCategories, true).await;
+    server.set_feature(&token, FeatureType::Ranks, true).await;
+    let first = server.add_serie("First", None).await;
+    let second = server.add_serie("Second", None).await;
+    let add: i64 = server.add_category(&token, "Add").await.json();
+    let remove: i64 = server.add_category(&token, "Remove").await.json();
+    let left: i64 = server.add_category(&token, "Left").await.json();
+    server.category_serie(Method::PUT, &token, remove, first).await;
+    server.category_serie(Method::PUT, &token, left, second).await;
+    server.category_serie(Method::PUT, &token, add, first).await;
+
+    let body = json!({"serieIds": [first, second, 999], "addCategoryIds": [add], "removeCategoryIds": [remove]});
+    let answer = server.batch(&token, "/api/me/categories/series", body).await;
+    assert_eq!(failed(answer), [999]);
+    let series: Vec<Vec<i64>> = server
+        .categories(&token)
+        .await
+        .into_iter()
+        .map(|category| category.serie_ids)
+        .collect();
+    assert_eq!(series, [vec![first, second], vec![], vec![second]]);
+    let body = json!({"serieIds": [first], "addCategoryIds": [999]});
+    server
+        .batch(&token, "/api/me/categories/series", body)
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::UserCategoryDoesNotExist);
+
+    let rank = server.ranks(&token).await[0].id;
+    let body = json!({"serieIds": [first, second], "rankId": rank});
+    assert!(failed(server.batch(&token, "/api/me/ranks/series", body).await).is_empty());
+    assert_eq!(server.my_ranks(&token).await, [(first, rank), (second, rank)]);
+    let body = json!({"serieIds": [second, 999], "rankId": null});
+    assert_eq!(failed(server.batch(&token, "/api/me/ranks/series", body).await), [999]);
+    assert_eq!(server.my_ranks(&token).await, [(first, rank)]);
+    server
+        .batch(
+            &token,
+            "/api/me/ranks/series",
+            json!({"serieIds": [first], "rankId": 999}),
+        )
+        .await
+        .assert_refused(StatusCode::NOT_FOUND, ErrorCode::RankDoesNotExist);
+}

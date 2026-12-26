@@ -5,6 +5,7 @@ use manax_library::ErrorCode;
 use manax_library::api::ApiError;
 use manax_library::api::ManaxApi;
 use manax_library::dto::age_rating::AgeRatingCreateDto;
+use manax_library::dto::batch::SeriesEditDto;
 use manax_library::dto::chapter::NewChapterDto;
 use manax_library::dto::feature::Feature;
 use manax_library::dto::feature::FeatureType;
@@ -22,6 +23,7 @@ use manax_library::dto::read::ReadCreateDto;
 use manax_library::dto::save_point::SavePointCreateDto;
 use manax_library::dto::search::Search;
 use manax_library::dto::serie::SerieCreateDto;
+use manax_library::dto::serie::Status;
 use manax_library::dto::serie_link::SerieLinkDto;
 use manax_library::dto::setting::ImageFormat;
 use manax_library::dto::source::SerieSourceLinkDto;
@@ -439,4 +441,22 @@ async fn notifications() {
     }
     assert!(heard.is_some_and(|name| name.starts_with("Library ")));
     receiving.abort();
+}
+
+#[tokio::test]
+async fn batches() {
+    let server = Server::start().await;
+    let api = server.client("owner", PASSWORD).await;
+    let serie = server.add_serie("Serie", None).await;
+    server.add_pages(serie, 1, 2).await;
+    let failed = api.mark_series(&[serie, 999], true).await.unwrap();
+    assert_eq!(failed.len(), 1);
+    let edit = SeriesEditDto {
+        serie_ids: vec![serie],
+        status: Some(Status::Hiatus),
+        ..SeriesEditDto::default()
+    };
+    assert!(api.edit_series(&edit).await.unwrap().is_empty());
+    assert_eq!(api.serie(serie).await.unwrap().status, Status::Hiatus);
+    assert!(api.delete_series(&[serie]).await.unwrap().is_empty());
 }

@@ -23,6 +23,8 @@ pub struct Visit {
     pub newest_first: bool,
     /// The `id` of the element an htmx request swaps into, when it is one of the page's own parts.
     pub part: Option<String>,
+    /// Whether the page is asked for again by `live.js`.
+    pub live: bool,
     pub user: WebUser,
     pub access: Access,
     ctx: Ctx,
@@ -47,6 +49,7 @@ impl FromRequestParts<AppState> for Visit {
             lang: ctx.lang,
             newest_first: ctx.newest_first,
             part: ctx.target.clone().filter(|_| ctx.fragment),
+            live: ctx.live,
             access: user.access(state),
             user,
             ctx,

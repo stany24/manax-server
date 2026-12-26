@@ -11,7 +11,7 @@ use manax_library::dto::permission::Permission;
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::series::{Shown, library_tabs};
-use super::visit::Visit;
+use super::visit::{self, Visit};
 use super::{Tab, WebError};
 use crate::access::{Access, Card, TagLabel};
 use crate::error::ApiError;
@@ -54,6 +54,11 @@ struct Home {
     /// A user with no `ReadSeries` sees nothing to read.
     series_allowed: bool,
     tabs: Vec<Tab>,
+    /// The sections, when they come with the page; else each is asked for on its own.
+    whole: Option<Whole>,
+}
+
+struct Whole {
     featured: Vec<Featured>,
     /// Whether the featured series are shown over their banner.
     banners: bool,
@@ -61,58 +66,108 @@ struct Home {
     latest: Vec<Card>,
 }
 
+#[derive(Template)]
+#[template(path = "home_featured.html")]
+struct FeaturedPart {
+    lang: Lang,
+    featured: Vec<Featured>,
+    banners: bool,
+}
+
+#[derive(Template)]
+#[template(path = "home_reading.html")]
+struct ReadingPart {
+    lang: Lang,
+    reading: Vec<Reading>,
+}
+
+#[derive(Template)]
+#[template(path = "home_latest.html")]
+struct LatestPart {
+    lang: Lang,
+    latest: Vec<Card>,
+}
+
+/// `GET /web`: the tabs with a placeholder per section, which then asks for itself by its `id`. `live.js` gets the
+/// page whole, so nothing on screen goes back to a placeholder.
 pub async fn home(State(state): State<AppState>, visit: Visit) -> Result<Response, WebError> {
     let (lang, access) = (visit.lang, visit.access.clone());
-    let live = Live::of(&[Part::LibraryTabs, Part::Featured, Part::ContinueReading, Part::Cards]);
-    if !access.holds(Permission::ReadSeries) {
-        let page = Home {
-            lang,
-            live,
-            series_allowed: false,
-            tabs: Vec::new(),
-            featured: Vec::new(),
-            banners: false,
-            reading: Vec::new(),
-            latest: Vec::new(),
-        };
-        return Ok(visit.page(lang.t("Home"), &page));
+    let allowed = access.holds(Permission::ReadSeries);
+    match visit.part.as_deref() {
+        // A section of a user who may see no series any more is gone.
+        Some("home-featured") => {
+            let banners = access.banners();
+            let featured = state
+                .db
+                .run(move |connection| Ok::<_, ApiError>(featured(connection, &access)?))
+                .await?;
+            return Ok(visit::part(&FeaturedPart {
+                lang,
+                featured,
+                banners,
+            }));
+        }
+        Some("home-reading") => {
+            let reading = state.db.run(move |connection| reading(connection, &access)).await?;
+            return Ok(visit::part(&ReadingPart { lang, reading }));
+        }
+        Some("home-latest") => {
+            let latest = state.db.run(move |connection| latest(connection, &access)).await?;
+            return Ok(visit::part(&LatestPart { lang, latest }));
+        }
+        _ => {}
     }
+    let live = Live::of(&[Part::LibraryTabs, Part::Featured, Part::ContinueReading, Part::Cards]);
+    let refresh = visit.live;
     let banners = access.banners();
-    let (libraries, featured, reading, latest) = state
-        .db
-        .run(move |connection| -> Result<_, ApiError> {
-            let reading = access
-                .continue_reading(connection, CONTINUE_READING)?
-                .into_iter()
-                .map(|(item, title)| Reading {
-                    serie_id: item.chapter.serie_id,
-                    chapter_id: item.chapter.id,
-                    title,
-                    number: item.chapter.number,
-                    page: item.read.map(|read| read.page + 1),
-                    pages: item.chapter.number_of_pages,
-                })
-                .collect();
-            let latest = first_by(connection, &access, OrderKey::Updated, LATEST)?;
-            Ok((
-                access.libraries(connection)?,
-                featured(connection, &access)?,
-                reading,
-                access.cards(connection, &latest)?,
-            ))
-        })
-        .await?;
+    let (libraries, whole) = if allowed {
+        state
+            .db
+            .run(move |connection| -> Result<_, ApiError> {
+                let whole = if refresh {
+                    Some(Whole {
+                        featured: featured(connection, &access)?,
+                        banners,
+                        reading: reading(connection, &access)?,
+                        latest: latest(connection, &access)?,
+                    })
+                } else {
+                    None
+                };
+                Ok((access.libraries(connection)?, whole))
+            })
+            .await?
+    } else {
+        (Vec::new(), None)
+    };
     let page = Home {
         lang,
         live,
-        series_allowed: true,
+        series_allowed: allowed,
         tabs: library_tabs(lang, libraries, &Shown::Home),
-        featured,
-        banners,
-        reading,
-        latest,
+        whole,
     };
     Ok(visit.page(lang.t("Home"), &page))
+}
+
+fn reading(connection: &mut SqliteConnection, access: &Access) -> Result<Vec<Reading>, ApiError> {
+    Ok(access
+        .continue_reading(connection, CONTINUE_READING)?
+        .into_iter()
+        .map(|(item, title)| Reading {
+            serie_id: item.chapter.serie_id,
+            chapter_id: item.chapter.id,
+            title,
+            number: item.chapter.number,
+            page: item.read.map(|read| read.page + 1),
+            pages: item.chapter.number_of_pages,
+        })
+        .collect())
+}
+
+fn latest(connection: &mut SqliteConnection, access: &Access) -> Result<Vec<Card>, ApiError> {
+    let ids = first_by(connection, access, OrderKey::Updated, LATEST)?;
+    access.cards(connection, &ids)
 }
 
 /// The first series of a list of them all, the greatest first.

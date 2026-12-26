@@ -58,6 +58,8 @@
 {% endif %}
 <span id="live" hidden hx-push-url="false" hx-swap="innerHTML show:none"{% if who.is_some() %} data-events="{{ events }}"{% endif %}></span>
 <main id="content">{{ content|safe }}</main>
+{% if who.is_some() %}<div id="placeholder" aria-busy="true" hidden></div>
+{% include "placeholders.html" %}{% endif %}
 {% if who.is_none() %}{% include "languages.html" %}{% endif %}
 </body>
 </html>

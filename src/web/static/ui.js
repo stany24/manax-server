@@ -1,5 +1,5 @@
 // The look of the web UI that CSS alone cannot give: the theme, accent and series previews chosen, the page marked in the navigation, menus that
-// close as menus do, and the newly added series taking turns. Loaded before the page is drawn, for the theme. No
+// close as menus do, placeholders while a page comes, and the newly added series taking turns. Loaded before the page is drawn, for the theme. No
 // library, no inline script: the pages' CSP allows this file only.
 (() => {
   'use strict';
@@ -223,6 +223,62 @@
       if (link.dataset.section.split(' ').includes(at.dataset.at)) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
+  }
+
+  // ---- placeholders ------------------------------------------------------------------------------------------
+
+  // The navigation request under way, and the entries marked before its placeholder was shown.
+  let asked = null;
+  let marked = null;
+
+  // The content is hidden, not removed: the link clicked may be in it, and htmx needs it where it is.
+  function showPlaceholder(path) {
+    const template = document.querySelector(`template[data-placeholder="${CSS.escape(path)}"]`);
+    if (!template) return;
+    const placeholder = document.getElementById('placeholder');
+    placeholder.replaceChildren(template.content.cloneNode(true));
+    placeholder.hidden = false;
+    document.getElementById('content').hidden = true;
+    marked = [...document.querySelectorAll('[data-section][aria-current]')];
+    for (const link of document.querySelectorAll('[data-section]')) {
+      if (link.dataset.section.split(' ').includes(template.dataset.at)) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    window.scrollTo(0, 0);
+  }
+
+  // `failed`: nothing came to take its place, so the page left is the one still shown.
+  function dropPlaceholder(failed) {
+    if (!marked) return;
+    document.getElementById('placeholder').hidden = true;
+    document.getElementById('placeholder').replaceChildren();
+    document.getElementById('content').hidden = false;
+    if (failed) {
+      for (const link of document.querySelectorAll('[data-section]')) link.removeAttribute('aria-current');
+      for (const link of marked) link.setAttribute('aria-current', 'page');
+    }
+    marked = null;
+  }
+
+  document.addEventListener('htmx:beforeRequest', (event) => {
+    const { elt, target, xhr, pathInfo } = event.detail;
+    if (target?.id !== 'content' || !elt.matches('a')) return;
+    // The last link clicked wins, whatever order the answers would come in.
+    asked?.abort();
+    dropPlaceholder(true);
+    asked = xhr;
+    showPlaceholder(pathInfo.requestPath);
+  });
+
+  document.addEventListener('htmx:afterSwap', (event) => {
+    const { target, requestConfig } = event.detail;
+    if (target?.id === 'content' && !requestConfig?.headers?.['X-Live']) dropPlaceholder(false);
+  });
+
+  for (const failure of ['htmx:sendError', 'htmx:sendAbort', 'htmx:timeout']) {
+    document.addEventListener(failure, (event) => {
+      if (event.detail.xhr === asked) dropPlaceholder(true);
+    });
   }
 
   // ---- the history ---------------------------------------------------------------------------------------------

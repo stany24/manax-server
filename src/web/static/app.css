@@ -2459,7 +2459,67 @@ a.tag-card:hover {
   }
 }
 
+/* ---- placeholders, while a page or a section comes ---- */
+
+.skeleton {
+  display: block;
+  border-radius: var(--radius);
+  background: var(--control);
+  animation: pulse 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes pulse {
+  to {
+    opacity: 0.45;
+  }
+}
+
+.sk-heading {
+  width: 160px;
+  height: 20px;
+  margin-bottom: 12px;
+}
+
+.sk-line {
+  height: 12px;
+  margin-top: 6px;
+}
+
+.sk-line.short {
+  width: 60%;
+}
+
+.sk-cover {
+  aspect-ratio: 2 / 3;
+}
+
+.sk-reading {
+  height: 86px;
+}
+
+.sk-row {
+  height: 44px;
+}
+
+.sk-panel {
+  height: 180px;
+}
+
+.tabs .sk-tab {
+  align-self: center;
+  width: 72px;
+  height: 18px;
+}
+
+.page-header .sk-heading {
+  margin-bottom: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+
   .cover,
   .preview {
     transition: none;

@@ -40,6 +40,13 @@ import { MODES, Pager } from './pager.js';
     }
   }
 
+  function showChoice(dropdown, value) {
+    const radio = dropdown?.querySelector(`input[value="${CSS.escape(value)}"]`);
+    if (!radio) return;
+    radio.checked = true;
+    dropdown.querySelector('[data-shown]').textContent = radio.parentElement.textContent;
+  }
+
   function start(root) {
     const chapter = root.dataset.chapter;
     const serie = root.dataset.serie;
@@ -47,7 +54,7 @@ import { MODES, Pager } from './pager.js';
     const canReport = root.dataset.report === '1';
     const failedText = root.dataset.failed || '';
     const stage = root.querySelector('[data-stage]');
-    const select = root.querySelector('[data-mode]');
+    const modes = root.querySelector('.dropdown');
     const position = root.querySelector('[data-position]');
     const nextChapter = root.querySelector('[data-next]');
     const base = '/web/chapters/' + chapter;
@@ -184,7 +191,7 @@ import { MODES, Pager } from './pager.js';
       drawn = true;
       stage.replaceChildren();
       stage.className = 'reader-stage ' + (pager.strip ? 'strip' : 'paged');
-      if (select) select.value = pager.choice;
+      showChoice(modes, pager.choice);
       if (count === 0) return;
       if (pager.strip) {
         showStrip();
@@ -278,7 +285,9 @@ import { MODES, Pager } from './pager.js';
 
     function onKey(event) {
       if (event.ctrlKey || event.altKey || event.metaKey) return;
-      if (event.target instanceof HTMLElement && ['SELECT', 'INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
+      if (event.target instanceof HTMLElement && ['INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
+      // The keys of an open dropdown and of its button are not those of the pages.
+      if (event.target instanceof Element && event.target.closest('.dropdown')) return;
       const move = drawn ? pager.key(event.key, event.shiftKey) : null;
       if (move === null) return;
       event.preventDefault();
@@ -386,13 +395,14 @@ import { MODES, Pager } from './pager.js';
     stage.addEventListener('scroll', onScroll, { passive: true });
     stage.addEventListener('touchstart', onTouchStart, { passive: true });
     stage.addEventListener('touchend', onTouchEnd, { passive: true });
-    if (select) {
-      select.addEventListener('change', () => {
-        pager.choose(select.value);
+    if (modes) {
+      modes.addEventListener('change', (event) => {
+        pager.choose(event.target.value);
         storeMode(serie, pager.choice);
-        select.blur();
         applyMode();
       });
+      // The keys go back to the pages.
+      modes.addEventListener('dropdown:picked', () => document.activeElement?.blur());
     }
 
     // The layout is known before any image arrives.

@@ -20,6 +20,8 @@ use crate::reads::mark_series;
 use crate::routes::ranks::{rank_series, scale};
 use crate::routes::user_categories::{categories_of, categorize};
 use crate::state::AppState;
+use crate::web::dropdown::{Choice, Dropdown};
+use crate::web::lang::Lang;
 
 /// What the caller may do to the series they select.
 #[derive(Default)]
@@ -59,6 +61,18 @@ impl Actions {
     }
 
     /// Whether there is anything to select series for.
+    /// The rank to give, the best one chosen at first.
+    pub fn rank_choice(&self, lang: &Lang) -> Dropdown {
+        let mut choices: Vec<Choice> = self
+            .ranks
+            .iter()
+            .enumerate()
+            .map(|(place, (id, name))| Choice::named(*id, name.clone(), place == 0))
+            .collect();
+        choices.push(Choice::new("", lang.t("No rank"), choices.is_empty()));
+        Dropdown::new(lang.t("Rank"), "rank", choices)
+    }
+
     pub fn any(&self) -> bool {
         self.reads || !self.categories.is_empty() || !self.ranks.is_empty()
     }

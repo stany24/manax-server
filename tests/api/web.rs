@@ -864,6 +864,11 @@ async fn the_series_list_is_sorted_searched_and_filtered() {
     assert_eq!(titles(&updated.text()), ["beta", "Gamma", "Alpha"], "latest first");
     let oldest = browser.get("/web/series?sort=updated&order=asc").await;
     assert_eq!(titles(&oldest.text()), ["Alpha", "Gamma", "beta"]);
+    let sorts = oldest.text();
+    assert!(!sorts.contains("<select"), "{sorts}");
+    assert!(sorts.contains(r#"name="sort" value="updated" checked>"#), "{sorts}");
+    assert!(sorts.contains(r#"name="order" value="asc" checked>"#));
+    assert!(sorts.contains("<span data-shown>Ascending</span>"));
     let chapters = browser.get("/web/series?sort=chapters").await;
     assert_eq!(titles(&chapters.text()), ["Gamma", "beta", "Alpha"]);
     assert!(chapters.text().contains("2 chapters"));
@@ -1409,6 +1414,8 @@ async fn the_reader_opens_a_chapter_where_the_user_stopped_with_its_neighbours()
     assert!(text.contains(&format!(r#"data-previous href="/web/chapters/{first}""#)));
     assert!(text.contains(&format!(r#"data-next href="/web/chapters/{third}""#)));
     assert!(text.contains("Long strip"));
+    assert!(!text.contains("<select"), "{text}");
+    assert!(text.contains(r#"name="mode" value="auto" checked>"#));
     assert!(text.contains("Moon · Chapter 2"), "the title says where");
 
     // The ends have one neighbour.
@@ -2785,6 +2792,9 @@ async fn the_tags_page_lists_the_tags_searched_and_sorted_with_their_series() {
     let sorted = browser.get("/web/tags?sort=series").await.text();
     assert_eq!(names(&sorted), ["action", "Space &#60;3", "Unused"]);
     server.add_tag("Zoo", &[moon, sun]).await;
+    let chosen = browser.get("/web/tags?sort=series").await.text();
+    assert!(!chosen.contains("<select"), "{chosen}");
+    assert!(chosen.contains(r#"name="sort" value="series" checked>"#));
     let sorted = browser.get("/web/tags?sort=series").await.text();
     assert_eq!(names(&sorted), ["action", "Zoo", "Space &#60;3", "Unused"]);
     // Searched, the cards come alone.
@@ -3043,6 +3053,10 @@ async fn selected_series_are_marked_categorized_and_ranked() {
         assert!(page.contains("data-select-start"), "{path}");
         assert!(page.contains(&format!(r#"data-serie="{first}""#)), "{path}");
         assert!(page.contains("Later</label>"), "{path}");
+        assert!(!page.contains("<select"), "{path}");
+        // The best rank is the one chosen at first.
+        assert!(page.contains("<span data-shown>SSS</span>"), "{path}");
+        assert!(page.contains(r#"name="rank" value="">No rank</label>"#), "{path}");
     }
     let ids: Vec<i64> = browser.get("/web/series/ids?q=fir").await.json();
     assert_eq!(ids, [first]);

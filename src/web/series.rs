@@ -11,6 +11,7 @@ use manax_library::dto::serie::{SerieRelationType, Status};
 use manax_library::dto::volume::volume_range;
 
 use super::batch::Actions;
+use super::dropdown::{Choice, Dropdown};
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::session::WebUser;
@@ -210,12 +211,6 @@ pub struct Pick {
     pub checked: bool,
 }
 
-struct Choice {
-    key: &'static str,
-    label: &'static str,
-    selected: bool,
-}
-
 #[derive(Template)]
 #[template(path = "series.html")]
 struct ListPage<'a> {
@@ -226,8 +221,8 @@ struct ListPage<'a> {
     results: Results<'a>,
     tags: &'a [Pick],
     chosen_tags: usize,
-    sorts: Vec<Choice>,
-    descending: bool,
+    sort: Dropdown,
+    order: Dropdown,
     actions: Actions,
 }
 
@@ -307,15 +302,22 @@ pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): Ra
             results,
             tags: &tag_picks,
             chosen_tags,
-            sorts: SORTS
-                .into_iter()
-                .map(|sort| Choice {
-                    key: sort_key(sort),
-                    label: sort_label(lang, sort),
-                    selected: sort == listing.sort,
-                })
-                .collect(),
-            descending: listing.descending,
+            sort: Dropdown::new(
+                lang.t("Sort by"),
+                "sort",
+                SORTS
+                    .into_iter()
+                    .map(|sort| Choice::new(sort_key(sort), sort_label(lang, sort), sort == listing.sort))
+                    .collect(),
+            ),
+            order: Dropdown::new(
+                lang.t("Order"),
+                "order",
+                vec![
+                    Choice::new("asc", lang.t("Ascending"), !listing.descending),
+                    Choice::new("desc", lang.t("Descending"), listing.descending),
+                ],
+            ),
             actions,
         },
     ))

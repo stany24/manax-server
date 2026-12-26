@@ -1,0 +1,6 @@
+<details class="drop dropdown">
+  <summary class="button" title="{{ label }}"><span class="visually-hidden">{{ label }}: </span><span data-shown>{{ current() }}</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+  <div class="panel choices" role="radiogroup" aria-label="{{ label }}">
+    {% for choice in choices %}<label class="option"><input type="radio" class="visually-hidden" name="{{ name }}" value="{{ choice.value }}"{% if choice.selected %} checked{% endif %}>{{ choice.text() }}</label>{% endfor %}
+  </div>
+</details>

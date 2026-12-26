@@ -84,6 +84,7 @@ fn opds_page() {}
         super::series::list,
         super::serie_edit::create,
         super::series::lookup,
+        super::series::latest,
         super::serie_search::search,
         super::series::one,
         super::serie_edit::update,

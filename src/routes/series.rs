@@ -1,11 +1,14 @@
-use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::chapter::LatestChapterDto;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::read::ReadDto;
@@ -16,7 +19,7 @@ use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
 use crate::schema::{chapters, reads, series};
-use crate::serie::{MAX_LOOKUP, is_visible, load_series};
+use crate::serie::{MAX_LOOKUP, is_visible, latest_chapters, load_series};
 use crate::state::AppState;
 use crate::storage::serie_files;
 use crate::visibility::visible_series;
@@ -25,6 +28,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/series", get(list).post(serie_edit::create))
         .route("/api/series/lookup", post(lookup))
+        .route("/api/series/latest-chapters", get(latest))
         .route("/api/series/search", post(serie_search::search))
         .route(
             "/api/series/{id}",
@@ -61,6 +65,41 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
         })
         .await?;
     Ok(Json(ids))
+}
+
+/// The most series `latest-chapters` answers: each is a variable of a query.
+const MAX_LATEST: i64 = 10_000;
+
+#[utoipa::path(
+    get,
+    path = "/api/series/latest-chapters",
+    operation_id = "series_latest_chapters",
+    tag = "series",
+    description = "The visible series that got a chapter last, the newest first, each with the number of that chapter.",
+    params(("count" = Option<i64>, Query, description = "How many series, 20 by default, 10000 at most")),
+    responses((status = 200, body = Vec<LatestChapterDto>)),
+    security(("bearer" = [])),
+)]
+async fn latest(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(query): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Vec<LatestChapterDto>>> {
+    caller.require(Permission::ReadSeries)?;
+    caller.require(Permission::ReadChapters)?;
+    let count = match query.get("count") {
+        Some(count) => count
+            .parse::<i64>()
+            .map_err(|_| ApiError::for_status(StatusCode::BAD_REQUEST))?,
+        None => 20,
+    }
+    .clamp(1, MAX_LATEST);
+    let visibility = caller.visibility;
+    let latest = state
+        .db
+        .run(move |connection| latest_chapters(connection, visibility, count).map_err(ApiError::from))
+        .await?;
+    Ok(Json(latest))
 }
 
 #[utoipa::path(

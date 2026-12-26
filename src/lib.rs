@@ -2,6 +2,7 @@ mod access;
 pub mod address;
 pub mod auth;
 pub mod backup;
+mod batch;
 pub mod changes;
 pub mod config;
 pub mod data_folder;

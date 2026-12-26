@@ -77,7 +77,7 @@ fn refresh(kind: NotificationType) -> Option<Refresh> {
         T::ChapterAdded | T::ChapterUpdated => (Topic::Chapters, Some(Serie::SerieId)),
         // Its id only.
         T::ChapterRemoved => (Topic::Chapters, None),
-        T::ReadCreated | T::ReadDeleted => (Topic::Reads, None),
+        T::ReadCreated | T::ReadDeleted | T::ReadsChanged => (Topic::Reads, None),
         T::TagCreated | T::TagUpdated | T::TagDeleted => (Topic::Tags, None),
         T::PersonUpdated | T::PersonDeleted | T::PersonRoleUpdated | T::PersonRoleDeleted => (Topic::Persons, None),
         T::VolumeCreated | T::VolumeUpdated => (Topic::Volumes, Some(Serie::SerieId)),

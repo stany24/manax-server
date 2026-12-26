@@ -7,11 +7,12 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use manax_library::dto::action::Action;
+use manax_library::dto::batch::{BatchResultDto, SeriesReadDto};
 use manax_library::dto::read::{ContinueReadingDto, ReadCreateDto, SerieProgressDto};
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
-use crate::reads::{continue_reading_of, forget, progress_of, record, record_before, record_for};
+use crate::reads::{continue_reading_of, forget, mark_series, progress_of, record, record_before, record_for};
 use crate::state::AppState;
 
 const MAX_CONTINUE_READING: i64 = 100;
@@ -21,6 +22,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/me/continue-reading", get(continue_reading))
         .route("/api/me/progress", get(progress))
         .route("/api/me/reads", post(read))
+        .route("/api/me/reads/series", post(read_series))
         .route("/api/me/reads/before/{id}", post(read_previous))
         .route("/api/me/reads/{id}", delete(unread))
         .route("/api/users/{id}/reads", post(read_for))
@@ -40,6 +42,25 @@ pub fn routes() -> Router<AppState> {
 )]
 async fn read(State(state): State<AppState>, caller: Caller, Json(create): Json<ReadCreateDto>) -> ApiResult<()> {
     record(&state, &caller, create).await
+}
+
+/// Marks every chapter of many series as read or unread. The history is left alone.
+#[utoipa::path(
+    post,
+    path = "/api/me/reads/series",
+    operation_id = "reads_read_series",
+    tag = "reads",
+    description = "Finishes every chapter of the series, finished ones keeping the date they were read on, or with `read` false forgets how far the caller read any of them. The history is left alone. At most 100 series. The series unknown or hidden are answered, the others are done.",
+    request_body = SeriesReadDto,
+    responses((status = 200, body = BatchResultDto)),
+    security(("bearer" = [])),
+)]
+async fn read_series(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(mark): Json<SeriesReadDto>,
+) -> ApiResult<Json<BatchResultDto>> {
+    Ok(Json(mark_series(&state, &caller, mark).await?))
 }
 
 /// Records what another user read elsewhere, for a migration. A read as far or further is left alone, and so is the

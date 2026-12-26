@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::http::header;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::chapter::LatestChapterDto;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::read::ReadDto;
@@ -818,4 +819,49 @@ async fn a_relation_changes_on_both_series_at_once() {
 
     set(one, json!([])).await;
     assert_eq!(relations_of(&server, token, two).await, [(three, 1)]);
+}
+
+#[tokio::test]
+async fn series_are_listed_by_the_chapter_they_got_last() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await.access_token;
+    let first = server.add_serie("First", None).await;
+    let second = server.add_serie("Second", None).await;
+    let hidden = server.add_serie("Hidden", Some("Adult")).await;
+    server.add_serie("Empty", None).await;
+    server.add_chapter(first, 1, &[]).await;
+    server.add_chapter(second, 7, &[]).await;
+    server.add_chapter(hidden, 1, &[]).await;
+    // Added after the others, though its number is lower than the one held.
+    server.add_chapter(first, 5, &[]).await;
+    server.add_chapter(first, 2, &[]).await;
+    server
+        .add_user(
+            "kid",
+            PASSWORD,
+            "Everyone",
+            &[Permission::ReadSeries, Permission::ReadChapters],
+        )
+        .await;
+    let kid = server.sign_in("kid", PASSWORD).await.access_token;
+    let latest = async |token: &str, query: &str| -> Vec<(i64, u32)> {
+        let answer = server
+            .call(
+                Method::GET,
+                &format!("/api/series/latest-chapters{query}"),
+                Some(token),
+                None,
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        answer
+            .json::<Vec<LatestChapterDto>>()
+            .into_iter()
+            .map(|latest| (latest.serie_id, latest.number))
+            .collect()
+    };
+
+    assert_eq!(latest(&owner, "").await, [(first, 2), (hidden, 1), (second, 7)]);
+    assert_eq!(latest(&owner, "?count=1").await, [(first, 2)]);
+    assert_eq!(latest(&kid, "").await, [(first, 2), (second, 7)]);
 }

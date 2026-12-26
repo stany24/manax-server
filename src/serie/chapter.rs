@@ -1,10 +1,15 @@
 //! A chapter as stored.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
+use diesel::dsl::sql;
 use diesel::prelude::*;
-use manax_library::dto::chapter::ChapterDto;
+use diesel::sql_types::Text;
+use manax_library::dto::chapter::{ChapterDto, LatestChapterDto};
 
 use crate::schema::chapters;
+use crate::visibility::{Visibility, visible_serie_ids};
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = chapters, check_for_backend(diesel::sqlite::Sqlite))]
@@ -30,4 +35,35 @@ impl Chapter {
             last_modification: self.last_modification,
         }
     }
+}
+
+/// The last `count` series that got a chapter, those `visibility` shows, the newest first.
+pub(crate) fn latest_chapters(
+    connection: &mut SqliteConnection,
+    visibility: Visibility,
+    count: i64,
+) -> QueryResult<Vec<LatestChapterDto>> {
+    let series: Vec<i64> = chapters::table
+        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+        .group_by(chapters::serie_id)
+        .select(chapters::serie_id)
+        .order((sql::<Text>("MAX(creation)").desc(), chapters::serie_id.desc()))
+        .limit(count)
+        .load(connection)?;
+    let rows: Vec<(i64, i64, DateTime<Utc>)> = chapters::table
+        .filter(chapters::serie_id.eq_any(&series))
+        .select((chapters::serie_id, chapters::number, chapters::creation))
+        .load(connection)?;
+    let mut latest: HashMap<i64, (DateTime<Utc>, i64)> = HashMap::new();
+    for (serie_id, number, creation) in rows {
+        let held = latest.entry(serie_id).or_insert((creation, number));
+        *held = (*held).max((creation, number));
+    }
+    Ok(series
+        .into_iter()
+        .filter_map(|serie_id| {
+            let number = latest.get(&serie_id)?.1 as u32;
+            Some(LatestChapterDto { serie_id, number })
+        })
+        .collect())
 }

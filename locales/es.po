@@ -426,7 +426,7 @@ msgid "No related series."
 msgstr "No hay series relacionadas."
 
 msgid "Newest first"
-msgstr "Más recientes primero"
+msgstr "Primero lo más reciente"
 
 msgid "Oldest first"
-msgstr "Más antiguas primero"
+msgstr "Primero lo más antiguo"

@@ -331,8 +331,8 @@ select {
 
 .languages button {
   flex: 1;
-  height: 32px;
-  padding: 0 10px;
+  min-height: 32px;
+  padding: 4px 10px;
   border: 0;
   border-radius: var(--radius-small);
   background: transparent;

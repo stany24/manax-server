@@ -514,7 +514,7 @@ async fn the_language_comes_from_accept_language_english_otherwise() {
     let missing = french.get("/web/nothing").await.text();
     assert!(missing.contains("Page introuvable"), "{missing}");
 
-    for header in ["de, ja;q=0.7", "", "*"] {
+    for header in ["nl, ja;q=0.7", "", "*"] {
         let browser = Browser::new(&server).with("accept-language", Box::leak(header.to_owned().into_boxed_str()));
         assert!(
             browser.get("/web/login").await.text().contains(r#"<html lang="en">"#),

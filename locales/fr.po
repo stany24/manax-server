@@ -159,7 +159,7 @@ msgid "Spin-off"
 msgstr "Dérivé"
 
 msgid "Tags"
-msgstr "Étiquettes"
+msgstr "Tags"
 
 msgid "Unread"
 msgstr "Non lu"
@@ -402,16 +402,16 @@ msgid "Nothing read yet."
 msgstr "Rien lu pour l’instant."
 
 msgid "Show older"
-msgstr "Voir plus anciens"
+msgstr "Voir les plus anciennes"
 
 msgid "Search a tag"
-msgstr "Rechercher une étiquette"
+msgstr "Rechercher un tag"
 
 msgid "No tags yet."
-msgstr "Aucune étiquette pour l'instant."
+msgstr "Aucun tag pour l'instant."
 
 msgid "No tags found."
-msgstr "Aucune étiquette trouvée."
+msgstr "Aucun tag trouvé."
 
 msgid "No people yet."
 msgstr "Aucune personne pour l’instant."

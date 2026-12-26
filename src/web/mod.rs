@@ -9,6 +9,7 @@
 //! most once ([`Session`]), for the handler and the refusal alike. A page handler takes a [`visit::Visit`].
 
 mod assets;
+mod batch;
 mod categories;
 mod history;
 pub mod lang;
@@ -88,6 +89,10 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/", any(not_found))
         .route("/web/{*path}", any(not_found));
     let files = Router::new()
+        .route("/web/series/ids", get(batch::ids))
+        .route("/web/series/batch/read", post(batch::read))
+        .route("/web/series/batch/categories", post(batch::categories))
+        .route("/web/series/batch/rank", post(batch::rank))
         .route("/web/series/{id}/poster", get(series::poster))
         .route("/web/series/{id}/banner", get(series::banner))
         .route("/web/persons/{id}/poster", get(persons::poster))

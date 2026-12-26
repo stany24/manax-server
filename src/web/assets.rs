@@ -21,9 +21,10 @@ const READER: &str = "reader.js";
 const LIVE: &str = "live.js";
 const UI: &str = "ui.js";
 const LISTS: &str = "lists.js";
+const SELECT: &str = "select.js";
 const ICON: &str = "icon.svg";
 
-const ASSETS: [Asset; 12] = [
+const ASSETS: [Asset; 14] = [
     Asset {
         name: CSS,
         content_type: "text/css; charset=utf-8",
@@ -70,6 +71,17 @@ const ASSETS: [Asset; 12] = [
         name: "filters.js",
         content_type: "text/javascript; charset=utf-8",
         bytes: include_bytes!("static/filters.js"),
+    },
+    Asset {
+        name: SELECT,
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("static/select.js"),
+    },
+    // What it imports.
+    Asset {
+        name: "selection.js",
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("static/selection.js"),
     },
     Asset {
         name: ICON,
@@ -119,6 +131,7 @@ pub struct Urls {
     pub live: String,
     pub ui: String,
     pub lists: String,
+    pub select: String,
     pub icon: String,
 }
 
@@ -131,6 +144,7 @@ pub fn urls() -> &'static Urls {
         live: url(LIVE),
         ui: url(UI),
         lists: url(LISTS),
+        select: url(SELECT),
         icon: url(ICON),
     })
 }

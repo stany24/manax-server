@@ -32,5 +32,6 @@
   {% endif %}
   <noscript><button class="button" type="submit">{{ lang.t("Search") }}</button></noscript>
 </form>
+{% if actions.any() %}{% include "select.html" %}{% endif %}
 <div id="results" class="grid" aria-live="polite">{{ results|safe }}</div>
 </div>

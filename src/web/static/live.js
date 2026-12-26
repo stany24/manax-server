@@ -81,7 +81,7 @@
   function typing() {
     const field = document.activeElement;
     const content = document.getElementById('content');
-    if (content && content.querySelector('details.drop[open]')) {
+    if (content && content.querySelector('details.drop[open], dialog[open]')) {
       return true;
     }
     return !!field && !!content && content.contains(field) && field.matches('input, select, textarea');

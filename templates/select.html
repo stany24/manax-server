@@ -1,0 +1,56 @@
+<div class="select-bar" data-select data-failed="{{ lang.t("Series not changed:") }}" data-error="{{ lang.t("Something went wrong.") }}">
+  <button type="button" class="button" data-select-start>{{ lang.t("Select") }}</button>
+  <div class="select-actions" data-select-actions hidden>
+    <span class="muted" aria-live="polite">{{ lang.t("Selected:") }} <span data-select-count>0</span></span>
+    <button type="button" class="button" data-select-all>{{ lang.t("Select all") }}</button>
+    {% if actions.reads %}
+    <button type="button" class="button" data-open="read" data-needs-selection>{{ lang.t("Mark as read") }}</button>
+    <button type="button" class="button" data-open="unread" data-needs-selection>{{ lang.t("Mark as unread") }}</button>
+    {% endif %}
+    {% if !actions.categories.is_empty() %}<button type="button" class="button" data-open="categories" data-needs-selection>{{ lang.t("Categories") }}</button>{% endif %}
+    {% if !actions.ranks.is_empty() %}<button type="button" class="button" data-open="rank" data-needs-selection>{{ lang.t("Rank") }}</button>{% endif %}
+    <button type="button" class="button" data-select-done>{{ lang.t("Done") }}</button>
+  </div>
+  <p class="muted" role="status" data-select-message></p>
+  {% if actions.reads %}
+  <dialog data-dialog="read">
+    <p>{{ lang.t("Mark all chapters of the selected series as read?") }}</p>
+    <div class="dialog-actions">
+      <button type="button" class="button" data-close>{{ lang.t("Cancel") }}</button>
+      <button type="button" class="button primary" data-apply="read">{{ lang.t("Mark as read") }}</button>
+    </div>
+  </dialog>
+  <dialog data-dialog="unread">
+    <p>{{ lang.t("Mark all chapters of the selected series as unread? Your reading position in them is lost.") }}</p>
+    <div class="dialog-actions">
+      <button type="button" class="button" data-close>{{ lang.t("Cancel") }}</button>
+      <button type="button" class="button primary" data-apply="unread">{{ lang.t("Mark as unread") }}</button>
+    </div>
+  </dialog>
+  {% endif %}
+  {% if !actions.categories.is_empty() %}
+  <dialog data-dialog="categories">
+    <p class="muted">{{ lang.t("Checked adds, unchecked removes, a dash leaves it as it is.") }}</p>
+    {% for category in actions.categories %}<label class="choice"><input type="checkbox" data-category="{{ category.0 }}">{{ category.1 }}</label>{% endfor %}
+    <div class="dialog-actions">
+      <button type="button" class="button" data-close>{{ lang.t("Cancel") }}</button>
+      <button type="button" class="button primary" data-apply="categories">{{ lang.t("Apply") }}</button>
+    </div>
+  </dialog>
+  {% endif %}
+  {% if !actions.ranks.is_empty() %}
+  <dialog data-dialog="rank">
+    <span class="select">
+      <select data-rank aria-label="{{ lang.t("Rank") }}">
+        {% for rank in actions.ranks %}<option value="{{ rank.0 }}">{{ rank.1 }}</option>{% endfor %}
+        <option value="">{{ lang.t("No rank") }}</option>
+      </select>
+      <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
+    </span>
+    <div class="dialog-actions">
+      <button type="button" class="button" data-close>{{ lang.t("Cancel") }}</button>
+      <button type="button" class="button primary" data-apply="rank">{{ lang.t("Apply") }}</button>
+    </div>
+  </dialog>
+  {% endif %}
+</div>

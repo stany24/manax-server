@@ -1,4 +1,4 @@
-<a class="poster-card preview" href="/web/series/{{ card.id }}">
+<a class="poster-card preview" href="/web/series/{{ card.id }}" data-serie="{{ card.id }}">
   <span class="cover">
     <img src="/web/series/{{ card.id }}/poster" alt="" loading="lazy" width="200" height="300">
     {% if card.finished %}<span class="cover-check"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">{{ lang.t("All read") }}</span></span>

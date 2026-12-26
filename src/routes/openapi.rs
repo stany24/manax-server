@@ -88,6 +88,8 @@ fn opds_page() {}
         super::series::one,
         super::serie_edit::update,
         super::serie_edit::delete,
+        super::series_batch::edit,
+        super::series_batch::delete,
         super::serie_edit::set_relations,
         super::series::chapter_ids,
         super::series::chapter_numbers,

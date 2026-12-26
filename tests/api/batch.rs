@@ -2,7 +2,9 @@ use axum::http::Method;
 use axum::http::StatusCode;
 use manax_library::ErrorCode;
 use manax_library::dto::batch::BatchResultDto;
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
+use manax_library::dto::serie::Status;
 use manax_library::notification::Notification;
 use manax_server::hub::Audience;
 use serde_json::Value;
@@ -94,4 +96,115 @@ async fn a_batch_takes_from_one_to_its_most_series() {
         .batch(&token, "/api/me/reads/series", json!({"serieIds": [1], "read": true}))
         .await
         .assert_refused(StatusCode::FORBIDDEN, ErrorCode::TokenDoesNotHavePermission);
+}
+
+#[tokio::test]
+async fn an_edit_changes_the_fields_named_alone() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    server.set_feature(&token, FeatureType::AgeRating, true).await;
+    let manga = server.add_library("Teen").await;
+    let kept = server.create_tag(&token, "Kept").await;
+    let removed = server.create_tag(&token, "Removed").await;
+    let added = server.create_tag(&token, "Added").await;
+    let first = server.add_serie("First", None).await;
+    let second = server.add_serie("Second", None).await;
+    server.tag_series(first, &[kept, removed]).await;
+    server.tag_series(second, &[added]).await;
+
+    let teen = server.rating("Teen").await;
+    let edit = json!({
+        "serieIds": [first, second, 999], "status": 1, "library": {"libraryId": manga},
+        "ageRating": {"rating": teen}, "addTagIds": [added], "removeTagIds": [removed],
+    });
+    let answer = server.batch(&token, "/api/series/batch/edit", edit).await;
+    assert_eq!(failed(answer), [999]);
+    for (id, title, tags) in [(first, "First", vec![kept, added]), (second, "Second", vec![added])] {
+        let serie = server.serie(&token, id).await;
+        assert_eq!((serie.title.as_str(), serie.status), (title, Status::Completed));
+        assert_eq!((serie.library_id, serie.age_rating_id), (Some(manga), Some(teen)));
+        assert!(serie.is_age_rating_manual);
+        let mut tags = tags;
+        tags.sort_unstable();
+        assert_eq!(server.tags_of(id).await, tags);
+    }
+
+    // Back to automatic, out of the library, the status left as it is.
+    let edit = json!({"serieIds": [first], "library": {"libraryId": null}, "ageRating": "automatic"});
+    assert!(failed(server.batch(&token, "/api/series/batch/edit", edit).await).is_empty());
+    let serie = server.serie(&token, first).await;
+    assert_eq!((serie.library_id, serie.age_rating_id), (None, None));
+    assert!(!serie.is_age_rating_manual);
+    assert_eq!(serie.status, Status::Completed);
+}
+
+#[tokio::test]
+async fn an_edit_with_an_unknown_target_changes_nothing() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let serie = server.add_serie("Serie", None).await;
+    for (edit, status, code) in [
+        (json!({}), StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest),
+        (
+            json!({"library": {"libraryId": 9}}),
+            StatusCode::NOT_FOUND,
+            ErrorCode::LibraryDoesNotExist,
+        ),
+        (
+            json!({"addTagIds": [9]}),
+            StatusCode::NOT_FOUND,
+            ErrorCode::TagDoesNotExist,
+        ),
+        (
+            json!({"ageRating": {"rating": 99}}),
+            StatusCode::NOT_FOUND,
+            ErrorCode::AgeRatingDoesNotExist,
+        ),
+    ] {
+        let mut edit = edit;
+        edit["serieIds"] = json!([serie]);
+        if code != ErrorCode::InvalidRequest {
+            edit["status"] = json!(1);
+        }
+        server
+            .batch(&token, "/api/series/batch/edit", edit)
+            .await
+            .assert_refused(status, code);
+    }
+    assert_eq!(server.serie(&token, serie).await.status, Status::Ongoing);
+}
+
+#[tokio::test]
+async fn series_are_deleted_with_their_folders_and_a_held_one_is_left() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let first = server.add_serie("First", None).await;
+    let held = server.add_serie("Held", None).await;
+    server.add_pages(first, 1, 1).await;
+    server.add_pages(held, 1, 1).await;
+    let folder = server.folders.hold(held).await.unwrap();
+    let answer = server
+        .batch(
+            &token,
+            "/api/series/batch/delete",
+            json!({"serieIds": [first, held, 999]}),
+        )
+        .await;
+    let result: BatchResultDto = answer.json();
+    let codes: Vec<(i64, ErrorCode)> = result.failed.iter().map(|f| (f.serie_id, f.code)).collect();
+    assert_eq!(
+        codes,
+        [(held, ErrorCode::ServerBusy), (999, ErrorCode::SerieDoesNotExist)]
+    );
+    drop(folder);
+    assert!(!server.save_point.join(first.to_string()).exists());
+    assert!(server.save_point.join(held.to_string()).exists());
+    server
+        .batch(
+            &token,
+            "/api/series/batch/delete",
+            json!({"serieIds": (1..=11).collect::<Vec<_>>()}),
+        )
+        .await
+        .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
 }

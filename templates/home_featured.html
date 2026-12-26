@@ -1,0 +1,27 @@
+{% if !featured.is_empty() %}
+<section class="featured" data-featured>
+  <h2>{{ lang.t("Newly added") }}</h2>
+  <div class="slides" data-slides>
+    {% for item in featured %}
+    <article class="slide">
+      <img class="backdrop" src="/web/series/{{ item.id }}/poster" alt="" loading="lazy">
+      {% if banners %}<img class="backdrop" src="/web/series/{{ item.id }}/banner" alt="" loading="lazy">{% endif %}
+      <a class="slide-poster" href="/web/series/{{ item.id }}" tabindex="-1" aria-hidden="true"><img src="/web/series/{{ item.id }}/poster" alt="" loading="lazy" width="200" height="300"></a>
+      <div class="slide-body">
+        <h3><a href="/web/series/{{ item.id }}">{{ item.title }}</a></h3>
+        {% if !item.tags.is_empty() %}<p class="slide-tags">{% for tag in item.tags %}<span class="tag"><svg class="swatch" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="{{ tag.color }}"/></svg>{{ tag.name }}</span>{% endfor %}</p>{% endif %}
+        <p class="slide-description">{{ item.description }}</p>
+        <p class="slide-persons">{% for person in item.persons %}<a href="/web/persons/{{ person.0 }}">{{ person.1 }}</a>{% if !loop.last %}, {% endif %}{% endfor %}</p>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% if featured.len() > 1 %}
+  <div class="slide-controls" data-controls hidden>
+    <span>{{ lang.t("No.") }} <span data-number>1</span></span>
+    <button class="icon-button" type="button" data-step="-1" aria-label="{{ lang.t("Previous") }}"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+    <button class="icon-button" type="button" data-step="1" aria-label="{{ lang.t("Next") }}"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+  </div>
+  {% endif %}
+</section>
+{% endif %}

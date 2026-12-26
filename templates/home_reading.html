@@ -1,0 +1,17 @@
+{% if !reading.is_empty() %}
+<section>
+  <h2>{{ lang.t("Continue reading") }}</h2>
+  <div class="reading">
+    {% for item in reading %}
+    <a class="reading-card" href="/web/chapters/{{ item.chapter_id }}">
+      <img src="/web/series/{{ item.serie_id }}/poster" alt="" loading="lazy" width="44" height="64">
+      <span class="reading-body">
+        <span class="card-title">{{ item.title }}</span>
+        <span class="card-meta">{{ lang.t("Ch.") }} {{ item.number }}{% if let Some(page) = item.page %} · {{ lang.t("p.") }} {{ page }} / {{ item.pages }}{% endif %}</span>
+        <progress max="{{ item.pages }}" value="{{ item.page.unwrap_or(0) }}" aria-hidden="true"></progress>
+      </span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}

@@ -37,6 +37,8 @@ pub struct Ctx {
     /// The `id` of the element an htmx request swaps into, when it has one: a page asks for less than the whole
     /// content when it is swapping into one of its own parts.
     pub target: Option<String>,
+    /// Whether `live.js` asks for the page on screen again, to swap it in place.
+    pub live: bool,
     /// Whether the client reached the server over HTTPS, as told by a trusted proxy.
     pub secure: bool,
     /// The host the client used, as told by a trusted proxy or the `Host` header.
@@ -56,6 +58,7 @@ impl Ctx {
             newest_first: cookie(headers, CHAPTER_ORDER_COOKIE) != Some(OLDEST_FIRST),
             fragment: header(headers, HX_REQUEST) == Some("true") && header(headers, HX_HISTORY_RESTORE).is_none(),
             target: header(headers, HX_TARGET).map(str::to_owned),
+            live: header(headers, "x-live").is_some(),
             secure: forwarded(FORWARDED_PROTO).is_some_and(|proto| proto.eq_ignore_ascii_case("https")),
             host: forwarded(FORWARDED_HOST)
                 .or_else(|| header(headers, HOST.as_str()).map(str::to_owned))

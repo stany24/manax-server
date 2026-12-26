@@ -405,7 +405,7 @@ async fn an_htmx_request_gets_the_content_alone_and_going_back_the_whole_page() 
         "the script marks the navigation with it"
     );
     assert!(!text.contains("<html") && !text.contains("<body"));
-    assert!(text.contains("Latest updated"));
+    assert!(text.contains(r#"id="home-latest""#), "{text}");
 
     let back = browser
         .get_with(
@@ -780,6 +780,19 @@ fn set_feature(server: &Server, key: FeatureType, value: bool) {
     server.state.features.set(&[Feature { key, value }]).unwrap();
 }
 
+/// The sections of the home page, as its placeholders ask for them.
+async fn sections(browser: &Browser<'_>) -> String {
+    let mut text = String::new();
+    for section in ["home-featured", "home-reading", "home-latest"] {
+        let part = browser
+            .get_with("/web", &[("hx-request", "true"), ("hx-target", section)])
+            .await;
+        assert_eq!(part.status, StatusCode::OK);
+        text.push_str(&part.text());
+    }
+    text
+}
+
 fn titles(page: &str) -> Vec<String> {
     page.split("<span class=\"card-title\">")
         .skip(1)
@@ -998,7 +1011,7 @@ async fn a_serie_hidden_by_age_rating_is_not_listed_and_has_no_page() {
     let (grown, _) = reader(&server, "grown", "Adult").await;
 
     assert_eq!(titles(&kid.get("/web/series").await.text()), ["Open"]);
-    assert_eq!(titles(&kid.get("/web").await.text()), ["Open"]);
+    assert_eq!(titles(&sections(&kid).await), ["Open"]);
     assert_eq!(titles(&grown.get("/web/series").await.text()), ["Adult only", "Open"]);
     assert_eq!(kid.get(&format!("/web/series/{open}")).await.status, StatusCode::OK);
     for path in [
@@ -1234,9 +1247,29 @@ async fn the_home_page_continues_reading_and_lists_the_latest_series() {
         .await;
     add_read(&server, user, chapter, 1).await;
 
-    let home = browser.get("/web").await;
-    let text = home.text();
-    assert_eq!(home.status, StatusCode::OK);
+    let shell = browser.get("/web").await;
+    assert_eq!(shell.status, StatusCode::OK);
+    let shell = shell.text();
+    for section in ["home-featured", "home-reading", "home-latest"] {
+        assert!(shell.contains(&format!(r#"id="{section}""#)), "{shell}");
+    }
+    assert!(titles(&shell).is_empty(), "{shell}");
+    assert!(shell.contains(r#"<template data-placeholder="/web/tags" data-at="tags">"#));
+    // What `live.js` asks for comes whole.
+    let live = browser
+        .get_with(
+            "/web",
+            &[("hx-request", "true"), ("hx-target", "content"), ("x-live", "1")],
+        )
+        .await
+        .text();
+    assert!(!live.contains("skeleton"), "{live}");
+    assert_eq!(
+        titles(live.split("Latest updated").nth(1).unwrap()),
+        ["New", "Started", "Old"]
+    );
+
+    let text = sections(&browser).await;
     assert!(text.contains("Continue reading"), "{text}");
     let reading = text.split("Latest updated").next().unwrap();
     assert_eq!(titles(reading), ["Started"]);
@@ -1273,7 +1306,7 @@ async fn the_home_page_continues_reading_and_lists_the_latest_series() {
     assert!(unmarked > 0);
     let unmarked = Browser::new(&server);
     unmarked.sign_in("unmarked", PASSWORD).await;
-    assert!(!unmarked.get("/web").await.text().contains("Continue reading"));
+    assert!(!sections(&unmarked).await.contains("Continue reading"));
 }
 
 /// The covers tell how far the user is in a serie they started, as the client's.
@@ -1321,7 +1354,7 @@ async fn the_pages_are_in_french_for_a_french_browser() {
     let list = browser.get("/web/series").await.text();
     assert!(list.contains("Rechercher") && list.contains("Trier par"), "{list}");
     assert!(list.contains("0 chapitre<"), "{list}");
-    assert!(browser.get("/web").await.text().contains("Dernières modifications"));
+    assert!(sections(&browser).await.contains("Dernières modifications"));
 }
 
 const WRITER_PERMISSIONS: [Permission; 4] = [
@@ -2888,11 +2921,11 @@ async fn the_people_of_the_newly_added_series_lead_to_their_page() {
         line.split("</p>").next().unwrap().to_owned()
     };
     assert_eq!(
-        line(&browser.get("/web").await.text()),
+        line(&sections(&browser).await),
         format!(r#"<a href="/web/persons/{countess}">Countess</a>, <a href="/web/persons/{byron}">Ada Byron</a>"#)
     );
     let (bare, _) = own(&server, "bare", "Adult", &[Permission::ReadSeries]).await;
-    assert_eq!(line(&bare.get("/web").await.text()), "");
+    assert_eq!(line(&sections(&bare).await), "");
 }
 
 #[tokio::test]

@@ -1,0 +1,10 @@
+<section>
+  <h2>{{ lang.t("Latest updated") }}</h2>
+  {% if latest.is_empty() %}
+  <p class="muted">{{ lang.t("No series found.") }}</p>
+  {% else %}
+  <div class="grid">
+    {% for card in latest %}{% include "card.html" %}{% endfor %}
+  </div>
+  {% endif %}
+</section>

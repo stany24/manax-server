@@ -1,0 +1,38 @@
+{# What `ui.js` shows the moment a page of the navigation is asked for. #}
+<template data-placeholder="/web" data-at="home">
+{% include "skeleton_tabs.html" %}
+<section class="featured">{% include "skeleton_featured.html" %}</section>
+<div class="page"><section>{% include "skeleton_reading.html" %}</section><section>{% include "skeleton_grid.html" %}</section></div>
+</template>
+<template data-placeholder="/web/categories" data-at="categories">
+{% include "skeleton_tabs.html" %}
+<div class="page"><section>{% include "skeleton_grid.html" %}</section></div>
+</template>
+<template data-placeholder="/web/more" data-at="more">
+{% include "skeleton_header.html" %}
+<div class="page settings"><div class="column">{% for _ in 0..2 %}<span class="skeleton sk-panel"></span>{% endfor %}</div></div>
+</template>
+<template data-placeholder="/web/history" data-at="history">
+{% include "skeleton_header.html" %}
+<div class="page">{% for _ in 0..8 %}<span class="skeleton sk-row"></span>{% endfor %}</div>
+</template>
+<template data-placeholder="/web/tags" data-at="tags">
+{% include "skeleton_header.html" %}
+<div class="page">{% for _ in 0..8 %}<span class="skeleton sk-row"></span>{% endfor %}</div>
+</template>
+<template data-placeholder="/web/persons" data-at="persons">
+{% include "skeleton_header.html" %}
+<div class="page"><section>{% include "skeleton_grid.html" %}</section></div>
+</template>
+<template data-placeholder="/web/ranks" data-at="ranks">
+{% include "skeleton_header.html" %}
+<div class="page"><section>{% include "skeleton_grid.html" %}</section></div>
+</template>
+<template data-placeholder="/web/stats" data-at="stats">
+{% include "skeleton_header.html" %}
+<div class="page cards">{% for _ in 0..3 %}<span class="skeleton sk-panel"></span>{% endfor %}</div>
+</template>
+<template data-placeholder="/web/settings" data-at="settings">
+{% include "skeleton_header.html" %}
+<div class="page settings"><div class="column">{% for _ in 0..2 %}<span class="skeleton sk-panel"></span>{% endfor %}</div></div>
+</template>

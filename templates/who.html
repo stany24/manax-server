@@ -1,0 +1,2 @@
+<span class="avatar" aria-hidden="true">{{ who.initial }}</span>
+<span class="who"><span class="who-name">{{ who.username }}</span><span class="who-role">{% match who.role %}{% when UserRole::Owner %}{{ lang.t("Owner") }}{% when UserRole::Admin %}{{ lang.t("Admin") }}{% when UserRole::User %}{{ lang.t("User") }}{% endmatch %}</span></span>

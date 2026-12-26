@@ -466,3 +466,6 @@ msgstr "Tandai semua bab dari seri yang dipilih sebagai belum dibaca? Posisi bac
 
 msgid "Checked adds, unchecked removes, a dash leaves it as it is."
 msgstr "Dicentang menambahkan, kosong menghapus, tanda setrip membiarkannya."
+
+msgid "More"
+msgstr "Lainnya"

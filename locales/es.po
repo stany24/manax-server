@@ -469,3 +469,6 @@ msgstr "¿Marcar como no leídos todos los capítulos de las series seleccionada
 
 msgid "Checked adds, unchecked removes, a dash leaves it as it is."
 msgstr "Marcada añade, desmarcada quita y un guion lo deja como está."
+
+msgid "More"
+msgstr "Más"

@@ -469,3 +469,6 @@ msgstr "Segnare come non letti tutti i capitoli delle serie selezionate? La sua 
 
 msgid "Checked adds, unchecked removes, a dash leaves it as it is."
 msgstr "Spuntata aggiunge, vuota rimuove, un trattino lascia com'è."
+
+msgid "More"
+msgstr "Altro"

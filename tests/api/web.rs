@@ -2181,6 +2181,71 @@ async fn own<'a>(server: &'a Server, name: &str, rating: &str, permissions: &[Pe
 }
 
 #[tokio::test]
+async fn the_bottom_bar_and_the_more_page_offer_what_the_user_may_open() {
+    let server = Server::with_web().await;
+    let extra = [Permission::ReadTags, Permission::ReadChapters];
+    let with_extra = [&OWN_PERMISSIONS[..], &extra].concat();
+    let (all, _) = own(&server, "all", "Adult", &with_extra).await;
+    let (bare, _) = own(&server, "bare", "Adult", &[Permission::ReadSeries]).await;
+    let bar = |text: &str| {
+        let from = text.find(r#"<nav class="bottom-bar""#).expect("a bottom bar");
+        let length = text[from..].find("</nav>").unwrap();
+        text[from..from + length].to_owned()
+    };
+    let more = |text: &str| {
+        let from = text.find(r#"<main id="content">"#).unwrap();
+        text[from..].to_owned()
+    };
+    let marked = |bar: &str| {
+        let link = bar.split("<a ").find(|link| link.contains("aria-current")).unwrap();
+        link.split('"').nth(1).unwrap().to_owned()
+    };
+
+    let home = bar(&all.get("/web").await.text());
+    assert!(home.contains(r#"href="/web/categories""#), "{home}");
+    assert_eq!(marked(&home), "/web");
+    assert_eq!(
+        marked(&bar(&all.get("/web/categories").await.text())),
+        "/web/categories"
+    );
+    for path in [
+        "/web/more",
+        "/web/history",
+        "/web/tags",
+        "/web/persons",
+        "/web/stats",
+        "/web/settings",
+    ] {
+        let text = all.get(path).await.text();
+        assert_eq!(marked(&bar(&text)), "/web/more", "{path}");
+    }
+
+    let page = all.get("/web/more").await;
+    assert_eq!(page.status, StatusCode::OK);
+    let page = more(&page.text());
+    for expected in [
+        r#"href="/web/history""#,
+        r#"href="/web/tags""#,
+        r#"href="/web/stats""#,
+        r#"href="/web/settings""#,
+        r#"action="/web/language""#,
+        "data-theme-toggle",
+        r#"action="/web/logout""#,
+        r#"<span class="who-name">all</span>"#,
+    ] {
+        assert!(page.contains(expected), "{expected}: {page}");
+    }
+
+    let text = bare.get("/web/more").await.text();
+    assert!(!bar(&text).contains("/web/categories"), "{text}");
+    let page = more(&text);
+    assert!(page.contains(r#"href="/web/settings""#), "{page}");
+    for hidden in ["history", "tags", "persons", "ranks", "stats"] {
+        assert!(!page.contains(&format!(r#"href="/web/{hidden}""#)), "{hidden}: {page}");
+    }
+}
+
+#[tokio::test]
 async fn the_navigation_offers_the_pages_of_the_user_their_feature_and_permission_allow() {
     let server = Server::with_web().await;
     let (all, _) = own(&server, "all", "Adult", &OWN_PERMISSIONS).await;
@@ -2212,7 +2277,8 @@ async fn the_navigation_offers_the_pages_of_the_user_their_feature_and_permissio
     assert!(home.contains(r#"data-section="home" aria-current="page""#));
     let ranks = all.get("/web/ranks").await.text();
     assert!(ranks.contains(r#"data-section="ranks" aria-current="page""#));
-    assert_eq!(ranks.matches("data-section=").count(), 5);
+    // The sidebar's entries and the three of the bottom bar.
+    assert_eq!(ranks.matches("data-section=").count(), 8);
     // Refusals carry the navigation too.
     let missing = all.get("/web/nowhere").await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);

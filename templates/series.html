@@ -10,19 +10,8 @@
     <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
     <input type="search" name="q" value="{{ listing.query }}" placeholder="{{ lang.t("Search") }}" aria-label="{{ lang.t("Search") }}" maxlength="200">
   </label>
-  <span class="select">
-    <select name="sort" aria-label="{{ lang.t("Sort by") }}">
-      {% for sort in sorts %}<option value="{{ sort.key }}"{% if sort.selected %} selected{% endif %}>{{ sort.label }}</option>{% endfor %}
-    </select>
-    <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
-  </span>
-  <span class="select">
-    <select name="order" aria-label="{{ lang.t("Order") }}">
-      <option value="asc"{% if !descending %} selected{% endif %}>{{ lang.t("Ascending") }}</option>
-      <option value="desc"{% if descending %} selected{% endif %}>{{ lang.t("Descending") }}</option>
-    </select>
-    <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
-  </span>
+  {{ sort|safe }}
+  {{ order|safe }}
   {% if !tags.is_empty() %}
   <details class="drop">
     <summary class="button">{{ lang.t("Tags") }}<span class="count" id="tag-count">{% if chosen_tags > 0 %}{{ chosen_tags }}{% endif %}</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>

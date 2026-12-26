@@ -80,7 +80,7 @@ import { Selection, nextMark, scope } from './selection.js';
     if (what === 'read' || what === 'unread') {
       send('/web/series/batch/read', { read: String(what === 'read') });
     } else if (what === 'rank') {
-      send('/web/series/batch/rank', { rank: dialog.querySelector('[data-rank]').value });
+      send('/web/series/batch/rank', { rank: dialog.querySelector('input[name="rank"]:checked').value });
     } else {
       const fields = [];
       for (const box of dialog.querySelectorAll('[data-category]')) {
@@ -157,7 +157,7 @@ import { Selection, nextMark, scope } from './selection.js';
   });
 
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || !selecting) return;
+    if (event.key !== 'Escape' || !selecting || event.defaultPrevented) return;
     // It closes a dialog or a menu first.
     if (document.querySelector('dialog[open], details.drop[open]')) return;
     stop();

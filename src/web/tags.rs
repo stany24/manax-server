@@ -1,5 +1,6 @@
 //! Every tag the user may see, searched and sorted as in the client, each leading to its series. Read only.
 
+use super::dropdown::{Choice, Dropdown};
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use axum::response::Response;
@@ -32,7 +33,7 @@ struct Tags {
     /// All of them, found by the search or not.
     count: usize,
     query: String,
-    by_series: bool,
+    sort: Dropdown,
     results: Results,
 }
 
@@ -73,7 +74,14 @@ pub async fn page(State(state): State<AppState>, visit: Visit, RawQuery(raw): Ra
         live: Live::of(&[Part::TagList]),
         count,
         query: search,
-        by_series,
+        sort: Dropdown::new(
+            lang.t("Sort by"),
+            "sort",
+            vec![
+                Choice::new("name", lang.t("Name"), !by_series),
+                Choice::new("series", lang.t("Series"), by_series),
+            ],
+        ),
         results,
     };
     Ok(visit.page(lang.t("Tags"), &page))

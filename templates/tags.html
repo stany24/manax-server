@@ -6,13 +6,7 @@
     <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
     <input type="search" name="q" value="{{ query }}" placeholder="{{ lang.t("Search a tag") }}" aria-label="{{ lang.t("Search a tag") }}" maxlength="200">
   </label>
-  <span class="select">
-    <select name="sort" aria-label="{{ lang.t("Sort by") }}">
-      <option value="name"{% if !by_series %} selected{% endif %}>{{ lang.t("Name") }}</option>
-      <option value="series"{% if by_series %} selected{% endif %}>{{ lang.t("Series") }}</option>
-    </select>
-    <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
-  </span>
+  {{ sort|safe }}
   <noscript><button class="button" type="submit">{{ lang.t("Search") }}</button></noscript>
 </form>
 <div id="results" class="tag-cards" aria-live="polite">{{ results|safe }}</div>

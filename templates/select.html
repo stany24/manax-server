@@ -40,13 +40,7 @@
   {% endif %}
   {% if !actions.ranks.is_empty() %}
   <dialog data-dialog="rank">
-    <span class="select">
-      <select data-rank aria-label="{{ lang.t("Rank") }}">
-        {% for rank in actions.ranks %}<option value="{{ rank.0 }}">{{ rank.1 }}</option>{% endfor %}
-        <option value="">{{ lang.t("No rank") }}</option>
-      </select>
-      <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>
-    </span>
+    {{ actions.rank_choice(lang)|safe }}
     <div class="dialog-actions">
       <button type="button" class="button" data-close>{{ lang.t("Cancel") }}</button>
       <button type="button" class="button primary" data-apply="rank">{{ lang.t("Apply") }}</button>

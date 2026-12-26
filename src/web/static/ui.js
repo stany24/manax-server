@@ -351,8 +351,40 @@
     if (event.key !== 'Escape') return;
     const menu = document.querySelector('details.drop[open]');
     if (!menu) return;
+    // Not a dialog around it too.
+    event.preventDefault();
     closeMenus(null);
     menu.querySelector('summary').focus();
+  });
+
+  // ---- dropdowns ---------------------------------------------------------------------------------------------
+
+  // Closes the panel once the click or the key has checked its row.
+  function picked(dropdown) {
+    setTimeout(() => {
+      dropdown.open = false;
+      dropdown.querySelector('summary').focus();
+      dropdown.dispatchEvent(new CustomEvent('dropdown:picked'));
+    });
+  }
+
+  document.addEventListener('change', (event) => {
+    const row = event.target.closest('.dropdown label');
+    if (row) row.closest('.dropdown').querySelector('[data-shown]').textContent = row.textContent;
+  });
+
+  // The arrow keys click the radio they check, with no `detail`: they leave the panel open.
+  document.addEventListener('click', (event) => {
+    if (!(event.target instanceof Element) || event.detail === 0) return;
+    const row = event.target.closest('.dropdown label');
+    if (row) picked(row.closest('.dropdown'));
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if ((event.key !== 'Enter' && event.key !== ' ') || !event.target.matches('.dropdown input')) return;
+    event.preventDefault();
+    event.target.checked = true;
+    picked(event.target.closest('.dropdown'));
   });
 
   // ---- newly added series --------------------------------------------------------------------------------------

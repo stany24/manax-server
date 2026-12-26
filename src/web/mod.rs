@@ -11,6 +11,7 @@
 mod assets;
 mod batch;
 mod categories;
+mod dropdown;
 mod history;
 pub mod lang;
 mod language;

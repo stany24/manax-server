@@ -28,12 +28,14 @@ use crate::rate_limit::PagesPermit;
 use crate::reads::{forget, record, record_before};
 use crate::routes::chapters::{serve_page, sizes_of};
 use crate::state::AppState;
+use crate::web::dropdown::{Choice, Dropdown};
 
 #[derive(Template)]
 #[template(path = "reader.html")]
 struct Reader {
     lang: Lang,
     chapter: OpenChapter,
+    mode: Dropdown,
 }
 
 /// `GET /web/chapters/{id}`: the reader. 404 for a chapter that does not exist or that the caller may not see.
@@ -50,7 +52,23 @@ pub async fn reader(State(state): State<AppState>, visit: Visit, Path(id): Path<
         Some(serie) => format!("{serie} · {place}"),
         None => place,
     };
-    Ok(visit.page(&heading, &Reader { lang, chapter }))
+    // The script checks the one kept for the serie.
+    let mode = Dropdown::new(
+        lang.t("Reading mode"),
+        "mode",
+        [
+            ("auto", lang.t("Automatic")),
+            ("ltr", lang.t("Paged, left to right")),
+            ("rtl", lang.t("Paged, right to left")),
+            ("double", lang.t("Double page, left to right")),
+            ("double-rtl", lang.t("Double page, right to left")),
+            ("strip", lang.t("Long strip")),
+        ]
+        .into_iter()
+        .map(|(value, label)| Choice::new(value, label, value == "auto"))
+        .collect(),
+    );
+    Ok(visit.page(&heading, &Reader { lang, chapter, mode }))
 }
 
 /// How the script lays a chapter out.

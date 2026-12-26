@@ -112,7 +112,9 @@ import { Selection, nextMark, scope } from './selection.js';
     shownIn = scope(location.pathname, location.search);
     if (event.shiftKey) selection.range(order(), idOf(card));
     else selection.toggle(idOf(card));
-    draw();
+    // Unselecting the last serie ends the selection.
+    if (selection.size === 0) stop();
+    else draw();
   }
 
   document.addEventListener(
@@ -172,7 +174,9 @@ import { Selection, nextMark, scope } from './selection.js';
     if (selection.size === 0) return;
     matching().then((ids) => {
       selection.keep(ids);
-      draw();
+      // The filter or the action took every serie selected.
+      if (selection.size === 0) stop();
+      else draw();
     }, failed);
   });
 })();

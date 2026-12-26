@@ -712,13 +712,53 @@ progress::-moz-progress-bar {
   gap: 8px;
 }
 
-.select-actions[hidden],
-.select-bar > .button[hidden] {
-  display: none;
+/* The filters, and the selection at their top right. */
+.toolbar {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.toolbar > .filters {
+  flex: 1;
+  min-width: 0;
+}
+
+.toolbar + .grid {
+  margin-top: -18px;
+}
+
+.select-bar {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.select-bar .icon-button {
+  width: 36px;
+  height: 36px;
+}
+
+.select-bar .icon-button:disabled {
+  color: var(--muted);
+  background: var(--control);
+  cursor: default;
+}
+
+.select-count {
+  min-width: 28px;
+  font-weight: 600;
+  text-align: center;
+}
+
+@media (max-width: 50rem) {
+  .toolbar {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
 }
 
 /* While selecting, the actions stay within reach down the list. */
-.select-bar:has(.select-actions:not([hidden])) {
+.toolbar:has(.select-actions:not([hidden])) {
   position: sticky;
   top: var(--top);
   z-index: 4;

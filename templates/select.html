@@ -1,15 +1,15 @@
 <div class="select-bar" data-select data-failed="{{ lang.t("Series not changed:") }}" data-error="{{ lang.t("Something went wrong.") }}">
-  <button type="button" class="button" data-select-start>{{ lang.t("Select") }}</button>
+  <button type="button" class="icon-button" data-select-start aria-label="{{ lang.t("Select") }}" title="{{ lang.t("Select") }}"><svg class="icon" aria-hidden="true"><use href="#i-select"/></svg></button>
   <div class="select-actions" data-select-actions hidden>
-    <span class="muted" aria-live="polite">{{ lang.t("Selected:") }} <span data-select-count>0</span></span>
-    <button type="button" class="button" data-select-all>{{ lang.t("Select all") }}</button>
+    <span class="select-count" aria-live="polite" title="{{ lang.t("Selected:") }}"><span class="visually-hidden">{{ lang.t("Selected:") }} </span><span data-select-count>0</span></span>
+    <button type="button" class="icon-button" data-select-all aria-label="{{ lang.t("Select all") }}" title="{{ lang.t("Select all") }}"><svg class="icon" aria-hidden="true"><use href="#i-select-all"/></svg></button>
     {% if actions.reads %}
-    <button type="button" class="button" data-open="read" data-needs-selection>{{ lang.t("Mark as read") }}</button>
-    <button type="button" class="button" data-open="unread" data-needs-selection>{{ lang.t("Mark as unread") }}</button>
+    <button type="button" class="icon-button" data-open="read" data-needs-selection aria-label="{{ lang.t("Mark as read") }}" title="{{ lang.t("Mark as read") }}"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
+    <button type="button" class="icon-button" data-open="unread" data-needs-selection aria-label="{{ lang.t("Mark as unread") }}" title="{{ lang.t("Mark as unread") }}"><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
     {% endif %}
-    {% if !actions.categories.is_empty() %}<button type="button" class="button" data-open="categories" data-needs-selection>{{ lang.t("Categories") }}</button>{% endif %}
-    {% if !actions.ranks.is_empty() %}<button type="button" class="button" data-open="rank" data-needs-selection>{{ lang.t("Rank") }}</button>{% endif %}
-    <button type="button" class="button" data-select-done>{{ lang.t("Done") }}</button>
+    {% if !actions.categories.is_empty() %}<button type="button" class="icon-button" data-open="categories" data-needs-selection aria-label="{{ lang.t("Categories") }}" title="{{ lang.t("Categories") }}"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></button>{% endif %}
+    {% if !actions.ranks.is_empty() %}<button type="button" class="icon-button" data-open="rank" data-needs-selection aria-label="{{ lang.t("Rank") }}" title="{{ lang.t("Rank") }}"><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg></button>{% endif %}
+    <button type="button" class="icon-button" data-select-done aria-label="{{ lang.t("Done") }}" title="{{ lang.t("Done") }}"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
   <p class="muted" role="status" data-select-message></p>
   {% if actions.reads %}

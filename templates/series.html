@@ -2,6 +2,7 @@
 {% include "live.html" %}
 {% let tabs_label = lang.t("Library") %}{% include "tabs.html" %}
 <div class="page">
+<div class="toolbar">
 <form class="filters" method="get" action="/web/series" hx-get="/web/series" hx-target="#results" hx-swap="innerHTML" hx-push-url="true" hx-trigger="submit, change, keyup changed delay:300ms from:find [name=q]">
   {% if let Some(library) = listing.library %}<input type="hidden" name="library" value="{{ library }}">{% endif %}
   {% for person in listing.persons %}<input type="hidden" name="person" value="{{ person }}">{% endfor %}
@@ -33,5 +34,6 @@
   <noscript><button class="button" type="submit">{{ lang.t("Search") }}</button></noscript>
 </form>
 {% if actions.any() %}{% include "select.html" %}{% endif %}
+</div>
 <div id="results" class="grid" aria-live="polite">{{ results|safe }}</div>
 </div>

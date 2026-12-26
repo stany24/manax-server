@@ -6,7 +6,7 @@
 {% if series.is_empty() %}
 <p class="muted">{{ lang.t("No series in this category.") }}</p>
 {% else %}
-{% if actions.any() %}{% include "select.html" %}{% endif %}
+{% if actions.any() %}<div class="toolbar">{% include "select.html" %}</div>{% endif %}
 <div class="grid">
   {% for card in series %}{% include "card.html" %}{% endfor %}
 </div>

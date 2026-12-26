@@ -1,0 +1,429 @@
+msgid ""
+msgstr ""
+"Language: id\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Home"
+msgstr "Beranda"
+
+msgid "Language"
+msgstr "Bahasa"
+
+# The name of this language, in itself: "Français", not "Anglais".
+msgid "English"
+msgstr "Bahasa Indonesia"
+
+msgid "Sign in"
+msgstr "Masuk"
+
+msgid "Sign out"
+msgstr "Keluar"
+
+msgid "Username"
+msgstr "Nama pengguna"
+
+msgid "Password"
+msgstr "Kata sandi"
+
+msgid "Wrong username or password."
+msgstr "Nama pengguna atau kata sandi salah."
+
+msgid "Too many attempts. Try again later."
+msgstr "Terlalu banyak percobaan. Coba lagi nanti."
+
+msgid "Set the server up with the desktop client first."
+msgstr "Siapkan server dengan klien desktop terlebih dahulu."
+
+msgid "Main navigation"
+msgstr "Navigasi utama"
+
+msgid "Forbidden"
+msgstr "Dilarang"
+
+msgid "You may not open this page."
+msgstr "Anda tidak boleh membuka halaman ini."
+
+msgid "Page not found"
+msgstr "Halaman tidak ditemukan"
+
+msgid "This page does not exist, or you may not see it."
+msgstr "Halaman ini tidak ada, atau Anda tidak boleh melihatnya."
+
+msgid "Too many requests"
+msgstr "Terlalu banyak permintaan"
+
+msgid "Try again in a moment."
+msgstr "Coba lagi sebentar lagi."
+
+msgid "Something went wrong"
+msgstr "Terjadi kesalahan"
+
+msgid "The server could not answer. Try again later."
+msgstr "Server tidak dapat menjawab. Coba lagi nanti."
+
+msgid "Request refused"
+msgstr "Permintaan ditolak"
+
+msgid "The request could not be used."
+msgstr "Permintaan tidak dapat digunakan."
+
+msgid "All series"
+msgstr "Semua seri"
+
+msgid "Ascending"
+msgstr "Menaik"
+
+msgid "Cancelled"
+msgstr "Dibatalkan"
+
+msgid "Chapter"
+msgstr "Bab"
+
+msgid "Chapter count"
+msgstr "Jumlah bab"
+
+msgid "Chapters"
+msgstr "Bab"
+
+msgid "Completed"
+msgstr "Tamat"
+
+msgid "Continue reading"
+msgstr "Lanjutkan membaca"
+
+msgid "Date added"
+msgstr "Tanggal ditambahkan"
+
+msgid "Descending"
+msgstr "Menurun"
+
+msgid "Last updated"
+msgstr "Terakhir diperbarui"
+
+msgid "Latest updated"
+msgstr "Terbaru diperbarui"
+
+msgid "Library"
+msgstr "Pustaka"
+
+msgid "Load more"
+msgstr "Muat lebih banyak"
+
+msgid "Main story"
+msgstr "Cerita utama"
+
+msgid "Name"
+msgstr "Nama"
+
+msgid "No chapters."
+msgstr "Tidak ada bab."
+
+msgid "No series found."
+msgstr "Tidak ada seri ditemukan."
+
+msgid "On hiatus"
+msgstr "Sedang hiatus"
+
+msgid "Ongoing"
+msgstr "Berlanjut"
+
+msgid "Order"
+msgstr "Urutan"
+
+msgid "Prequel"
+msgstr "Prekuel"
+
+msgid "Read"
+msgstr "Sudah dibaca"
+
+msgid "Related series"
+msgstr "Seri terkait"
+
+msgid "Search"
+msgstr "Cari"
+
+msgid "Sequel"
+msgstr "Sekuel"
+
+msgid "Series"
+msgstr "Seri"
+
+msgid "Side story"
+msgstr "Cerita sampingan"
+
+msgid "Sort by"
+msgstr "Urutkan menurut"
+
+msgid "Spin-off"
+msgstr "Spin-off"
+
+msgid "Tags"
+msgstr "Tag"
+
+msgid "Unread"
+msgstr "Belum dibaca"
+
+msgid "Updated"
+msgstr "Diperbarui"
+
+msgid "You may not see any series."
+msgstr "Anda tidak boleh melihat seri apa pun."
+
+msgid "chapter"
+msgid_plural "chapters"
+msgstr[0] "bab"
+
+msgid "This page could not be loaded."
+msgstr "Halaman ini tidak dapat dimuat."
+
+msgid "Previous chapter"
+msgstr "Bab sebelumnya"
+
+msgid "Next chapter"
+msgstr "Bab berikutnya"
+
+msgid "Reading mode"
+msgstr "Mode baca"
+
+msgid "Automatic"
+msgstr "Otomatis"
+
+msgid "Paged, left to right"
+msgstr "Per halaman, kiri ke kanan"
+
+msgid "Paged, right to left"
+msgstr "Per halaman, kanan ke kiri"
+
+msgid "Double page, left to right"
+msgstr "Halaman ganda, kiri ke kanan"
+
+msgid "Double page, right to left"
+msgstr "Halaman ganda, kanan ke kiri"
+
+msgid "Long strip"
+msgstr "Strip panjang"
+
+msgid "Mark as read"
+msgstr "Tandai sudah dibaca"
+
+msgid "Mark as unread"
+msgstr "Tandai belum dibaca"
+
+msgid "Read up to here"
+msgstr "Sudah dibaca sampai sini"
+
+msgid "Categories"
+msgstr "Kategori"
+
+msgid "No categories yet."
+msgstr "Belum ada kategori."
+
+msgid "No series in this category."
+msgstr "Tidak ada seri di kategori ini."
+
+msgid "Ranks"
+msgstr "Peringkat"
+
+msgid "You have not ranked any series yet."
+msgstr "Anda belum memeringkat seri apa pun."
+
+msgid "Your rank"
+msgstr "Peringkat Anda"
+
+msgid "Statistics"
+msgstr "Statistik"
+
+msgid "Total"
+msgstr "Total"
+
+msgid "In progress"
+msgstr "Sedang dibaca"
+
+msgid "Remaining"
+msgstr "Tersisa"
+
+msgid "Reading time"
+msgstr "Waktu baca"
+
+msgid "Manage"
+msgstr "Kelola"
+
+msgid "Owner"
+msgstr "Pemilik"
+
+msgid "Admin"
+msgstr "Admin"
+
+msgid "User"
+msgstr "Pengguna"
+
+msgid "Light or dark theme"
+msgstr "Tema terang atau gelap"
+
+msgid "Newly added"
+msgstr "Baru ditambahkan"
+
+msgid "No."
+msgstr "No."
+
+msgid "Previous"
+msgstr "Sebelumnya"
+
+msgid "Next"
+msgstr "Berikutnya"
+
+msgid "Back"
+msgstr "Kembali"
+
+msgid "Ch."
+msgstr "Bab"
+
+msgid "p."
+msgstr "hlm."
+
+msgid "Continue"
+msgstr "Lanjutkan"
+
+msgid "Start"
+msgstr "Mulai"
+
+msgid "No volume"
+msgstr "Tanpa volume"
+
+msgid "All read"
+msgstr "Semua dibaca"
+
+msgid "{} of {} read"
+msgstr "{} dari {} dibaca"
+
+msgid "Report an issue…"
+msgstr "Laporkan masalah…"
+
+msgid "Report an issue with this chapter"
+msgstr "Laporkan masalah pada bab ini"
+
+msgid "Reporting issues helps the admins fix them."
+msgstr "Melaporkan masalah membantu admin memperbaikinya."
+
+msgid "Issue reported."
+msgstr "Masalah dilaporkan."
+
+msgid "You already reported this problem."
+msgstr "Anda sudah melaporkan masalah ini."
+
+msgid "More actions"
+msgstr "Tindakan lainnya"
+
+msgid "People"
+msgstr "Orang"
+
+msgid "Similar series"
+msgstr "Seri serupa"
+
+msgid "Clear all"
+msgstr "Kosongkan semua"
+
+msgid "Remove"
+msgstr "Buang"
+
+msgid "Series progress"
+msgstr "Progres seri"
+
+msgid "Chapters progress"
+msgstr "Progres bab"
+
+msgid "Rank distribution"
+msgstr "Distribusi peringkat"
+
+msgid "Settings"
+msgstr "Pengaturan"
+
+msgid "UI settings"
+msgstr "Pengaturan antarmuka"
+
+msgid "Accent color"
+msgstr "Warna aksen"
+
+msgid "Hex code"
+msgstr "Kode hex"
+
+msgid "Series previews"
+msgstr "Pratinjau seri"
+
+msgid "Width"
+msgstr "Lebar"
+
+msgid "Grids adjust it to fill their width."
+msgstr "Kisi menyesuaikannya untuk mengisi lebarnya."
+
+msgid "Lines of the title"
+msgstr "Jumlah baris judul"
+
+msgid "Libraries"
+msgstr "Pustaka"
+
+msgid "Same search, filters and order for all libraries"
+msgstr "Pencarian, filter, dan urutan sama untuk semua pustaka"
+
+msgid "Show the chapter count"
+msgstr "Tampilkan jumlah bab"
+
+msgid "Write the title over the cover"
+msgstr "Tulis judul di atas sampul"
+
+msgid "A series with a rather long title"
+msgstr "Seri dengan judul yang cukup panjang"
+
+msgid "series"
+msgid_plural "series"
+msgstr[0] "seri"
+
+msgid "volume"
+msgid_plural "volumes"
+msgstr[0] "volume"
+
+msgid "History"
+msgstr "Riwayat"
+
+msgid "Clear history"
+msgstr "Hapus riwayat"
+
+msgid "Clear"
+msgstr "Kosongkan"
+
+msgid "Every series leaves your history. Your reads and reading time are kept."
+msgstr "Semua seri keluar dari riwayat Anda. Status baca dan waktu baca Anda tetap disimpan."
+
+msgid "Nothing read yet."
+msgstr "Belum ada yang dibaca."
+
+msgid "Show older"
+msgstr "Tampilkan yang lebih lama"
+
+msgid "Search a tag"
+msgstr "Cari tag"
+
+msgid "No tags yet."
+msgstr "Belum ada tag."
+
+msgid "No tags found."
+msgstr "Tidak ada tag ditemukan."
+
+msgid "No people yet."
+msgstr "Belum ada orang."
+
+msgid "No description."
+msgstr "Tidak ada deskripsi."
+
+msgid "All roles"
+msgstr "Semua peran"
+
+msgid "No related series."
+msgstr "Tidak ada seri terkait."
+
+msgid "Newest first"
+msgstr "Terbaru dulu"
+
+msgid "Oldest first"
+msgstr "Terlama dulu"

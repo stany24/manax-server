@@ -125,10 +125,10 @@ impl Lang {
 
     /// A whole number with the language's thousands separator.
     pub fn number(self, n: i64) -> String {
-        let separator = if self.0.is_some_and(|catalogue| catalogue.code == "fr") {
-            '\u{202f}'
-        } else {
-            ','
+        let separator = match self.code() {
+            "fr" => '\u{202f}',
+            "de" | "es" | "id" | "it" | "pt" => '.',
+            _ => ',',
         };
         let digits = n.unsigned_abs().to_string();
         let mut grouped = String::new();
@@ -141,12 +141,13 @@ impl Lang {
         if n < 0 { format!("-{grouped}") } else { grouped }
     }
 
-    /// A date, day first for French.
+    /// A date: year first in English, day first in the other languages.
     pub fn date(self, date: DateTime<Utc>) -> String {
-        if self.0.is_some_and(|catalogue| catalogue.code == "fr") {
-            format!("{:02}/{:02}/{}", date.day(), date.month(), date.year())
-        } else {
-            format!("{}-{:02}-{:02}", date.year(), date.month(), date.day())
+        let (year, month, day) = (date.year(), date.month(), date.day());
+        match self.code() {
+            "de" => format!("{day:02}.{month:02}.{year}"),
+            "es" | "fr" | "id" | "it" | "pt" => format!("{day:02}/{month:02}/{year}"),
+            _ => format!("{year}-{month:02}-{day:02}"),
         }
     }
 }
@@ -157,12 +158,15 @@ mod tests {
 
     use super::*;
 
-    const FRENCH: Lang = Lang(Some(&CATALOGUES[0]));
+    fn of(code: &str) -> Lang {
+        Lang::of_code(code).unwrap()
+    }
 
     #[test]
     fn the_language_comes_from_the_header_by_weight() {
         assert_eq!(Lang::negotiate(Some("fr-CH, fr;q=0.9, en;q=0.8")).code(), "fr");
-        assert_eq!(Lang::negotiate(Some("de, en;q=0.5, fr;q=0.8")).code(), "fr");
+        assert_eq!(Lang::negotiate(Some("nl, en;q=0.5, fr;q=0.8")).code(), "fr");
+        assert_eq!(Lang::negotiate(Some("pt-BR, en;q=0.5")).code(), "pt");
         assert_eq!(Lang::negotiate(Some("en-GB,fr;q=0.5")).code(), "en");
         assert_eq!(Lang::negotiate(Some("FR")).code(), "fr");
     }
@@ -172,7 +176,7 @@ mod tests {
         for header in [
             None,
             Some(""),
-            Some("de, ja;q=0.5"),
+            Some("nl, ja;q=0.5"),
             Some("*"),
             Some("fr;q=0"),
             Some("fr;q=x"),
@@ -184,15 +188,17 @@ mod tests {
     #[test]
     fn a_language_is_found_by_its_code() {
         assert_eq!(Lang::of_code("en"), Some(Lang::ENGLISH));
-        assert_eq!(Lang::of_code("fr"), Some(FRENCH));
-        assert_eq!(Lang::of_code("de"), None);
+        for code in ["de", "es", "fr", "id", "it", "pt"] {
+            assert_eq!(of(code).code(), code);
+        }
+        assert_eq!(Lang::of_code("nl"), None);
         assert_eq!(Lang::of_code(""), None);
     }
 
     #[test]
     fn a_text_is_translated_or_stays_english() {
-        assert_eq!(FRENCH.t("Sign in"), "Se connecter");
-        assert_eq!(FRENCH.t("A text nobody translated"), "A text nobody translated");
+        assert_eq!(of("fr").t("Sign in"), "Se connecter");
+        assert_eq!(of("fr").t("A text nobody translated"), "A text nobody translated");
         assert_eq!(Lang::ENGLISH.t("Sign in"), "Sign in");
     }
 
@@ -213,10 +219,14 @@ mod tests {
     fn numbers_and_dates_are_written_as_the_language_does() {
         assert_eq!(Lang::ENGLISH.number(1234567), "1,234,567");
         assert_eq!(Lang::ENGLISH.number(-12), "-12");
-        assert_eq!(FRENCH.number(1234), "1\u{202f}234");
-        assert_eq!(FRENCH.number(999), "999");
+        assert_eq!(of("fr").number(1234), "1\u{202f}234");
+        assert_eq!(of("fr").number(999), "999");
+        assert_eq!(of("de").number(1234567), "1.234.567");
         let date = Utc.with_ymd_and_hms(2026, 12, 5, 8, 0, 0).unwrap();
         assert_eq!(Lang::ENGLISH.date(date), "2026-12-05");
-        assert_eq!(FRENCH.date(date), "05/12/2026");
+        assert_eq!(of("fr").date(date), "05/12/2026");
+        assert_eq!(of("es").date(date), "05/12/2026");
+        assert_eq!(of("de").date(date), "05.12.2026");
+        assert_eq!(of("id").date(date), "05/12/2026");
     }
 }

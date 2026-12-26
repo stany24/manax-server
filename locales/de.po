@@ -1,0 +1,432 @@
+msgid ""
+msgstr ""
+"Language: de\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=n != 1;\n"
+
+msgid "Home"
+msgstr "Start"
+
+msgid "Language"
+msgstr "Sprache"
+
+# The name of this language, in itself: "Français", not "Anglais".
+msgid "English"
+msgstr "Deutsch"
+
+msgid "Sign in"
+msgstr "Anmelden"
+
+msgid "Sign out"
+msgstr "Abmelden"
+
+msgid "Username"
+msgstr "Benutzername"
+
+msgid "Password"
+msgstr "Passwort"
+
+msgid "Wrong username or password."
+msgstr "Benutzername oder Passwort falsch."
+
+msgid "Too many attempts. Try again later."
+msgstr "Zu viele Versuche. Versuchen Sie es später erneut."
+
+msgid "Set the server up with the desktop client first."
+msgstr "Richten Sie den Server zuerst mit dem Desktop-Client ein."
+
+msgid "Main navigation"
+msgstr "Hauptnavigation"
+
+msgid "Forbidden"
+msgstr "Zugriff verweigert"
+
+msgid "You may not open this page."
+msgstr "Sie dürfen diese Seite nicht öffnen."
+
+msgid "Page not found"
+msgstr "Seite nicht gefunden"
+
+msgid "This page does not exist, or you may not see it."
+msgstr "Diese Seite existiert nicht oder Sie dürfen sie nicht sehen."
+
+msgid "Too many requests"
+msgstr "Zu viele Anfragen"
+
+msgid "Try again in a moment."
+msgstr "Versuchen Sie es gleich noch einmal."
+
+msgid "Something went wrong"
+msgstr "Etwas ist schiefgelaufen"
+
+msgid "The server could not answer. Try again later."
+msgstr "Der Server konnte nicht antworten. Versuchen Sie es später erneut."
+
+msgid "Request refused"
+msgstr "Anfrage abgelehnt"
+
+msgid "The request could not be used."
+msgstr "Die Anfrage konnte nicht verarbeitet werden."
+
+msgid "All series"
+msgstr "Alle Serien"
+
+msgid "Ascending"
+msgstr "Aufsteigend"
+
+msgid "Cancelled"
+msgstr "Abgebrochen"
+
+msgid "Chapter"
+msgstr "Kapitel"
+
+msgid "Chapter count"
+msgstr "Kapitelanzahl"
+
+msgid "Chapters"
+msgstr "Kapitel"
+
+msgid "Completed"
+msgstr "Abgeschlossen"
+
+msgid "Continue reading"
+msgstr "Weiterlesen"
+
+msgid "Date added"
+msgstr "Hinzugefügt am"
+
+msgid "Descending"
+msgstr "Absteigend"
+
+msgid "Last updated"
+msgstr "Zuletzt aktualisiert"
+
+msgid "Latest updated"
+msgstr "Zuletzt aktualisiert"
+
+msgid "Library"
+msgstr "Bibliothek"
+
+msgid "Load more"
+msgstr "Mehr laden"
+
+msgid "Main story"
+msgstr "Hauptgeschichte"
+
+msgid "Name"
+msgstr "Name"
+
+msgid "No chapters."
+msgstr "Keine Kapitel."
+
+msgid "No series found."
+msgstr "Keine Serien gefunden."
+
+msgid "On hiatus"
+msgstr "Pausiert"
+
+msgid "Ongoing"
+msgstr "Laufend"
+
+msgid "Order"
+msgstr "Reihenfolge"
+
+msgid "Prequel"
+msgstr "Vorgeschichte"
+
+msgid "Read"
+msgstr "Gelesen"
+
+msgid "Related series"
+msgstr "Verwandte Serien"
+
+msgid "Search"
+msgstr "Suchen"
+
+msgid "Sequel"
+msgstr "Fortsetzung"
+
+msgid "Series"
+msgstr "Serien"
+
+msgid "Side story"
+msgstr "Nebengeschichte"
+
+msgid "Sort by"
+msgstr "Sortieren nach"
+
+msgid "Spin-off"
+msgstr "Spin-off"
+
+msgid "Tags"
+msgstr "Tags"
+
+msgid "Unread"
+msgstr "Ungelesen"
+
+msgid "Updated"
+msgstr "Aktualisiert"
+
+msgid "You may not see any series."
+msgstr "Sie dürfen keine Serien sehen."
+
+msgid "chapter"
+msgid_plural "chapters"
+msgstr[0] "Kapitel"
+msgstr[1] "Kapitel"
+
+msgid "This page could not be loaded."
+msgstr "Diese Seite konnte nicht geladen werden."
+
+msgid "Previous chapter"
+msgstr "Vorheriges Kapitel"
+
+msgid "Next chapter"
+msgstr "Nächstes Kapitel"
+
+msgid "Reading mode"
+msgstr "Lesemodus"
+
+msgid "Automatic"
+msgstr "Automatisch"
+
+msgid "Paged, left to right"
+msgstr "Seitenweise, von links nach rechts"
+
+msgid "Paged, right to left"
+msgstr "Seitenweise, von rechts nach links"
+
+msgid "Double page, left to right"
+msgstr "Doppelseite, von links nach rechts"
+
+msgid "Double page, right to left"
+msgstr "Doppelseite, von rechts nach links"
+
+msgid "Long strip"
+msgstr "Langer Streifen"
+
+msgid "Mark as read"
+msgstr "Als gelesen markieren"
+
+msgid "Mark as unread"
+msgstr "Als ungelesen markieren"
+
+msgid "Read up to here"
+msgstr "Bis hier gelesen"
+
+msgid "Categories"
+msgstr "Kategorien"
+
+msgid "No categories yet."
+msgstr "Noch keine Kategorien."
+
+msgid "No series in this category."
+msgstr "Keine Serien in dieser Kategorie."
+
+msgid "Ranks"
+msgstr "Ränge"
+
+msgid "You have not ranked any series yet."
+msgstr "Sie haben noch keine Serie eingeordnet."
+
+msgid "Your rank"
+msgstr "Ihr Rang"
+
+msgid "Statistics"
+msgstr "Statistiken"
+
+msgid "Total"
+msgstr "Gesamt"
+
+msgid "In progress"
+msgstr "In Bearbeitung"
+
+msgid "Remaining"
+msgstr "Verbleibend"
+
+msgid "Reading time"
+msgstr "Lesezeit"
+
+msgid "Manage"
+msgstr "Verwalten"
+
+msgid "Owner"
+msgstr "Eigentümer"
+
+msgid "Admin"
+msgstr "Admin"
+
+msgid "User"
+msgstr "Benutzer"
+
+msgid "Light or dark theme"
+msgstr "Helles oder dunkles Design"
+
+msgid "Newly added"
+msgstr "Neu hinzugefügt"
+
+msgid "No."
+msgstr "Nr."
+
+msgid "Previous"
+msgstr "Zurück"
+
+msgid "Next"
+msgstr "Weiter"
+
+msgid "Back"
+msgstr "Zurück"
+
+msgid "Ch."
+msgstr "Kap."
+
+msgid "p."
+msgstr "S."
+
+msgid "Continue"
+msgstr "Weiter"
+
+msgid "Start"
+msgstr "Starten"
+
+msgid "No volume"
+msgstr "Ohne Band"
+
+msgid "All read"
+msgstr "Alles gelesen"
+
+msgid "{} of {} read"
+msgstr "{} von {} gelesen"
+
+msgid "Report an issue…"
+msgstr "Problem melden…"
+
+msgid "Report an issue with this chapter"
+msgstr "Problem mit diesem Kapitel melden"
+
+msgid "Reporting issues helps the admins fix them."
+msgstr "Gemeldete Probleme helfen den Administratoren, sie zu beheben."
+
+msgid "Issue reported."
+msgstr "Problem gemeldet."
+
+msgid "You already reported this problem."
+msgstr "Sie haben dieses Problem bereits gemeldet."
+
+msgid "More actions"
+msgstr "Weitere Aktionen"
+
+msgid "People"
+msgstr "Personen"
+
+msgid "Similar series"
+msgstr "Ähnliche Serien"
+
+msgid "Clear all"
+msgstr "Alles zurücksetzen"
+
+msgid "Remove"
+msgstr "Entfernen"
+
+msgid "Series progress"
+msgstr "Serienfortschritt"
+
+msgid "Chapters progress"
+msgstr "Kapitelfortschritt"
+
+msgid "Rank distribution"
+msgstr "Rangverteilung"
+
+msgid "Settings"
+msgstr "Einstellungen"
+
+msgid "UI settings"
+msgstr "Oberflächeneinstellungen"
+
+msgid "Accent color"
+msgstr "Akzentfarbe"
+
+msgid "Hex code"
+msgstr "Hex-Code"
+
+msgid "Series previews"
+msgstr "Serienvorschauen"
+
+msgid "Width"
+msgstr "Breite"
+
+msgid "Grids adjust it to fill their width."
+msgstr "Raster passen sie an, um ihre Breite zu füllen."
+
+msgid "Lines of the title"
+msgstr "Titelzeilen"
+
+msgid "Libraries"
+msgstr "Bibliotheken"
+
+msgid "Same search, filters and order for all libraries"
+msgstr "Gleiche Suche, Filter und Sortierung für alle Bibliotheken"
+
+msgid "Show the chapter count"
+msgstr "Kapitelanzahl anzeigen"
+
+msgid "Write the title over the cover"
+msgstr "Titel auf das Cover schreiben"
+
+msgid "A series with a rather long title"
+msgstr "Eine Serie mit einem ziemlich langen Titel"
+
+msgid "series"
+msgid_plural "series"
+msgstr[0] "Serie"
+msgstr[1] "Serien"
+
+msgid "volume"
+msgid_plural "volumes"
+msgstr[0] "Band"
+msgstr[1] "Bände"
+
+msgid "History"
+msgstr "Verlauf"
+
+msgid "Clear history"
+msgstr "Verlauf löschen"
+
+msgid "Clear"
+msgstr "Leeren"
+
+msgid "Every series leaves your history. Your reads and reading time are kept."
+msgstr "Alle Serien werden aus Ihrem Verlauf entfernt. Lesestände und Lesezeit bleiben erhalten."
+
+msgid "Nothing read yet."
+msgstr "Noch nichts gelesen."
+
+msgid "Show older"
+msgstr "Ältere anzeigen"
+
+msgid "Search a tag"
+msgstr "Tag suchen"
+
+msgid "No tags yet."
+msgstr "Noch keine Tags."
+
+msgid "No tags found."
+msgstr "Keine Tags gefunden."
+
+msgid "No people yet."
+msgstr "Noch keine Personen."
+
+msgid "No description."
+msgstr "Keine Beschreibung."
+
+msgid "All roles"
+msgstr "Alle Rollen"
+
+msgid "No related series."
+msgstr "Keine verwandten Serien."
+
+msgid "Newest first"
+msgstr "Neueste zuerst"
+
+msgid "Oldest first"
+msgstr "Älteste zuerst"

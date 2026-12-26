@@ -235,7 +235,10 @@
       const date = new Date(entry.dataset.read);
       const [year, month, day] = [date.getFullYear(), two(date.getMonth() + 1), two(date.getDate())];
       // As `Lang::date`.
-      const text = document.documentElement.lang === 'fr' ? `${day}/${month}/${year}` : `${year}-${month}-${day}`;
+      const { lang } = document.documentElement;
+      let text = `${year}-${month}-${day}`;
+      if (lang === 'de') text = `${day}.${month}.${year}`;
+      else if (['es', 'fr', 'id', 'it', 'pt'].includes(lang)) text = `${day}/${month}/${year}`;
       const heading = entry.querySelector('.day');
       heading.textContent = text;
       heading.hidden = text === above;

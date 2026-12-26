@@ -269,7 +269,7 @@ msgid "No."
 msgstr "Nr."
 
 msgid "Previous"
-msgstr "Zurück"
+msgstr "Vorherige"
 
 msgid "Next"
 msgstr "Weiter"

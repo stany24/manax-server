@@ -58,7 +58,7 @@ and its notes) and `latest`. Put this in a `compose.yaml`:
 ```yaml
 services:
   manax-server:
-    image: git.stan-gouvernon.ch/stany24/manax-server:0.2.0
+    image: git.stan-gouvernon.ch/stany24/manax-server:0.3.0
     ports:
       - "5246:5246"
     stop_grace_period: 40s
@@ -91,7 +91,7 @@ To build the image yourself instead: it builds against the shared library, so cl
 at the same release tag. The `compose.yaml` of this repository builds it:
 
 ```sh
-VERSION=v0.2.0
+VERSION=v0.3.0
 git clone --branch $VERSION https://git.stan-gouvernon.ch/Stany24/manax-library.git
 git clone --branch $VERSION https://git.stan-gouvernon.ch/Stany24/manax-server.git
 cd manax-server

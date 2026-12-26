@@ -37,8 +37,7 @@
   <div class="account">
     <details class="drop">
       <summary aria-label="{{ who.username }}">
-        <span class="avatar" aria-hidden="true">{{ who.initial }}</span>
-        <span class="who"><span class="who-name">{{ who.username }}</span><span class="who-role">{% match who.role %}{% when UserRole::Owner %}{{ lang.t("Owner") }}{% when UserRole::Admin %}{{ lang.t("Admin") }}{% when UserRole::User %}{{ lang.t("User") }}{% endmatch %}</span></span>
+        {% include "who.html" %}
       </summary>
       <div class="panel">
         {% include "languages.html" %}
@@ -50,6 +49,12 @@
     <button class="icon-button" type="button" data-theme-toggle aria-label="{{ lang.t("Light or dark theme") }}" title="{{ lang.t("Light or dark theme") }}"><svg class="icon to-dark" aria-hidden="true"><use href="#i-moon"/></svg><svg class="icon to-light" aria-hidden="true"><use href="#i-sun"/></svg></button>
   </div>
 </header>
+{# Touch screens and narrow windows: instead of the sidebar. #}
+<nav class="bottom-bar" aria-label="{{ lang.t("Main navigation") }}">
+  <a href="/web" data-section="home"{% if section == "home" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span>{{ lang.t("Home") }}</span></a>
+  {% if who.categories %}<a href="/web/categories" data-section="categories"{% if section == "categories" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span>{{ lang.t("Categories") }}</span></a>{% endif %}
+  <a href="/web/more" data-section="{{ more_sections }}"{% if self.is_under_more() %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg><span>{{ lang.t("More") }}</span></a>
+</nav>
 {% endif %}
 <span id="live" hidden hx-push-url="false" hx-swap="innerHTML show:none"{% if who.is_some() %} data-events="{{ events }}"{% endif %}></span>
 <main id="content">{{ content|safe }}</main>

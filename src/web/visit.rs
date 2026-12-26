@@ -56,21 +56,21 @@ impl FromRequestParts<AppState> for Visit {
 
 /// The signed-in user as the layout shows them: their name, and which of the pages of their own the navigation
 /// offers (each needs its feature on and its permission held, as the API route of it does).
-struct Who {
-    username: String,
+pub(super) struct Who {
+    pub(super) username: String,
     /// The first letter of the name, in the round beside it.
-    initial: String,
-    role: UserRole,
-    history: bool,
-    tags: bool,
-    persons: bool,
-    categories: bool,
-    ranks: bool,
-    stats: bool,
+    pub(super) initial: String,
+    pub(super) role: UserRole,
+    pub(super) history: bool,
+    pub(super) tags: bool,
+    pub(super) persons: bool,
+    pub(super) categories: bool,
+    pub(super) ranks: bool,
+    pub(super) stats: bool,
 }
 
 impl Who {
-    fn of(user: &WebUser, access: &Access) -> Self {
+    pub(super) fn of(user: &WebUser, access: &Access) -> Self {
         Self {
             username: user.username().to_owned(),
             initial: user
@@ -100,6 +100,7 @@ fn section(path: &str) -> &'static str {
         "/web/ranks" => "ranks",
         "/web/stats" => "stats",
         "/web/settings" => "settings",
+        "/web/more" => "more",
         "/web" | "/web/series" => "home",
         path if path.starts_with("/web/series/") || path.starts_with("/web/chapters/") => "home",
         path if path.starts_with("/web/persons/") => "persons",
@@ -108,6 +109,9 @@ fn section(path: &str) -> &'static str {
         _ => "",
     }
 }
+
+/// The sections the More entry of the bottom bar stays marked on: its page and those opened from it.
+const UNDER_MORE: &str = "more history tags persons ranks stats settings";
 
 #[derive(Template)]
 #[template(path = "layout.html")]
@@ -120,6 +124,13 @@ struct Layout<'a> {
     /// What the events of the push channel change.
     events: &'static str,
     urls: &'a assets::Urls,
+    more_sections: &'static str,
+}
+
+impl Layout<'_> {
+    fn is_under_more(&self) -> bool {
+        self.more_sections.split(' ').any(|section| section == self.section)
+    }
 }
 
 /// A page for this user, or for nobody: the content in the layout, or for an htmx request the content alone, with its
@@ -141,6 +152,7 @@ pub fn page_for<T: Template>(ctx: &Ctx, user: Option<(&WebUser, &Access)>, title
             section,
             events: live::events(),
             urls: assets::urls(),
+            more_sections: UNDER_MORE,
         }
         .render()
     }))

@@ -469,3 +469,6 @@ msgstr "Marquer comme non lus tous les chapitres des séries sélectionnées ? V
 
 msgid "Checked adds, unchecked removes, a dash leaves it as it is."
 msgstr "Cochée ajoute, décochée retire, un tiret ne change rien."
+
+msgid "More"
+msgstr "Plus"

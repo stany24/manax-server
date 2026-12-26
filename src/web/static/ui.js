@@ -220,7 +220,7 @@
     const at = document.querySelector('#content > [data-at]');
     if (!at) return;
     for (const link of document.querySelectorAll('[data-section]')) {
-      if (link.dataset.section === at.dataset.at) link.setAttribute('aria-current', 'page');
+      if (link.dataset.section.split(' ').includes(at.dataset.at)) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
   }

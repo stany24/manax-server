@@ -10,6 +10,7 @@ use axum::extract::{RawQuery, State};
 use diesel::prelude::*;
 use manax_library::dto::batch::{MAX_BATCH_SERIES, SeriesCategoriesDto, SeriesRankDto, SeriesReadDto};
 use manax_library::dto::permission::Permission;
+use manax_library::dto::user_category::UserCategoryCreateDto;
 use serde::Serialize;
 
 use super::WebError;
@@ -21,7 +22,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::query;
 use crate::reads::mark_series;
 use crate::routes::ranks::{rank_series, scale};
-use crate::routes::user_categories::{categories_of, categorize};
+use crate::routes::user_categories::{categories_of, categorize, create_category};
 use crate::state::AppState;
 use crate::web::dropdown::{Choice, Dropdown};
 use crate::web::lang::Lang;
@@ -30,8 +31,8 @@ use crate::web::lang::Lang;
 #[derive(Default)]
 pub(super) struct Actions {
     pub reads: bool,
-    /// The user's categories, in their order; empty when they may not change them.
-    pub categories: Vec<(i64, String)>,
+    /// The user's categories, in their order; none when they may not change them.
+    pub categories: Option<Vec<(i64, String)>>,
     /// The ranks, best first; empty when they may not give one.
     pub ranks: Vec<(i64, String)>,
 }
@@ -39,14 +40,12 @@ pub(super) struct Actions {
 impl Actions {
     pub fn load(access: &Access, connection: &mut SqliteConnection) -> ApiResult<Self> {
         let reads = access.holds(Permission::WriteChapterRead);
-        let categories = if access.holds(Permission::ReadMyCategories) && access.holds(Permission::WriteMyCategories) {
-            categories_of(connection, access.user_id(), access.visibility())?
+        let categories = access.own_categories(connection)?.map(|categories| {
+            categories
                 .into_iter()
                 .map(|category| (category.id, category.name))
                 .collect()
-        } else {
-            Vec::new()
-        };
+        });
         let ranks = if access.holds(Permission::ReadRanks) && access.holds(Permission::SetMyRank) {
             scale(connection)?
                 .into_iter()
@@ -77,7 +76,7 @@ impl Actions {
     }
 
     pub fn any(&self) -> bool {
-        self.reads || !self.categories.is_empty() || !self.ranks.is_empty()
+        self.reads || self.categories.is_some() || !self.ranks.is_empty()
     }
 }
 
@@ -128,14 +127,20 @@ pub async fn read(State(state): State<AppState>, visit: Visit, body: Bytes) -> R
     Ok(Json(Outcome { failed }))
 }
 
-/// `POST /web/series/batch/categories`: `serie`…, `add`… and `remove`…
+/// `POST /web/series/batch/categories`: `serie`…, `add`… and `remove`…, and `new`, the name of a category to create
+/// and add them to, empty for none.
 pub async fn categories(State(state): State<AppState>, visit: Visit, body: Bytes) -> Result<Json<Outcome>, WebError> {
     let form = Form::read(&body);
+    let mut add: Vec<i64> = form.ids("add").collect();
+    if let Some(name) = form.value("new").map(str::trim).filter(|name| !name.is_empty()) {
+        let wanted = UserCategoryCreateDto { name: name.to_owned() };
+        add.push(create_category(&state, &visit.user.caller, wanted).await?);
+    }
     let mut failed = 0;
     for serie_ids in form.series() {
         let change = SeriesCategoriesDto {
             serie_ids,
-            add_category_ids: form.ids("add").collect(),
+            add_category_ids: add.clone(),
             remove_category_ids: form.ids("remove").collect(),
         };
         failed += categorize(&state, &visit.user.caller, change).await?.failed.len();

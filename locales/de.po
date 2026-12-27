@@ -472,3 +472,12 @@ msgstr "Angehakt fügt hinzu, leer entfernt, ein Strich lässt alles, wie es ist
 
 msgid "More"
 msgstr "Mehr"
+
+msgid "New category"
+msgstr "Neue Kategorie"
+
+msgid "You have no categories yet."
+msgstr "Sie haben noch keine Kategorien."
+
+msgid "A category already has this name."
+msgstr "Eine Kategorie hat diesen Namen bereits."

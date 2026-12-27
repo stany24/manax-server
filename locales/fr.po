@@ -472,3 +472,12 @@ msgstr "Cochée ajoute, décochée retire, un tiret ne change rien."
 
 msgid "More"
 msgstr "Plus"
+
+msgid "New category"
+msgstr "Nouvelle catégorie"
+
+msgid "You have no categories yet."
+msgstr "Vous n'avez pas encore de catégorie."
+
+msgid "A category already has this name."
+msgstr "Une catégorie porte déjà ce nom."

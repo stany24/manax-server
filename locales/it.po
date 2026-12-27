@@ -472,3 +472,12 @@ msgstr "Spuntata aggiunge, vuota rimuove, un trattino lascia com'è."
 
 msgid "More"
 msgstr "Altro"
+
+msgid "New category"
+msgstr "Nuova categoria"
+
+msgid "You have no categories yet."
+msgstr "Non hai ancora categorie."
+
+msgid "A category already has this name."
+msgstr "Esiste già una categoria con questo nome."

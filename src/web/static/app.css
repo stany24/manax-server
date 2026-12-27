@@ -830,6 +830,11 @@ dialog::backdrop {
   cursor: pointer;
 }
 
+.stacked {
+  display: grid;
+  gap: 4px;
+}
+
 .dialog-actions {
   display: flex;
   flex-wrap: wrap;

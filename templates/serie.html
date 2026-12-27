@@ -1,4 +1,14 @@
 {% include "live.html" %}
+{% if let Some(categories) = categories %}
+<dialog data-serie-categories="{{ id }}" data-taken="{{ lang.t("A category already has this name.") }}" data-error="{{ lang.t("Something went wrong.") }}">
+  {% for category in categories %}<label class="choice"><input type="checkbox" data-held="{{ category.0 }}"{% if category.2 %} checked{% endif %}>{{ category.1 }}</label>{% else %}<p class="muted">{{ lang.t("You have no categories yet.") }}</p>{% endfor %}
+  {% include "new_category.html" %}
+  <div class="dialog-actions">
+    <button type="button" class="button" data-serie-categories-close>{{ lang.t("Cancel") }}</button>
+    <button type="button" class="button primary" data-serie-categories-apply>{{ lang.t("Apply") }}</button>
+  </div>
+</dialog>
+{% endif %}
 <div class="banner">{% if banner %}<img src="/web/series/{{ id }}/banner" alt="">{% endif %}</div>
 <article class="hero">
   <img class="hero-poster" src="/web/series/{{ id }}/poster" alt="" width="200" height="300">
@@ -21,7 +31,9 @@
     <p class="actions">
       {% if let Some(list) = chapters %}{% if let Some(next) = list.next %}<a class="button primary" href="/web/chapters/{{ next.id }}"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>{% if next.started %}{{ lang.t("Continue") }}{% else %}{{ lang.t("Start") }}{% endif %} · {{ lang.t("Ch.") }} {{ next.number }}</a>{% endif %}{% endif %}
       {% if let Some(rank) = rank %}<a class="button" href="/web/ranks" aria-label="{{ lang.t("Your rank") }}: {{ rank }}" title="{{ lang.t("Your rank") }}"><svg class="icon" aria-hidden="true"><use href="#i-star-filled"/></svg>{{ rank }}</a>{% endif %}
+      {% if categories.is_some() %}<button type="button" class="button" data-serie-categories-open><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>{{ lang.t("Categories") }}</button>{% endif %}
     </p>
+    {% if categories.is_some() %}<p class="muted" role="status" data-serie-categories-message></p>{% endif %}
   </div>
   {% if !description.is_empty() %}<p class="description">{{ description }}</p>{% endif %}
 </article>

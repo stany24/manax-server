@@ -472,3 +472,12 @@ msgstr "Marcada adiciona, desmarcada remove, um traço mantém como está."
 
 msgid "More"
 msgstr "Mais"
+
+msgid "New category"
+msgstr "Nova categoria"
+
+msgid "You have no categories yet."
+msgstr "Você ainda não tem categorias."
+
+msgid "A category already has this name."
+msgstr "Já existe uma categoria com este nome."

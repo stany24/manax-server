@@ -21,7 +21,7 @@ pub(crate) mod search;
 mod tags;
 
 pub use changed::{SerieChange, serie_changed};
-pub(crate) use chapter::{Chapter, latest_chapters};
+pub(crate) use chapter::{Chapter, latest_chapters, latest_series};
 pub(crate) use persons::{Person, load_persons, person_name, serie_person_pairs, store_serie_persons};
 pub use rating::{SeriesToRate, refresh_series};
 pub(crate) use tags::{Tag, load_tag, serie_tag_pairs, store_serie_tags};

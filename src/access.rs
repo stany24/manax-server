@@ -33,6 +33,7 @@ use crate::schema::{
     age_ratings, chapters, libraries, person_roles, persons, ranks, reads, serie_persons, serie_tags, series, tags,
     user_ranks, volumes,
 };
+use crate::serie::latest_series;
 use crate::serie::search::{self, Page, RoleCredits, Wanted};
 use crate::serie::{load_persons, load_series, person_name};
 use crate::state::AppState;
@@ -363,6 +364,15 @@ impl Access {
         }
         self.keep_allowed(&mut wanted.search, &mut wanted.credits);
         search::page(connection, self.visibility(), self.user_id(), &wanted)
+    }
+
+    /// The series that got a chapter last, the newest first, from the place `first` (from 0); none without
+    /// `ReadSeries` and `ReadChapters`, as `api/series/latest-chapters`.
+    pub fn latest_series(&self, connection: &mut SqliteConnection, first: i64, count: i64) -> QueryResult<Vec<i64>> {
+        if !self.holds(Permission::ReadSeries) || !self.holds(Permission::ReadChapters) {
+            return Ok(Vec::new());
+        }
+        latest_series(connection, self.visibility(), first, count)
     }
 
     /// Where the user left off, latest first, each with the title of its serie.

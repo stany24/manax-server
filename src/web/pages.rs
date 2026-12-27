@@ -1,9 +1,9 @@
-//! The home page: what was added last, where the user left off, and what changed last.
+//! The home page: what was added last, what got a chapter last, and where the user left off.
 
 use std::collections::HashSet;
 
 use askama::Template;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::response::Response;
 use diesel::prelude::*;
 use manax_library::dto::permission::Permission;
@@ -15,6 +15,7 @@ use super::visit::{self, Visit};
 use super::{Tab, WebError};
 use crate::access::{Access, Card, TagLabel};
 use crate::error::ApiError;
+use crate::query;
 use crate::serie::search::{Order, OrderKey, Wanted};
 use crate::state::AppState;
 
@@ -24,8 +25,8 @@ const CONTINUE_READING: usize = 20;
 /// Series added last that take turns at the top, as in the client.
 const FEATURED: i64 = 10;
 
-/// Series shown under "latest updated".
-const LATEST: i64 = 20;
+/// Series the row of new chapters gets at a time.
+const LATEST: usize = 24;
 
 struct Featured {
     id: i64,
@@ -63,7 +64,15 @@ struct Whole {
     /// Whether the featured series are shown over their banner.
     banners: bool,
     reading: Vec<Reading>,
-    latest: Vec<Card>,
+    /// Without it, the user may not see which series got a chapter.
+    latest: Option<Latest>,
+}
+
+/// A page of the row of new chapters.
+struct Latest {
+    cards: Vec<Card>,
+    /// The page after, when there is one.
+    next: Option<usize>,
 }
 
 #[derive(Template)]
@@ -85,12 +94,24 @@ struct ReadingPart {
 #[template(path = "home_latest.html")]
 struct LatestPart {
     lang: Lang,
-    latest: Vec<Card>,
+    latest: Option<Latest>,
+}
+
+/// The cards added to the row of new chapters as it is scrolled.
+#[derive(Template)]
+#[template(path = "home_latest_cards.html")]
+struct LatestCards {
+    lang: Lang,
+    latest: Latest,
 }
 
 /// `GET /web`: the tabs with a placeholder per section, which then asks for itself by its `id`. `live.js` gets the
 /// page whole, so nothing on screen goes back to a placeholder.
-pub async fn home(State(state): State<AppState>, visit: Visit) -> Result<Response, WebError> {
+pub async fn home(
+    State(state): State<AppState>,
+    RawQuery(query): RawQuery,
+    visit: Visit,
+) -> Result<Response, WebError> {
     let (lang, access) = (visit.lang, visit.access.clone());
     let allowed = access.holds(Permission::ReadSeries);
     match visit.part.as_deref() {
@@ -112,12 +133,29 @@ pub async fn home(State(state): State<AppState>, visit: Visit) -> Result<Respons
             return Ok(visit::part(&ReadingPart { lang, reading }));
         }
         Some("home-latest") => {
-            let latest = state.db.run(move |connection| latest(connection, &access)).await?;
+            let latest = state.db.run(move |connection| latest(connection, &access, 1)).await?;
             return Ok(visit::part(&LatestPart { lang, latest }));
+        }
+        // More of the row of new chapters.
+        Some(part) if part.starts_with("latest-") => {
+            let page = query::pairs(query.as_deref().unwrap_or_default())
+                .into_iter()
+                .find(|(key, _)| key == "page")
+                .and_then(|(_, value)| value.parse().ok())
+                .unwrap_or(1)
+                .max(1);
+            let latest = state
+                .db
+                .run(move |connection| latest(connection, &access, page))
+                .await?;
+            return Ok(match latest {
+                Some(latest) => visit::part(&LatestCards { lang, latest }),
+                None => visit::part(&LatestPart { lang, latest: None }),
+            });
         }
         _ => {}
     }
-    let live = Live::of(&[Part::LibraryTabs, Part::Featured, Part::ContinueReading, Part::Cards]);
+    let live = Live::of(&[Part::LibraryTabs, Part::Featured, Part::Cards, Part::ContinueReading]);
     let refresh = visit.live;
     let banners = access.banners();
     let (libraries, whole) = if allowed {
@@ -128,8 +166,8 @@ pub async fn home(State(state): State<AppState>, visit: Visit) -> Result<Respons
                     Some(Whole {
                         featured: featured(connection, &access)?,
                         banners,
+                        latest: latest(connection, &access, 1)?,
                         reading: reading(connection, &access)?,
-                        latest: latest(connection, &access)?,
                     })
                 } else {
                     None
@@ -165,9 +203,18 @@ fn reading(connection: &mut SqliteConnection, access: &Access) -> Result<Vec<Rea
         .collect())
 }
 
-fn latest(connection: &mut SqliteConnection, access: &Access) -> Result<Vec<Card>, ApiError> {
-    let ids = first_by(connection, access, OrderKey::Updated, LATEST)?;
-    access.cards(connection, &ids)
+/// The page `page`, from 1, of the series that got a chapter last.
+fn latest(connection: &mut SqliteConnection, access: &Access, page: usize) -> Result<Option<Latest>, ApiError> {
+    if !access.holds(Permission::ReadChapters) {
+        return Ok(None);
+    }
+    let first = i64::try_from((page - 1).saturating_mul(LATEST)).unwrap_or(i64::MAX);
+    // One more than shown tells whether there is a page after.
+    let mut ids = access.latest_series(connection, first, LATEST as i64 + 1)?;
+    let next = (ids.len() > LATEST).then(|| page + 1);
+    ids.truncate(LATEST);
+    let cards = access.cards(connection, &ids)?;
+    Ok(Some(Latest { cards, next }))
 }
 
 /// The first series of a list of them all, the greatest first.

@@ -1,25 +1,21 @@
 //! Reading history of the signed-in user (`api/me/history`), kept apart from reads: one row per chapter and user, with
 //! when it was read last and the total time spent on it. Listed as one entry per serie, the chapter read last.
-//! Removing hides the rows and keeps their time for the statistics.
+//! The rules are those of [`crate::reads`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
-use diesel::prelude::*;
+use chrono::DateTime;
 use manax_library::dto::action::Action;
 use manax_library::dto::history::HistoryEntryDto;
-use manax_library::dto::permission::Permission;
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
-use crate::schema::{chapters, history};
-use crate::serie::Chapter;
+use crate::reads::{history_of, unlist, unlist_all};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_serie_ids};
 
 const MAX_ENTRIES: i64 = 100;
 
@@ -65,50 +61,6 @@ async fn list(
     Ok(Json(entries))
 }
 
-/// The last `count` series the user read, those they may see, as `GET api/me/history` lists them; `before` gives the
-/// older entries.
-pub(crate) fn history_of(
-    connection: &mut SqliteConnection,
-    user_id: i64,
-    visibility: Visibility,
-    count: usize,
-    before: Option<DateTime<Utc>>,
-) -> QueryResult<Vec<HistoryEntryDto>> {
-    let mut rows: Vec<(i64, i64, i64, DateTime<Utc>)> = history::table
-        .inner_join(chapters::table)
-        .filter(history::user_id.eq(user_id))
-        .filter(history::listed.eq(true))
-        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-        .select((chapters::serie_id, chapters::number, history::chapter_id, history::date))
-        .load(connection)?;
-    // Latest first, the furthest chapter first among those of one date: each serie is its first row.
-    rows.sort_by(|a, b| b.3.cmp(&a.3).then(b.1.cmp(&a.1)).then(b.0.cmp(&a.0)));
-    let mut series = HashSet::new();
-    let picked: Vec<(i64, DateTime<Utc>)> = rows
-        .into_iter()
-        .filter(|&(serie_id, ..)| series.insert(serie_id))
-        // After the pick: a serie already listed must not come back with an older chapter.
-        .filter(|&(.., date)| before.is_none_or(|before| date < before))
-        .take(count)
-        .map(|(_, _, chapter_id, date)| (chapter_id, date))
-        .collect();
-
-    let mut chapters: HashMap<i64, Chapter> = chapters::table
-        .filter(chapters::id.eq_any(picked.iter().map(|&(id, _)| id)))
-        .select(Chapter::as_select())
-        .load(connection)?
-        .into_iter()
-        .map(|chapter| (chapter.id, chapter))
-        .collect();
-    Ok(picked
-        .into_iter()
-        .filter_map(|(id, date)| {
-            let chapter = chapters.remove(&id)?.into_dto();
-            Some(HistoryEntryDto { chapter, date })
-        })
-        .collect())
-}
-
 /// Takes a serie out of the caller's history. The time spent on it still counts. Nothing to do is not an error.
 #[utoipa::path(
     delete,
@@ -121,13 +73,7 @@ pub(crate) fn history_of(
     security(("bearer" = [])),
 )]
 async fn remove(State(state): State<AppState>, caller: Caller, Path(serie_id): Path<i64>) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteChapterRead)?;
-    let visibility = caller.visibility;
-    let user_id = caller.user_id();
-    state
-        .db
-        .run(move |connection| unlist(connection, user_id, visibility, serie_id).map_err(ApiError::from))
-        .await?;
+    unlist(&state, &caller, serie_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -142,38 +88,6 @@ async fn remove(State(state): State<AppState>, caller: Caller, Path(serie_id): P
     security(("bearer" = [])),
 )]
 async fn clear(State(state): State<AppState>, caller: Caller) -> ApiResult<StatusCode> {
-    caller.require(Permission::WriteChapterRead)?;
-    let user_id = caller.user_id();
-    state
-        .db
-        .run(move |connection| unlist_all(connection, user_id).map_err(ApiError::from))
-        .await?;
+    unlist_all(&state, &caller).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Takes a serie out of the user's history, as `DELETE api/me/history/{serie_id}`.
-pub(crate) fn unlist(
-    connection: &mut SqliteConnection,
-    user_id: i64,
-    visibility: Visibility,
-    serie_id: i64,
-) -> QueryResult<usize> {
-    let of_serie = chapters::table
-        .filter(chapters::serie_id.eq(serie_id))
-        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-        .select(chapters::id);
-    diesel::update(
-        history::table
-            .filter(history::user_id.eq(user_id))
-            .filter(history::chapter_id.eq_any(of_serie)),
-    )
-    .set(history::listed.eq(false))
-    .execute(connection)
-}
-
-/// Clears the user's whole history, as `DELETE api/me/history`.
-pub(crate) fn unlist_all(connection: &mut SqliteConnection, user_id: i64) -> QueryResult<usize> {
-    diesel::update(history::table.filter(history::user_id.eq(user_id)))
-        .set(history::listed.eq(false))
-        .execute(connection)
 }

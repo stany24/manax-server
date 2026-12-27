@@ -26,8 +26,7 @@ use manax_library::dto::user_category::UserCategoryDto;
 use crate::auth::Caller;
 use crate::error::ApiResult;
 use crate::features::Features;
-use crate::reads::{continue_reading_of, progress_of, unsigned};
-use crate::routes::history::history_of;
+use crate::reads::{continue_reading_of, history_of, progress_of, unsigned};
 use crate::routes::user_categories::categories_of;
 use crate::schema::{
     age_ratings, chapters, libraries, person_roles, persons, ranks, reads, serie_persons, serie_tags, series, tags,

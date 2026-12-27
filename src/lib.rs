@@ -27,6 +27,7 @@ pub mod serie;
 pub mod server;
 pub mod settings;
 pub mod state;
+mod stats;
 pub mod storage;
 pub mod visibility;
 pub mod web;

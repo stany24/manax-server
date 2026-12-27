@@ -22,6 +22,7 @@ use manax_library::dto::read::{
 };
 use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieDto, SerieRelationType};
+use manax_library::dto::stats::UserStatsDto;
 use manax_library::dto::user_category::UserCategoryDto;
 
 use crate::auth::Caller;
@@ -38,6 +39,7 @@ use crate::serie::latest_series;
 use crate::serie::search::{self, Page, RoleCredits, Wanted};
 use crate::serie::{load_persons, load_series, person_name};
 use crate::state::AppState;
+use crate::stats::self_stats_of;
 use crate::visibility::{Visibility, visible_libraries, visible_serie_ids, visible_tags};
 
 #[derive(Clone)]
@@ -235,11 +237,11 @@ impl Access {
         }
     }
 
-    pub fn user_id(&self) -> i64 {
+    fn user_id(&self) -> i64 {
         self.caller.user_id()
     }
 
-    pub fn visibility(&self) -> Visibility {
+    fn visibility(&self) -> Visibility {
         self.caller.visibility
     }
 
@@ -910,6 +912,14 @@ impl Access {
                 })
             })
             .collect())
+    }
+
+    /// The figures of what the user read; `None` when they may not see them.
+    pub fn stats(&self, connection: &mut SqliteConnection) -> ApiResult<Option<UserStatsDto>> {
+        if !self.holds(Permission::ReadSelfStats) {
+            return Ok(None);
+        }
+        self_stats_of(connection, self.user_id(), self.visibility()).map(Some)
     }
 
     /// The user's categories in their order, each with the series they may see.

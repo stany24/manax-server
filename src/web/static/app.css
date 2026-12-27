@@ -112,7 +112,11 @@ a {
 }
 
 button,
-input,
+input {
+  font: inherit;
+  color: inherit;
+}
+
 :focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 1px;
@@ -2252,10 +2256,6 @@ a.tag-card:hover {
 /* For fingers: see tablets. */
 .reader-slider {
   display: none;
-}
-
-.reader-slider:not(:focus-visible) {
-  outline: none;
 }
 
 .reader.bare .reader-bar,

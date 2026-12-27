@@ -2,16 +2,15 @@
 {% include "live.html" %}
 {% if !tabs.is_empty() %}{% let tabs_label = lang.t("Categories") %}{% include "tabs.html" %}{% endif %}
 <div class="page">
-{% if let Some(series) = series %}
-{% if series.is_empty() %}
-<p class="muted">{{ lang.t("No series in this category.") }}</p>
-{% else %}
-{% if actions.any() %}<div class="toolbar">{% include "select.html" %}</div>{% endif %}
-<div class="grid">
-  {% for card in series %}{% include "card.html" %}{% endfor %}
+{% if let Some((filters, results)) = list %}
+<div class="toolbar">
+{{ filters|safe }}
+{% if actions.any() %}{% include "select.html" %}{% endif %}
 </div>
-{% endif %}
-{% else %}
+<div id="results" class="grid" aria-live="polite">{{ results|safe }}</div>
+{% else if tabs.is_empty() %}
 <p class="muted">{{ lang.t("No categories yet.") }}</p>
+{% else %}
+<p class="muted">{{ lang.t("No series in this category.") }}</p>
 {% endif %}
 </div>

@@ -2,6 +2,8 @@
 //! the web UI changes of the user's own. The page offers them through [`Actions`]; `select.js` sends them here and
 //! takes JSON back.
 
+use std::collections::HashSet;
+
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
@@ -11,7 +13,8 @@ use manax_library::dto::permission::Permission;
 use serde::Serialize;
 
 use super::WebError;
-use super::series::Listing;
+use super::categories::shown;
+use super::series::{Listing, Place};
 use super::visit::Visit;
 use crate::access::Access;
 use crate::error::{ApiError, ApiResult};
@@ -158,9 +161,22 @@ pub async fn ids(
     visit: Visit,
     RawQuery(raw): RawQuery,
 ) -> Result<Json<Vec<i64>>, WebError> {
+    ids_of(&state, visit, Listing::parse(Place::Series, raw.as_deref())).await
+}
+
+/// `GET /web/categories/ids`: as [`ids`], for the category page at this address.
+pub async fn category_ids(
+    State(state): State<AppState>,
+    visit: Visit,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Vec<i64>>, WebError> {
+    visit.access.require(Permission::ReadMyCategories)?;
+    ids_of(&state, visit, Listing::parse(Place::Categories, raw.as_deref())).await
+}
+
+async fn ids_of(state: &AppState, visit: Visit, mut listing: Listing) -> Result<Json<Vec<i64>>, WebError> {
     let access = visit.access;
     access.require(Permission::ReadSeries)?;
-    let mut listing = Listing::parse(raw.as_deref());
     let ids = state
         .db
         .run(move |connection| -> Result<_, ApiError> {
@@ -169,7 +185,15 @@ pub async fn ids(
             let persons = access.person_names(connection, &listing.persons)?;
             listing.tags.retain(|id| tags.iter().any(|(tag, _)| tag == id));
             listing.persons.retain(|id| persons.contains_key(id));
-            Ok(access.matching(connection, listing.search())?)
+            let mut ids = access.matching(connection, listing.search())?;
+            if listing.place == Place::Categories {
+                let categories = categories_of(connection, access.user_id(), access.visibility())?;
+                let held: HashSet<i64> = shown(&categories, listing.category)
+                    .map(|category| category.serie_ids.iter().copied().collect())
+                    .unwrap_or_default();
+                ids.retain(|id| held.contains(id));
+            }
+            Ok(ids)
         })
         .await?;
     Ok(Json(ids))

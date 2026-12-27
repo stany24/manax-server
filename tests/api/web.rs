@@ -2344,8 +2344,8 @@ async fn the_categories_page_lists_the_users_own_in_order_without_the_hidden_ser
 
     let page = browser.get("/web/categories").await;
     assert!(
-        page.text().contains(r#"data-live="series images chapters reads""#),
-        "live for its series"
+        page.text().contains(r#"data-live="series images chapters reads tags""#),
+        "live for its series and the tags to filter on"
     );
     assert_eq!(page.status, StatusCode::OK);
     let text = page.text();
@@ -2363,7 +2363,7 @@ async fn the_categories_page_lists_the_users_own_in_order_without_the_hidden_ser
     let names: Vec<&str> = tabs.iter().map(|tab| tab.1).collect();
     assert_eq!(names, ["Favourites", "Later", "Empty"], "{text}");
     assert!(text.contains(r#" aria-current="page">Favourites</a>"#));
-    assert_eq!(titles(&text), ["Second", "First"]);
+    assert_eq!(titles(&text), ["First", "Second"]);
     assert!(!text.contains("Adult only") && !text.contains("Not yours"));
     let later = browser.get(tabs[1].0).await.text();
     assert!(later.contains(r#" aria-current="page">Later</a>"#));
@@ -2386,6 +2386,107 @@ async fn the_categories_page_lists_the_users_own_in_order_without_the_hidden_ser
 }
 
 #[tokio::test]
+async fn a_category_is_searched_sorted_and_filtered_within_itself() {
+    let server = Server::with_web().await;
+    set_feature(&server, FeatureType::UserCategories, true);
+    let permissions = [
+        Permission::ReadSeries,
+        Permission::ReadMyCategories,
+        Permission::ReadTags,
+    ];
+    let (browser, user) = own(&server, "kid", "Everyone", &permissions).await;
+    let (_, other) = own(&server, "other", "Everyone", &permissions).await;
+    let alpha = server.add_serie("Alpha", None).await;
+    let beta = server.add_serie("Beta", None).await;
+    let outside = server.add_serie("Alpha outside", None).await;
+    let adult = server.add_serie("Alpha adult", Some("Adult")).await;
+    touch(&server, alpha, 3).await;
+    touch(&server, beta, 1).await;
+    let tag = server.add_tag("fun", &[beta, outside]).await;
+    add_category(&server, user, "First", 1, &[outside]).await;
+    add_category(&server, user, "Later", 2, &[alpha, beta, adult]).await;
+    add_category(&server, other, "Not yours", 1, &[alpha]).await;
+    let id_of = async |name: &'static str| {
+        server
+            .insert_returning_id(move |c| {
+                user_categories::table
+                    .filter(user_categories::name.eq(name))
+                    .select(user_categories::id)
+                    .first(c)
+            })
+            .await
+    };
+    let later = format!("/web/categories?category={}", id_of("Later").await);
+
+    let page = browser.get(&later).await.text();
+    assert_eq!(titles(&page), ["Alpha", "Beta"]);
+    assert!(page.contains(r#"hx-get="/web/categories""#), "{page}");
+    assert!(
+        page.contains(r#"<input type="hidden" name="category""#),
+        "searching stays in it"
+    );
+    let found = async |filter: &str| titles(&browser.get(&format!("{later}{filter}")).await.text());
+    assert_eq!(found("&q=alpha").await, ["Alpha"]);
+    assert_eq!(found("&sort=updated").await, ["Beta", "Alpha"]);
+    assert_eq!(found("&order=desc").await, ["Beta", "Alpha"]);
+    assert_eq!(found(&format!("&tag={tag}")).await, ["Beta"]);
+    let none = browser.get(&format!("{later}&q=zzz")).await.text();
+    assert!(none.contains("No series found.") && none.contains(r#"name="q" value="zzz""#));
+
+    // The chips and the results alone stay in the category.
+    let results = browser
+        .get_with(
+            &format!("{later}&tag={tag}"),
+            &[("hx-request", "true"), ("hx-target", "results")],
+        )
+        .await
+        .text();
+    assert!(!results.contains("<form") && results.contains("1 series"), "{results}");
+    assert!(
+        results.contains(r#"class="chip" href="/web/categories?sort=name&#38;order=asc&#38;category="#),
+        "{results}"
+    );
+
+    // No category named: the first one. Someone else's is not found either.
+    assert_eq!(
+        titles(&browser.get("/web/categories?q=alpha").await.text()),
+        ["Alpha outside"]
+    );
+    let theirs = format!("/web/categories?category={}", id_of("Not yours").await);
+    assert_eq!(titles(&browser.get(&theirs).await.text()), ["Alpha outside"]);
+
+    let ids = async |path: String| browser.get(&path).await.json::<Vec<i64>>();
+    let query = later.split_once('?').unwrap().1;
+    assert_eq!(ids(format!("/web/categories/ids?{query}")).await, [alpha, beta]);
+    assert_eq!(ids(format!("/web/categories/ids?{query}&q=alpha")).await, [alpha]);
+    assert_eq!(ids("/web/categories/ids".to_owned()).await, [outside]);
+}
+
+#[tokio::test]
+async fn a_long_category_is_paged() {
+    let server = Server::with_web().await;
+    set_feature(&server, FeatureType::UserCategories, true);
+    let (browser, user) = own(&server, "kid", "Everyone", &OWN_PERMISSIONS).await;
+    let mut series = Vec::new();
+    for number in 0..30 {
+        series.push(server.add_serie(&format!("serie {number:02}"), None).await);
+    }
+    add_category(&server, user, "Long", 1, &series).await;
+    let first = browser.get("/web/categories").await.text();
+    assert_eq!(titles(&first).len(), 24);
+    let next = "/web/categories?sort=name&order=asc&page=2";
+    assert!(first.contains(&next.replace('&', "&#38;")), "{first}");
+    let more = browser
+        .get_with(next, &[("hx-request", "true"), ("hx-target", "more-1")])
+        .await
+        .text();
+    assert_eq!(titles(&more).len(), 6);
+    assert!(!more.contains("<title>") && !more.contains("<form"));
+    let ids: Vec<i64> = browser.get("/web/categories/ids").await.json();
+    assert_eq!(ids.len(), 30);
+}
+
+#[tokio::test]
 async fn the_categories_page_is_refused_as_the_api_is() {
     let server = Server::with_web().await;
     let (browser, _) = own(&server, "ada", "Adult", &OWN_PERMISSIONS).await;
@@ -2399,6 +2500,7 @@ async fn the_categories_page_is_refused_as_the_api_is() {
     assert_eq!(browser.get("/web/categories").await.status, StatusCode::OK);
     // No permission.
     assert_eq!(bare.get("/web/categories").await.status, StatusCode::FORBIDDEN);
+    assert_eq!(bare.get("/web/categories/ids").await.status, StatusCode::FORBIDDEN);
     // Signed out: the sign-in page.
     assert_eq!(
         Browser::new(&server).get("/web/categories").await.status,

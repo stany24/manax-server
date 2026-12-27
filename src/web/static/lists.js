@@ -1,17 +1,20 @@
-// Opens the lists of series with the search, filters and order remembered (`filters.js` tells which), kept in
+// Opens the lists of series and the categories with the search, filters and order remembered (`filters.js` tells which), kept in
 // `sessionStorage`: until the browser tab is closed or the user signs out. Whether the libraries share them is
 // `data-shared-filters` on `<html>`, set by `ui.js`. No library, no inline script: the pages' CSP allows these files
 // only.
 import { FilterMemory } from './filters.js';
 
 (() => {
-  const KEY = 'manax.filters';
-  const LIST = '/web/series';
+  // By the page of the lists: where its memory is kept, and what tells its lists apart.
+  const PAGES = {
+    '/web/series': { key: 'manax.filters', tab: 'library' },
+    '/web/categories': { key: 'manax.category-filters', tab: 'category' },
+  };
 
   // Signing out leads there.
   if (location.pathname === '/web/login') {
     try {
-      sessionStorage.removeItem(KEY);
+      for (const { key } of Object.values(PAGES)) sessionStorage.removeItem(key);
     } catch {
       // Storage is off: nothing was kept.
     }
@@ -21,30 +24,40 @@ import { FilterMemory } from './filters.js';
   // Signed in as someone else from another tab: theirs are not these.
   const user = document.querySelector('.who-name')?.textContent ?? '';
 
-  function restored() {
+  function restored({ key, tab }) {
     try {
-      const saved = JSON.parse(sessionStorage.getItem(KEY));
-      return new FilterMemory(saved?.user === user ? saved : null);
+      const saved = JSON.parse(sessionStorage.getItem(key));
+      return new FilterMemory(saved?.user === user ? saved : null, tab);
     } catch {
       // Storage is off, or what it holds is broken.
-      return new FilterMemory();
+      return new FilterMemory(null, tab);
     }
   }
 
-  const memory = restored();
+  const memories = new Map(Object.entries(PAGES).map(([path, page]) => [path, restored(page)]));
 
   // The setting may have changed since, in another tab too.
-  function followSetting() {
+  function followSetting(memory) {
     memory.share(document.documentElement.dataset.sharedFilters !== 'off');
+  }
+
+  // The category shown when the address names none: that of the first tab.
+  function firstCategory() {
+    const tab = document.querySelector('.tabs a[href*="?category="]');
+    return tab ? (new URL(tab.href).searchParams.get('category') ?? '') : '';
   }
 
   // Remembers what the list on screen is filtered on.
   function remember() {
-    if (location.pathname !== LIST) return;
-    followSetting();
-    memory.shown(location.search);
+    const memory = memories.get(location.pathname);
+    if (!memory) return;
+    const { key, tab } = PAGES[location.pathname];
+    // An empty category has no form: nothing was filtered.
+    if (!document.querySelector('form.filters')) return;
+    followSetting(memory);
+    memory.shown(location.search, tab === 'category' ? firstCategory() : '');
     try {
-      sessionStorage.setItem(KEY, JSON.stringify({ user, ...memory.save() }));
+      sessionStorage.setItem(key, JSON.stringify({ user, ...memory.save() }));
     } catch {
       // Storage is off: only kept while the page is open.
     }
@@ -55,19 +68,21 @@ import { FilterMemory } from './filters.js';
     const { detail } = event;
     if (!(detail.elt instanceof HTMLAnchorElement)) return;
     const url = new URL(detail.path, location.origin);
-    if (url.pathname !== LIST) return;
-    followSetting();
+    const memory = memories.get(url.pathname);
+    if (!memory) return;
+    followSetting(memory);
     const search = memory.complete(url.search);
-    if (search !== null) detail.path = LIST + search;
+    if (search !== null) detail.path = url.pathname + search;
   });
   document.addEventListener('htmx:afterSettle', remember);
 
   // A page loaded whole. Not when going back or reloading, which show the address as it is.
-  if (location.pathname === LIST && performance.getEntriesByType('navigation')[0]?.type === 'navigate') {
-    followSetting();
-    const search = memory.complete(location.search);
+  const opened = memories.get(location.pathname);
+  if (opened && performance.getEntriesByType('navigation')[0]?.type === 'navigate') {
+    followSetting(opened);
+    const search = opened.complete(location.search);
     if (search !== null) {
-      location.replace(LIST + search);
+      location.replace(location.pathname + search);
       return;
     }
   }

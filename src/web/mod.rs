@@ -82,6 +82,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/persons", get(persons::list))
         .route("/web/persons/{id}", get(persons::person))
         .route("/web/categories", get(categories::page))
+        .route("/web/categories/ids", get(batch::category_ids))
         .route("/web/ranks", get(ranks::page))
         .route("/web/stats", get(stats::page))
         .route("/web/settings", get(settings::page))

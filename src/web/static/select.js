@@ -42,10 +42,9 @@ import { Selection, nextMark, scope } from './selection.js';
     draw();
   }
 
-  // Every serie of the list, the pages not loaded yet included; a category is whole on its page.
+  // Every serie of the list, the pages not loaded yet included.
   async function matching() {
-    if (location.pathname !== '/web/series') return order();
-    const response = await fetch('/web/series/ids' + location.search);
+    const response = await fetch(`${location.pathname}/ids${location.search}`);
     if (!response.ok || response.redirected) throw new Error(String(response.status));
     return response.json();
   }

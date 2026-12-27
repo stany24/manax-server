@@ -56,6 +56,7 @@ import { MODES, Pager } from './pager.js';
     const stage = root.querySelector('[data-stage]');
     const modes = root.querySelector('.dropdown');
     const position = root.querySelector('[data-position]');
+    const slider = root.querySelector('[data-slider]');
     const nextChapter = root.querySelector('[data-next]');
     const base = '/web/chapters/' + chapter;
 
@@ -175,6 +176,11 @@ import { MODES, Pager } from './pager.js';
 
     function updatePosition() {
       if (position) position.textContent = pager.position;
+      if (slider) {
+        // The first page of a pair, but the last one at the end.
+        slider.value = String((pager.reached === count - 1 ? pager.reached : pager.page) + 1);
+        slider.setAttribute('aria-valuetext', pager.position);
+      }
     }
 
     function moved() {
@@ -192,6 +198,12 @@ import { MODES, Pager } from './pager.js';
       stage.replaceChildren();
       stage.className = 'reader-stage ' + (pager.strip ? 'strip' : 'paged');
       showChoice(modes, pager.choice);
+      // The slider and the chapters around it go the way of the reading.
+      root.classList.toggle('rtl', pager.rightToLeft);
+      if (slider) {
+        slider.dir = pager.rightToLeft ? 'rtl' : 'ltr';
+        slider.hidden = count < 2;
+      }
       if (count === 0) return;
       if (pager.strip) {
         showStrip();
@@ -249,6 +261,18 @@ import { MODES, Pager } from './pager.js';
         { root: stage, rootMargin: '150% 0px' },
       );
       for (const img of strip) observer.observe(img);
+      if (nextChapter) {
+        const next = document.createElement('button');
+        next.type = 'button';
+        next.className = 'button primary reader-next';
+        next.textContent = nextChapter.title;
+        next.addEventListener('click', (event) => {
+          // Not a tap on the page.
+          event.stopPropagation();
+          nextChapter.click();
+        });
+        stage.append(next);
+      }
       stage.scrollTop = strip[pager.page] ? strip[pager.page].offsetTop : 0;
       stripPosition();
     }
@@ -265,7 +289,9 @@ import { MODES, Pager } from './pager.js';
         if (strip[mid].offsetTop <= middle) low = mid;
         else high = mid - 1;
       }
-      const atEnd = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 2;
+      // The end of the last page, not of the button under it.
+      const last = strip[strip.length - 1];
+      const atEnd = stage.scrollTop + stage.clientHeight >= last.offsetTop + last.offsetHeight - 2;
       const now = atEnd ? strip.length - 1 : low;
       if (pager.scrolled(now)) {
         const keepFrom = Math.max(0, now - KEEP * 2);
@@ -403,6 +429,26 @@ import { MODES, Pager } from './pager.js';
       });
       // The keys go back to the pages.
       modes.addEventListener('dropdown:picked', () => document.activeElement?.blur());
+    }
+
+    if (slider) {
+      // While it is dragged, only the number follows: the pages passed over are not asked for.
+      slider.addEventListener('input', () => {
+        const text = slider.value + ' / ' + count;
+        slider.setAttribute('aria-valuetext', text);
+        if (position) position.textContent = text;
+      });
+      slider.addEventListener('change', () => {
+        if (!drawn) return;
+        const n = Number(slider.value) - 1;
+        if (pager.strip) {
+          stage.scrollTop = strip[n].offsetTop;
+          updatePosition();
+        } else {
+          pager.jump(n);
+          showView();
+        }
+      });
     }
 
     // The layout is known before any image arrives.

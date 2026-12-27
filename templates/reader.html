@@ -2,10 +2,16 @@
   <header class="reader-bar">
     <a class="button" href="/web/series/{{ chapter.serie_id }}">{{ lang.t("Back") }}</a>
     <h1 class="reader-title">{% if let Some(serie) = chapter.serie_title %}{{ serie }} — {% endif %}{{ lang.t("Chapter") }} {{ chapter.number }}{% if let Some(name) = chapter.title %}: {{ name }}{% endif %}</h1>
+  </header>
+  <div class="reader-controls">
     <span class="reader-position muted" data-position aria-live="polite"></span>
     {{ mode|safe }}
-    {% if let Some(previous) = chapter.previous %}<a class="button" title="{{ lang.t("Previous chapter") }}" data-previous href="/web/chapters/{{ previous }}">{{ lang.t("Previous") }}</a>{% else %}<span class="button" aria-disabled="true">{{ lang.t("Previous") }}</span>{% endif %}
-    {% if let Some(next) = chapter.next %}<a class="button" title="{{ lang.t("Next chapter") }}" data-next href="/web/chapters/{{ next }}">{{ lang.t("Next") }}</a>{% else %}<span class="button" aria-disabled="true">{{ lang.t("Next") }}</span>{% endif %}
-  </header>
+    <div class="reader-turns">
+      {% if let Some(previous) = chapter.previous %}<a class="button" title="{{ lang.t("Previous chapter") }}" data-previous href="/web/chapters/{{ previous }}">{{ lang.t("Previous") }}</a>{% else %}<span class="button" aria-disabled="true">{{ lang.t("Previous") }}</span>{% endif %}
+      {# Shown on phones and tablets, by a chapter of more than a page. #}
+      <input class="reader-slider" type="range" min="1" max="{{ chapter.pages }}" value="1" autocomplete="off" aria-label="{{ lang.t("Page") }}" data-slider hidden>
+      {% if let Some(next) = chapter.next %}<a class="button" title="{{ lang.t("Next chapter") }}" data-next href="/web/chapters/{{ next }}">{{ lang.t("Next") }}</a>{% else %}<span class="button" aria-disabled="true">{{ lang.t("Next") }}</span>{% endif %}
+    </div>
+  </div>
   <div class="reader-stage" data-stage tabindex="-1"></div>
 </div>

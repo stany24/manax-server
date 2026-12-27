@@ -177,6 +177,9 @@ msgstr[0] "bab"
 msgid "This page could not be loaded."
 msgstr "Halaman ini tidak dapat dimuat."
 
+msgid "Page"
+msgstr "Halaman"
+
 msgid "Previous chapter"
 msgstr "Bab sebelumnya"
 

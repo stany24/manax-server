@@ -75,6 +75,11 @@ export class Pager {
     return 'turned';
   }
 
+  // Straight to page `n`, in the view that holds it; a strip is scrolled there by the reader.
+  jump(n) {
+    if (!this.strip) this.show(this.views.findIndex((view) => view.includes(n)));
+  }
+
   // The strip is scrolled to page `n`; whether that is a move.
   scrolled(n) {
     if (n === this.page && n === this.reached) return false;

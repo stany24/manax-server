@@ -156,6 +156,8 @@ input,
 .app {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
+  /* The page is drawn under the notch of a phone held sideways. */
+  padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 
 .sidebar {
@@ -2216,13 +2218,14 @@ a.tag-card:hover {
   position: fixed;
   inset: 0;
   z-index: 10;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template: "bar controls" auto "stage stage" minmax(0, 1fr) / minmax(0, 1fr) auto;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   background: var(--background);
 }
 
-.reader-bar {
-  flex: none;
+.reader-bar,
+.reader-controls {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2231,7 +2234,32 @@ a.tag-card:hover {
   border-bottom: 1px solid var(--border);
 }
 
-.reader.bare .reader-bar {
+.reader-bar {
+  grid-area: bar;
+}
+
+.reader-controls {
+  grid-area: controls;
+  padding-left: 0;
+}
+
+.reader-turns {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* For fingers: see tablets. */
+.reader-slider {
+  display: none;
+}
+
+.reader-slider:not(:focus-visible) {
+  outline: none;
+}
+
+.reader.bare .reader-bar,
+.reader.bare .reader-controls {
   display: none;
 }
 
@@ -2250,7 +2278,9 @@ a.tag-card:hover {
 }
 
 .reader-stage {
-  flex: 1 1 auto;
+  grid-area: stage;
+  /* The pages of a strip tell where they are in it. */
+  position: relative;
   min-height: 0;
   outline: none;
   overscroll-behavior: contain;
@@ -2290,9 +2320,56 @@ a.tag-card:hover {
   background: var(--surface);
 }
 
+.reader-next {
+  display: flex;
+  height: 48px;
+  margin: 24px auto calc(24px + env(safe-area-inset-bottom));
+}
+
 .reader-page.failed {
   min-height: 8rem;
   color: var(--danger);
+}
+
+/* ---- tablets: the controls of the reader are under the pages, within reach of the thumb ---- */
+
+@media (max-width: 68.75rem) {
+  .reader {
+    grid-template: "bar" auto "stage" minmax(0, 1fr) "controls" auto / minmax(0, 1fr);
+  }
+
+  .reader-controls {
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+    border-bottom: 0;
+  }
+
+  /* No room under it: the modes open over it. */
+  .reader-controls .dropdown .panel {
+    top: auto;
+    bottom: calc(100% + 4px);
+  }
+
+  .reader-turns {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .reader.rtl .reader-turns {
+    flex-direction: row-reverse;
+  }
+
+  .reader-turns .button {
+    height: 44px;
+  }
+
+  .reader-slider {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    height: 44px;
+    margin: 0;
+  }
 }
 
 /* ---- narrow windows and phones ---- */
@@ -2409,25 +2486,6 @@ a.tag-card:hover {
     grid-template: "name number" auto "meter meter" auto / 1fr auto;
     gap: 4px 12px;
   }
-
-  .reader-bar {
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 6px;
-  }
-
-  .reader-title {
-    flex-basis: calc(100% - 160px);
-  }
-
-  /* On a second line, with the chapters before and after. */
-  .reader-bar .dropdown {
-    flex: 1 0 120px;
-  }
-
-  .reader-bar .dropdown summary {
-    width: 100%;
-  }
 }
 
 /* The home entry is enough where the navigation needs the room. */
@@ -2439,7 +2497,9 @@ a.tag-card:hover {
 
 @media (max-width: 50rem), (pointer: coarse) {
   :root {
-    --bottom-bar: 56px;
+    --bottom-bar: calc(56px + env(safe-area-inset-bottom));
+    /* What the focus moves to stops over the bar. */
+    scroll-padding-bottom: var(--bottom-bar);
   }
 
   .app {
@@ -2457,6 +2517,7 @@ a.tag-card:hover {
     z-index: 5;
     display: flex;
     height: var(--bottom-bar);
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     background: var(--sidebar);
     border-top: 1px solid var(--border);
   }
@@ -2486,6 +2547,42 @@ a.tag-card:hover {
 
   .bottom-bar a[aria-current] .icon {
     color: var(--accent-soft-text);
+  }
+}
+
+/* ---- phones ---- */
+
+@media (max-width: 37.4375rem) {
+  /* The chapter to read next stays at hand, over the rows. */
+  .actions .primary {
+    position: fixed;
+    right: calc(12px + env(safe-area-inset-right));
+    bottom: calc(var(--bottom-bar) + 12px);
+    z-index: 3;
+    height: 48px;
+    border-radius: 24px;
+    box-shadow: 0 4px 14px var(--shadow);
+  }
+
+  .hero:has(.actions .primary) ~ .panels {
+    padding-bottom: 76px;
+  }
+
+  .reader-controls {
+    flex-wrap: wrap;
+  }
+
+  /* The chapters and the slider are on a line of their own. */
+  .reader-controls .dropdown {
+    flex: 1;
+  }
+
+  .reader-controls .dropdown summary {
+    width: 100%;
+  }
+
+  .reader-turns {
+    flex-basis: 100%;
   }
 }
 

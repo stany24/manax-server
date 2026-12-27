@@ -1470,6 +1470,7 @@ async fn the_reader_opens_a_chapter_where_the_user_stopped_with_its_neighbours()
     assert!(text.contains(r#" data-report="1""#));
     assert!(text.contains(&format!(r#"data-previous href="/web/chapters/{first}""#)));
     assert!(text.contains(&format!(r#"data-next href="/web/chapters/{third}""#)));
+    assert!(text.contains("data-slider"));
     assert!(text.contains("Long strip"));
     assert!(!text.contains("<select"), "{text}");
     assert!(text.contains(r#"name="mode" value="auto" checked>"#));

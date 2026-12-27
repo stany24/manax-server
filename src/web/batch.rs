@@ -16,11 +16,11 @@ use super::categories::shown;
 use super::list::{Listing, Place, every_id};
 use super::visit::Visit;
 use crate::access::Access;
+use crate::categories::{change_series, create};
 use crate::error::{ApiError, ApiResult};
 use crate::query;
 use crate::reads::mark_series;
 use crate::routes::ranks::{rank_series, scale};
-use crate::routes::user_categories::{categories_of, categorize, create_category};
 use crate::state::AppState;
 use crate::web::dropdown::{Choice, Dropdown};
 use crate::web::lang::Lang;
@@ -132,7 +132,7 @@ pub async fn categories(State(state): State<AppState>, visit: Visit, body: Bytes
     let mut add: Vec<i64> = form.ids("add").collect();
     if let Some(name) = form.value("new").map(str::trim).filter(|name| !name.is_empty()) {
         let wanted = UserCategoryCreateDto { name: name.to_owned() };
-        add.push(create_category(&state, &visit.user.caller, wanted).await?);
+        add.push(create(&state, &visit.user.caller, wanted).await?);
     }
     let mut failed = 0;
     for serie_ids in form.series() {
@@ -141,7 +141,7 @@ pub async fn categories(State(state): State<AppState>, visit: Visit, body: Bytes
             add_category_ids: add.clone(),
             remove_category_ids: form.ids("remove").collect(),
         };
-        failed += categorize(&state, &visit.user.caller, change).await?.failed.len();
+        failed += change_series(&state, &visit.user.caller, change).await?.failed.len();
     }
     Ok(Json(Outcome { failed }))
 }
@@ -186,7 +186,7 @@ async fn ids_of(state: &AppState, visit: Visit, listing: Listing) -> Result<Json
             let category = match listing.place {
                 Place::Series => None,
                 Place::Categories => {
-                    let categories = categories_of(connection, access.user_id(), access.visibility())?;
+                    let categories = access.categories(connection)?;
                     let Some(category) = shown(&categories, listing.category) else {
                         return Ok(Vec::new());
                     };

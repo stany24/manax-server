@@ -24,10 +24,10 @@ use manax_library::dto::serie::{SerieDto, SerieRelationType};
 use manax_library::dto::user_category::UserCategoryDto;
 
 use crate::auth::Caller;
+use crate::categories::categories_of;
 use crate::error::ApiResult;
 use crate::features::Features;
 use crate::reads::{continue_reading_of, history_of, progress_of, unsigned};
-use crate::routes::user_categories::categories_of;
 use crate::schema::{
     age_ratings, chapters, libraries, person_roles, persons, ranks, reads, serie_persons, serie_tags, series, tags,
     user_ranks, volumes,
@@ -910,12 +910,20 @@ impl Access {
             .collect())
     }
 
+    /// The user's categories in their order, each with the series they may see.
+    pub fn categories(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<UserCategoryDto>> {
+        if !self.holds(Permission::ReadMyCategories) {
+            return Ok(Vec::new());
+        }
+        categories_of(connection, self.user_id(), self.visibility())
+    }
+
     /// The user's categories in their order, when they may change what is in them.
     pub fn own_categories(&self, connection: &mut SqliteConnection) -> QueryResult<Option<Vec<UserCategoryDto>>> {
         if !(self.holds(Permission::ReadMyCategories) && self.holds(Permission::WriteMyCategories)) {
             return Ok(None);
         }
-        categories_of(connection, self.user_id(), self.visibility()).map(Some)
+        self.categories(connection).map(Some)
     }
 
     /// The name of the rank the user gave the serie.

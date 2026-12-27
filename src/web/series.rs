@@ -1,10 +1,12 @@
-//! The series pages of the web UI: the lists with their search and filters, the serie page, and the posters and banners
+//! The series pages of the web UI: the lists with their search and filters (the categories page has them too, through
+//! [`Found`], [`Filters`] and [`Results`]), the serie page, and the posters and banners
 //! it shows. Every page reads through [`Access`]: a part the user may not see is left out, not refused.
 
 use askama::Template;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
+use diesel::SqliteConnection;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::search::Search;
 use manax_library::dto::serie::{SerieRelationType, Status};
@@ -17,8 +19,8 @@ use super::live::{Live, Part};
 use super::session::WebUser;
 use super::visit::{Visit, part};
 use super::{Tab, WebError};
-use crate::access::{Card, Chapters, Credit, Library, Linked, Next, ReadState, TagLabel, Volume};
-use crate::error::ApiError;
+use crate::access::{Access, Card, Chapters, Credit, Library, Linked, Next, ReadState, TagLabel, Volume};
+use crate::error::{ApiError, ApiResult};
 use crate::query;
 use crate::routes::series::{Image, image};
 use crate::serie::search::{Order, OrderKey, Wanted};
@@ -54,11 +56,24 @@ fn sort_label(lang: Lang, sort: OrderKey) -> &'static str {
     }
 }
 
+/// The page a list is on.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// `/web/series`, every serie or those of a library.
+    #[default]
+    Series,
+    /// `/web/categories`, those of a category of the user.
+    Categories,
+}
+
 /// What a list asks for, from its query string.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Listing {
+    pub place: Place,
     pub query: String,
     pub library: Option<i64>,
+    /// The category the address names; none for the first one.
+    pub category: Option<i64>,
     pub tags: Vec<i64>,
     pub persons: Vec<i64>,
     pub sort: OrderKey,
@@ -68,8 +83,10 @@ pub struct Listing {
 }
 
 impl Listing {
-    pub fn parse(raw: Option<&str>) -> Self {
+    pub fn parse(place: Place, raw: Option<&str>) -> Self {
+        let in_categories = place == Place::Categories;
         let mut listing = Self {
+            place,
             page: 1,
             ..Self::default()
         };
@@ -77,9 +94,10 @@ impl Listing {
         for (key, value) in query::pairs(raw.unwrap_or_default()) {
             match key.as_str() {
                 "q" => listing.query = value.trim().chars().take(200).collect(),
-                "library" => listing.library = value.parse().ok(),
+                "library" if !in_categories => listing.library = value.parse().ok(),
+                "category" if in_categories => listing.category = value.parse().ok(),
                 "tag" => listing.tags.extend(value.parse::<i64>().ok()),
-                "person" => listing.persons.extend(value.parse::<i64>().ok()),
+                "person" if !in_categories => listing.persons.extend(value.parse::<i64>().ok()),
                 "sort" => {
                     listing.sort = SORTS
                         .into_iter()
@@ -100,14 +118,25 @@ impl Listing {
         listing
     }
 
+    /// The address of the page the list is on.
+    pub fn path(&self) -> &'static str {
+        match self.place {
+            Place::Series => "/web/series",
+            Place::Categories => "/web/categories",
+        }
+    }
+
     /// The address of a page of this list.
     pub fn link(&self, page: usize) -> String {
-        let mut link = format!("/web/series?sort={}&order={}", sort_key(self.sort), self.order());
+        let mut link = format!("{}?sort={}&order={}", self.path(), sort_key(self.sort), self.order());
         if !self.query.is_empty() {
             link.push_str(&format!("&q={}", query::encode(&self.query)));
         }
         if let Some(library) = self.library {
             link.push_str(&format!("&library={library}"));
+        }
+        if let Some(category) = self.category {
+            link.push_str(&format!("&category={category}"));
         }
         for tag in &self.tags {
             link.push_str(&format!("&tag={tag}"));
@@ -121,10 +150,12 @@ impl Listing {
         link
     }
 
-    /// The same library and order, with nothing left out.
+    /// The same library or category and order, with nothing left out.
     fn unfiltered(&self) -> Self {
         Self {
+            place: self.place,
             library: self.library,
+            category: self.category,
             sort: self.sort,
             descending: self.descending,
             page: 1,
@@ -181,7 +212,7 @@ pub(super) fn library_tabs(lang: Lang, libraries: Vec<Library>, shown: &Shown) -
 
 #[derive(Template)]
 #[template(path = "series_results.html")]
-struct Results<'a> {
+pub(super) struct Results<'a> {
     lang: Lang,
     cards: &'a [Card],
     /// The address of the next page, when there is one.
@@ -211,97 +242,81 @@ pub struct Pick {
     pub checked: bool,
 }
 
-#[derive(Template)]
-#[template(path = "series.html")]
-struct ListPage<'a> {
-    lang: Lang,
-    live: Live,
-    tabs: Vec<Tab>,
-    listing: &'a Listing,
-    results: Results<'a>,
-    tags: &'a [Pick],
-    chosen_tags: usize,
-    sort: Dropdown,
-    order: Dropdown,
-    actions: Actions,
+/// A page of a list, with what it is filtered on.
+pub(super) struct Found {
+    /// Without the tags and persons that are gone.
+    pub listing: Listing,
+    cards: Vec<Card>,
+    total: usize,
+    tags: Vec<Pick>,
+    persons: Vec<Pick>,
 }
 
-/// `GET /web/series`: the series the caller may see, searched, filtered and sorted. A whole page, the content of it,
-/// the results alone (the form swapping them) or the cards of one more page (the end of the list coming into view).
-pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): RawQuery) -> Result<Response, WebError> {
-    let (lang, access) = (visit.lang, visit.access.clone());
-    access.require(Permission::ReadSeries)?;
-    let mut listing = Listing::parse(raw.as_deref());
-    let more_target = visit.part.as_deref().is_some_and(|id| id.starts_with("more-"));
-    let (listing, shown, total, libraries, tag_picks, person_picks, actions) = state
-        .db
-        .run(move |connection| -> Result<_, ApiError> {
-            let tags = access.tags(connection)?;
-            let persons = access.person_names(connection, &listing.persons)?;
-            // A tag or person that is gone no longer filters: the browser remembers the filters.
-            listing.tags.retain(|id| tags.iter().any(|(tag, _)| tag == id));
-            listing.persons.retain(|id| persons.contains_key(id));
-            let wanted = Wanted {
-                search: listing.search(),
-                order: Order {
-                    key: listing.sort,
-                    descending: listing.descending,
-                },
-                first: i64::try_from((listing.page - 1).saturating_mul(PAGE_SIZE)).unwrap_or(i64::MAX),
-                count: PAGE_SIZE as i64,
-                ..Wanted::default()
-            };
-            let found = access.page(connection, wanted)?;
-            let total = usize::try_from(found.total).unwrap_or(0);
-            let shown = access.cards(connection, &found.ids)?;
-            if more_target {
-                return Ok((
-                    listing,
-                    shown,
-                    total,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Actions::default(),
-                ));
-            }
-            let libraries = access.libraries(connection)?;
-            let tag_picks = named(tags, &listing.tags);
-            let person_picks = named(persons.into_iter().collect(), &listing.persons);
-            let actions = Actions::load(&access, connection)?;
-            Ok((listing, shown, total, libraries, tag_picks, person_picks, actions))
+impl Found {
+    /// The page the listing asks for, of the series of `category` when there is one.
+    pub fn load(
+        connection: &mut SqliteConnection,
+        access: &Access,
+        mut listing: Listing,
+        category: Option<i64>,
+    ) -> ApiResult<Self> {
+        let tags = access.tags(connection)?;
+        let persons = access.person_names(connection, &listing.persons)?;
+        // A tag or person that is gone no longer filters: the browser remembers the filters.
+        listing.tags.retain(|id| tags.iter().any(|(tag, _)| tag == id));
+        listing.persons.retain(|id| persons.contains_key(id));
+        let wanted = Wanted {
+            search: listing.search(),
+            category,
+            order: Order {
+                key: listing.sort,
+                descending: listing.descending,
+            },
+            first: i64::try_from((listing.page - 1).saturating_mul(PAGE_SIZE)).unwrap_or(i64::MAX),
+            count: PAGE_SIZE as i64,
+            ..Wanted::default()
+        };
+        let page = access.page(connection, wanted)?;
+        Ok(Self {
+            total: usize::try_from(page.total).unwrap_or(0),
+            cards: access.cards(connection, &page.ids)?,
+            tags: named(tags, &listing.tags),
+            persons: named(persons.into_iter().collect(), &listing.persons),
+            listing,
         })
-        .await?;
-    let results_alone = visit.part.as_deref() == Some("results");
-    let chosen_tags = tag_picks.iter().filter(|tag| tag.checked).count();
-    let summary = (listing.page == 1).then(|| Summary {
-        chips: chips(&listing, &tag_picks, &person_picks),
-        clear: listing.unfiltered().link(1),
-        total: total as u64,
-        chosen_tags,
-        swapped: results_alone,
-    });
-    let results = Results {
-        lang,
-        empty: shown.is_empty() && listing.page == 1,
-        next: (total > listing.page.saturating_mul(PAGE_SIZE)).then(|| listing.link(listing.page + 1)),
-        page: listing.page,
-        cards: &shown,
-        summary,
-    };
-    if results_alone || more_target {
-        return Ok(part(&results));
     }
-    Ok(visit.page(
-        lang.t("Series"),
-        &ListPage {
+
+    fn chosen_tags(&self) -> usize {
+        self.tags.iter().filter(|tag| tag.checked).count()
+    }
+
+    /// `swapped` when the results are answered alone, under a form already on the page.
+    pub fn results(&self, lang: Lang, swapped: bool) -> Results<'_> {
+        let listing = &self.listing;
+        let summary = (listing.page == 1).then(|| Summary {
+            chips: chips(listing, &self.tags, &self.persons),
+            clear: listing.unfiltered().link(1),
+            total: self.total as u64,
+            chosen_tags: self.chosen_tags(),
+            swapped,
+        });
+        Results {
             lang,
-            live: Live::of(&[Part::LibraryTabs, Part::TagChoice, Part::PersonChips, Part::Cards]),
-            tabs: library_tabs(lang, libraries, &Shown::List(listing.library)),
-            listing: &listing,
-            results,
-            tags: &tag_picks,
-            chosen_tags,
+            empty: self.cards.is_empty() && listing.page == 1,
+            next: (self.total > listing.page.saturating_mul(PAGE_SIZE)).then(|| listing.link(listing.page + 1)),
+            page: listing.page,
+            cards: &self.cards,
+            summary,
+        }
+    }
+
+    pub fn filters(&self, lang: Lang) -> Filters<'_> {
+        let listing = &self.listing;
+        Filters {
+            lang,
+            listing,
+            tags: &self.tags,
+            chosen_tags: self.chosen_tags(),
             sort: Dropdown::new(
                 lang.t("Sort by"),
                 "sort",
@@ -318,6 +333,82 @@ pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): Ra
                     Choice::new("desc", lang.t("Descending"), listing.descending),
                 ],
             ),
+        }
+    }
+}
+
+/// The form over a list: search, order and tags.
+#[derive(Template)]
+#[template(path = "filters.html")]
+pub(super) struct Filters<'a> {
+    lang: Lang,
+    listing: &'a Listing,
+    tags: &'a [Pick],
+    chosen_tags: usize,
+    sort: Dropdown,
+    order: Dropdown,
+}
+
+/// The part of a list a request swaps, when it is not the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListPart {
+    /// The results, under the form.
+    Results,
+    /// The cards of one more page.
+    More,
+}
+
+impl ListPart {
+    pub fn of(visit: &Visit) -> Option<Self> {
+        match visit.part.as_deref()? {
+            "results" => Some(Self::Results),
+            id if id.starts_with("more-") => Some(Self::More),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "series.html")]
+struct ListPage<'a> {
+    lang: Lang,
+    live: Live,
+    tabs: Vec<Tab>,
+    filters: Filters<'a>,
+    results: Results<'a>,
+    actions: Actions,
+}
+
+/// `GET /web/series`: the series the caller may see, searched, filtered and sorted. A whole page, the content of it,
+/// the results alone (the form swapping them) or the cards of one more page (the end of the list coming into view).
+pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): RawQuery) -> Result<Response, WebError> {
+    let (lang, access) = (visit.lang, visit.access.clone());
+    access.require(Permission::ReadSeries)?;
+    let listing = Listing::parse(Place::Series, raw.as_deref());
+    let alone = ListPart::of(&visit);
+    let (found, around) = state
+        .db
+        .run(move |connection| -> Result<_, ApiError> {
+            let found = Found::load(connection, &access, listing, None)?;
+            let around = match alone {
+                Some(_) => None,
+                None => Some((access.libraries(connection)?, Actions::load(&access, connection)?)),
+            };
+            Ok((found, around))
+        })
+        .await?;
+    let results = found.results(lang, alone == Some(ListPart::Results));
+    let Some((libraries, actions)) = around else {
+        return Ok(part(&results));
+    };
+    Ok(visit.page(
+        lang.t("Series"),
+        &ListPage {
+            lang,
+            live: Live::of(&[Part::LibraryTabs, Part::TagChoice, Part::PersonChips, Part::Cards]),
+            tabs: library_tabs(lang, libraries, &Shown::List(found.listing.library)),
+            filters: found.filters(lang),
+            results,
             actions,
         },
     ))

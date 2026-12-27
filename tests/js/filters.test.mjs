@@ -65,3 +65,15 @@ test('what is saved is restored, and anything else is nothing remembered', () =>
     assert.equal(new FilterMemory(broken).complete('?library=3'), null);
   }
 });
+
+test('the categories are told apart by their own name, the first standing for an address without any', () => {
+  const memory = new FilterMemory(null, 'category');
+  memory.share(false);
+  memory.shown('?sort=name&order=asc&q=salt', '7');
+  assert.equal(memory.complete('?category=7'), '?category=7&sort=name&order=asc&q=salt');
+  assert.equal(memory.complete('?category=8'), null);
+  memory.shown('?category=8&sort=name&q=iron', '7');
+  assert.equal(memory.complete(''), '?sort=name&order=asc&q=salt');
+  const restored = new FilterMemory(JSON.parse(JSON.stringify(memory.save())), 'category');
+  assert.equal(restored.complete(''), '?sort=name&order=asc&q=salt');
+});

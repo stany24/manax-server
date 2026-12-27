@@ -799,6 +799,7 @@ async fn series_feed(
     let wanted = Wanted {
         search,
         credits,
+        category: None,
         order: listing.order,
         first: (page - 1) * PAGE_SIZE,
         count: PAGE_SIZE,

@@ -1,0 +1,20 @@
+<form class="filters" method="get" action="{{ listing.path() }}" hx-get="{{ listing.path() }}" hx-target="#results" hx-swap="innerHTML" hx-push-url="true" hx-trigger="submit, change, keyup changed delay:300ms from:find [name=q]">
+  {% if let Some(library) = listing.library %}<input type="hidden" name="library" value="{{ library }}">{% endif %}
+  {% if let Some(category) = listing.category %}<input type="hidden" name="category" value="{{ category }}">{% endif %}
+  {% for person in listing.persons %}<input type="hidden" name="person" value="{{ person }}">{% endfor %}
+  <label class="search">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+    <input type="search" name="q" value="{{ listing.query }}" placeholder="{{ lang.t("Search") }}" aria-label="{{ lang.t("Search") }}" maxlength="200">
+  </label>
+  {{ sort|safe }}
+  {{ order|safe }}
+  {% if !tags.is_empty() %}
+  <details class="drop">
+    <summary class="button">{{ lang.t("Tags") }}<span class="count" id="tag-count">{% if chosen_tags > 0 %}{{ chosen_tags }}{% endif %}</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary>
+    <div class="panel pills">
+      {% for tag in tags %}<label class="pill"><input type="checkbox" name="tag" value="{{ tag.id }}"{% if tag.checked %} checked{% endif %}>{{ tag.name }}</label>{% endfor %}
+    </div>
+  </details>
+  {% endif %}
+  <noscript><button class="button" type="submit">{{ lang.t("Search") }}</button></noscript>
+</form>

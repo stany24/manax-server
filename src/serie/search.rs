@@ -14,7 +14,10 @@ use manax_library::dto::search::{ReadStatus, Search};
 
 use crate::db::lowercase;
 use crate::reads::unsigned;
-use crate::schema::{alternative_titles, chapters, libraries, reads, serie_persons, serie_tags, series, user_ranks};
+use crate::schema::{
+    alternative_titles, chapters, libraries, reads, serie_persons, serie_tags, series, user_categories,
+    user_category_series, user_ranks,
+};
 use crate::visibility::{Visibility, visible_libraries, visible_series, visible_tag_ids};
 
 const LIKE_ESCAPE: char = '\\';
@@ -65,6 +68,8 @@ pub(crate) struct RoleCredits {
 pub(crate) struct Wanted {
     pub search: Search,
     pub credits: RoleCredits,
+    /// The category of the user the series are in; one of someone else holds none.
+    pub category: Option<i64>,
     pub order: Order,
     /// The place of its first serie in the list, from 0.
     pub first: i64,
@@ -87,7 +92,13 @@ pub(crate) fn page(
     wanted: &Wanted,
 ) -> QueryResult<Page> {
     let search = &wanted.search;
-    let by_sql = || with_credits(filtered(visibility, search, user_id), &wanted.credits);
+    let by_sql = || {
+        let query = with_credits(filtered(visibility, search, user_id), &wanted.credits);
+        match wanted.category {
+            Some(category) => in_category(query, user_id, category),
+            None => query,
+        }
+    };
     let counted = if counts_chapters(search) {
         let ids = by_sql().select(series::id).load(connection)?;
         Some(by_chapters(connection, search, user_id, ids)?)
@@ -128,6 +139,22 @@ fn ordered(query: series::BoxedQuery<'static, Sqlite>, order: Order) -> series::
     } else {
         query.then_order_by(series::id.asc())
     }
+}
+
+fn in_category(
+    query: series::BoxedQuery<'static, Sqlite>,
+    user_id: i64,
+    category: i64,
+) -> series::BoxedQuery<'static, Sqlite> {
+    query.filter(
+        series::id.eq_any(
+            user_category_series::table
+                .inner_join(user_categories::table)
+                .filter(user_categories::id.eq(category))
+                .filter(user_categories::user_id.eq(user_id))
+                .select(user_category_series::serie_id),
+        ),
+    )
 }
 
 /// The series having a credit of the persons asked for in each role, and none of those excluded: a person asked in a role

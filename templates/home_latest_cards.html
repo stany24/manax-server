@@ -1,0 +1,2 @@
+{% for card in &latest.cards %}{% include "card.html" %}{% endfor %}
+{% if let Some(next) = latest.next %}<a class="more" id="latest-{{ next }}" href="/web?page={{ next }}" hx-get="/web?page={{ next }}" hx-trigger="near" hx-target="this" hx-swap="outerHTML" hx-push-url="false">{{ lang.t("Load more") }}</a>{% endif %}

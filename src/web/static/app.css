@@ -1173,6 +1173,61 @@ a.poster-card:focus-visible .cover {
   font-weight: 700;
 }
 
+/* New chapters: one row of cards scrolling sideways. ui.js widens them so that whole ones fill it. */
+.row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.row-arrows:not([hidden]) {
+  display: flex;
+  gap: 8px;
+}
+
+.row-arrows .icon-button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+/* Swiped on a touch screen. */
+@media (pointer: coarse) {
+  .row-arrows:not([hidden]) {
+    display: none;
+  }
+}
+
+/* Its section stays as wide as the page, not as its cards. */
+.page > section:has(> .card-row) {
+  min-width: 0;
+}
+
+/* The room around the cards is for the one under the pointer: the row clips. */
+.card-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: var(--row-card, calc(0.9 * var(--preview-width)));
+  gap: 14px;
+  margin: 0 -8px;
+  padding: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 8px;
+  scrollbar-width: none;
+}
+
+.card-row > * {
+  scroll-snap-align: start;
+}
+
+.card-row > .more {
+  align-self: center;
+  text-align: center;
+}
+
 .reading {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));

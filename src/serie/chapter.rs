@@ -37,19 +37,31 @@ impl Chapter {
     }
 }
 
+/// The ids of `count` series that got a chapter, those `visibility` shows, the newest first, from the place `first`
+/// (from 0).
+pub(crate) fn latest_series(
+    connection: &mut SqliteConnection,
+    visibility: Visibility,
+    first: i64,
+    count: i64,
+) -> QueryResult<Vec<i64>> {
+    chapters::table
+        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+        .group_by(chapters::serie_id)
+        .select(chapters::serie_id)
+        .order((sql::<Text>("MAX(creation)").desc(), chapters::serie_id.desc()))
+        .offset(first)
+        .limit(count)
+        .load(connection)
+}
+
 /// The last `count` series that got a chapter, those `visibility` shows, the newest first.
 pub(crate) fn latest_chapters(
     connection: &mut SqliteConnection,
     visibility: Visibility,
     count: i64,
 ) -> QueryResult<Vec<LatestChapterDto>> {
-    let series: Vec<i64> = chapters::table
-        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-        .group_by(chapters::serie_id)
-        .select(chapters::serie_id)
-        .order((sql::<Text>("MAX(creation)").desc(), chapters::serie_id.desc()))
-        .limit(count)
-        .load(connection)?;
+    let series = latest_series(connection, visibility, 0, count)?;
     let rows: Vec<(i64, i64, DateTime<Utc>)> = chapters::table
         .filter(chapters::serie_id.eq_any(&series))
         .select((chapters::serie_id, chapters::number, chapters::creation))

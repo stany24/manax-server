@@ -46,6 +46,7 @@
     if (event.key === APPEARANCE || event.key === null) {
       appearance = savedAppearance();
       showAppearance();
+      watchRow();
     }
   });
 
@@ -313,7 +314,7 @@
   function watchEnd() {
     ends?.disconnect();
     ends = null;
-    const end = document.querySelector('.more[hx-trigger="near"]');
+    const end = document.querySelector('.grid > .more[hx-trigger="near"]');
     const card = end?.parentElement.querySelector('.poster-card');
     if (!card) return;
     const row = card.offsetHeight + (parseFloat(getComputedStyle(end.parentElement).rowGap) || 0);
@@ -330,6 +331,73 @@
 
   // The height of a row follows the width of the page.
   window.addEventListener('resize', watchEnd);
+
+  // ---- the row of new chapters ---------------------------------------------------------------------------------
+
+  // As many whole cards as fit, at least as wide as those of the grids.
+  function fitRow(row) {
+    row.style.removeProperty('--row-card');
+    const style = getComputedStyle(row);
+    const least = parseFloat(style.gridAutoColumns);
+    const gap = parseFloat(style.columnGap) || 0;
+    const width = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    if (!(least > 0) || !(width > 0)) return;
+    const count = Math.max(1, Math.floor((width + gap) / (least + gap)));
+    row.style.setProperty('--row-card', `${(width - (count - 1) * gap) / count}px`);
+  }
+
+  // The arrows are there when the row scrolls, each off at its end.
+  function showArrows(row) {
+    const arrows = row.parentElement.querySelector('[data-arrows]');
+    const room = row.scrollWidth - row.clientWidth;
+    arrows.hidden = room < 1;
+    arrows.querySelector('[data-scroll="-1"]').disabled = row.scrollLeft < 1;
+    arrows.querySelector('[data-scroll="1"]').disabled = row.scrollLeft > room - 1;
+  }
+
+  // Its next cards are asked for while those after the ones in sight are still a screen of them.
+  let rowEnd = null;
+
+  function watchRow() {
+    rowEnd?.disconnect();
+    rowEnd = null;
+    const row = document.querySelector('[data-row]');
+    if (!row) return;
+    fitRow(row);
+    showArrows(row);
+    const end = row.querySelector('.more');
+    if (!end) return;
+    rowEnd = new IntersectionObserver(
+      (entries, observer) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        end.dispatchEvent(new CustomEvent('near'));
+      },
+      { root: row, rootMargin: `0px ${row.clientWidth}px 0px 0px` },
+    );
+    rowEnd.observe(end);
+  }
+
+  window.addEventListener('resize', watchRow);
+  // Scrolling does not bubble.
+  document.addEventListener(
+    'scroll',
+    (event) => {
+      if (event.target instanceof Element && event.target.matches('[data-row]')) showArrows(event.target);
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener('click', (event) => {
+    const button = event.target instanceof Element && event.target.closest('[data-scroll]');
+    if (!button) return;
+    const row = button.closest('section').querySelector('[data-row]');
+    const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+    // A screen of cards, the gap after the last one with it.
+    row.scrollBy({
+      left: Number(button.dataset.scroll) * (row.clientWidth - 16 + gap),
+      behavior: calm.matches ? 'auto' : 'smooth',
+    });
+  });
 
   // ---- menus -------------------------------------------------------------------------------------------------
 
@@ -441,6 +509,7 @@
     fillSettings();
     showLocalTimes();
     watchEnd();
+    watchRow();
     const root = document.querySelector('[data-featured]');
     if (turning && turning.root !== root) {
       turning.stop();

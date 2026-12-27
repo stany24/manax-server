@@ -7,8 +7,8 @@
 {% if let Some(whole) = whole %}
 {% let featured = &whole.featured %}{% let banners = whole.banners %}{% include "home_featured.html" %}
 <div class="page">
-{% let reading = &whole.reading %}{% include "home_reading.html" %}
 {% let latest = &whole.latest %}{% include "home_latest.html" %}
+{% let reading = &whole.reading %}{% include "home_reading.html" %}
 </div>
 {% else %}
 {# Each section asks for itself, so it shows as soon as it is ready. #}
@@ -16,11 +16,11 @@
   {% include "skeleton_featured.html" %}
 </section>
 <div class="page">
+<section id="home-latest" hx-get="/web" hx-trigger="load" hx-target="this" hx-swap="outerHTML" hx-push-url="false" aria-busy="true">
+  {% include "skeleton_row.html" %}
+</section>
 <section id="home-reading" hx-get="/web" hx-trigger="load" hx-target="this" hx-swap="outerHTML" hx-push-url="false" aria-busy="true">
   {% include "skeleton_reading.html" %}
-</section>
-<section id="home-latest" hx-get="/web" hx-trigger="load" hx-target="this" hx-swap="outerHTML" hx-push-url="false" aria-busy="true">
-  {% include "skeleton_grid.html" %}
 </section>
 </div>
 {% endif %}

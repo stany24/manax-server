@@ -783,7 +783,7 @@ fn set_feature(server: &Server, key: FeatureType, value: bool) {
 /// The sections of the home page, as its placeholders ask for them.
 async fn sections(browser: &Browser<'_>) -> String {
     let mut text = String::new();
-    for section in ["home-featured", "home-reading", "home-latest"] {
+    for section in ["home-featured", "home-latest", "home-reading"] {
         let part = browser
             .get_with("/web", &[("hx-request", "true"), ("hx-target", section)])
             .await;
@@ -1012,6 +1012,9 @@ async fn a_serie_hidden_by_age_rating_is_not_listed_and_has_no_page() {
     let server = Server::with_web().await;
     let open = server.add_serie("Open", Some("Everyone")).await;
     let adult = server.add_serie("Adult only", Some("Adult")).await;
+    for serie in [open, adult] {
+        server.add_chapter(serie, 1, &[("1.png", png(10, 10))]).await;
+    }
     let (kid, _) = reader(&server, "kid", "Everyone").await;
     let (grown, _) = reader(&server, "grown", "Adult").await;
 
@@ -1234,15 +1237,65 @@ async fn posters_and_banners_are_the_apis_with_the_cookie() {
 }
 
 #[tokio::test]
+async fn the_row_of_new_chapters_loads_the_series_a_page_at_a_time() {
+    let server = Server::with_web().await;
+    server
+        .add_user(
+            "rows",
+            PASSWORD,
+            "Adult",
+            &[Permission::ReadSeries, Permission::ReadChapters],
+        )
+        .await;
+    server
+        .add_user("bare", PASSWORD, "Adult", &[Permission::ReadSeries])
+        .await;
+    server.add_serie("Empty", None).await;
+    for number in 0..25 {
+        let serie = server.add_serie(&format!("Serie {number:02}"), None).await;
+        server.add_chapter(serie, 1, &[("1.png", png(10, 10))]).await;
+    }
+    let browser = Browser::new(&server);
+    browser.sign_in("rows", PASSWORD).await;
+    let part = |target: &'static str, path: &'static str| {
+        let browser = &browser;
+        async move {
+            browser
+                .get_with(path, &[("hx-request", "true"), ("hx-target", target)])
+                .await
+                .text()
+        }
+    };
+
+    let first = part("home-latest", "/web").await;
+    assert_eq!(titles(&first).len(), 24);
+    assert_eq!(titles(&first)[0], "Serie 24");
+    assert!(first.contains(r#"hx-get="/web?page=2""#), "{first}");
+    // The serie without a chapter is not in the row.
+    let second = part("latest-2", "/web?page=2").await;
+    assert_eq!(titles(&second), ["Serie 00"]);
+    assert!(!second.contains("hx-get"), "{second}");
+
+    let bare = Browser::new(&server);
+    bare.sign_in("bare", PASSWORD).await;
+    let none = bare
+        .get_with("/web", &[("hx-request", "true"), ("hx-target", "home-latest")])
+        .await
+        .text();
+    assert!(!none.contains("New chapters"), "{none}");
+}
+
+#[tokio::test]
 async fn the_home_page_continues_reading_and_lists_the_latest_series() {
     let server = Server::with_web().await;
     let (browser, user) = reader(&server, "ada", "Adult").await;
     let old = server.add_serie("Old", None).await;
     let new = server.add_serie("New", None).await;
     let started = server.add_serie("Started", None).await;
-    touch(&server, old, 5).await;
-    touch(&server, new, 1).await;
-    touch(&server, started, 3).await;
+    // By their last chapter, whatever else changed in them since.
+    server.add_chapter(old, 1, &[("1.png", png(10, 10))]).await;
+    server.add_chapter(new, 1, &[("1.png", png(10, 10))]).await;
+    touch(&server, old, 0).await;
     let chapter = server
         .add_chapter(
             started,
@@ -1269,25 +1322,29 @@ async fn the_home_page_continues_reading_and_lists_the_latest_series() {
         .await
         .text();
     assert!(!live.contains("skeleton"), "{live}");
-    assert_eq!(
-        titles(live.split("Latest updated").nth(1).unwrap()),
-        ["New", "Started", "Old"]
-    );
+    let (row, reading) = live
+        .split("New chapters")
+        .nth(1)
+        .unwrap()
+        .split_once("Continue reading")
+        .unwrap();
+    assert_eq!(titles(row), ["Started", "New", "Old"]);
+    assert_eq!(titles(reading), ["Started"]);
 
     let text = sections(&browser).await;
     assert!(text.contains("Continue reading"), "{text}");
-    let reading = text.split("Latest updated").next().unwrap();
+    let (before, reading) = text.split_once("Continue reading").unwrap();
     assert_eq!(titles(reading), ["Started"]);
     assert!(reading.contains("Ch. 7 · p. 2 / 3"), "{reading}");
     assert!(reading.contains(&format!(r#"class="reading-card" href="/web/chapters/{chapter}""#)));
-    let featured = reading.split("Newly added").nth(1).unwrap();
+    let featured = before.split("Newly added").nth(1).unwrap();
     let place = |serie: i64| featured.find(&format!(r#"<h3><a href="/web/series/{serie}""#)).unwrap();
     assert!(
         place(started) < place(new) && place(new) < place(old),
         "last added first"
     );
-    let latest = text.split("Latest updated").nth(1).unwrap();
-    assert_eq!(titles(latest), ["New", "Started", "Old"]);
+    let latest = before.split("New chapters").nth(1).unwrap();
+    assert_eq!(titles(latest), ["Started", "New", "Old"]);
     let fragment = browser
         .get_with("/web", &[("hx-request", "true"), ("hx-target", "content")])
         .await;
@@ -1359,7 +1416,7 @@ async fn the_pages_are_in_french_for_a_french_browser() {
     let list = browser.get("/web/series").await.text();
     assert!(list.contains("Rechercher") && list.contains("Trier par"), "{list}");
     assert!(list.contains("0 chapitre<"), "{list}");
-    assert!(sections(&browser).await.contains("Dernières modifications"));
+    assert!(sections(&browser).await.contains("Nouveaux chapitres"));
 }
 
 const WRITER_PERMISSIONS: [Permission; 4] = [

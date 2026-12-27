@@ -1,10 +1,18 @@
+{% if let Some(latest) = latest %}
 <section>
-  <h2>{{ lang.t("Latest updated") }}</h2>
-  {% if latest.is_empty() %}
+  <div class="row-head">
+    <h2>{{ lang.t("New chapters") }}</h2>
+    <span class="row-arrows" data-arrows hidden>
+      <button class="icon-button" type="button" data-scroll="-1" aria-label="{{ lang.t("Previous") }}"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+      <button class="icon-button" type="button" data-scroll="1" aria-label="{{ lang.t("Next") }}"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+    </span>
+  </div>
+  {% if latest.cards.is_empty() %}
   <p class="muted">{{ lang.t("No series found.") }}</p>
   {% else %}
-  <div class="grid">
-    {% for card in latest %}{% include "card.html" %}{% endfor %}
+  <div class="card-row" data-row>
+    {% include "home_latest_cards.html" %}
   </div>
   {% endif %}
 </section>
+{% endif %}

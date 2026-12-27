@@ -101,8 +101,8 @@ msgstr "Descendente"
 msgid "Last updated"
 msgstr "Última actualización"
 
-msgid "Latest updated"
-msgstr "Actualizadas recientemente"
+msgid "New chapters"
+msgstr "Nuevos capítulos"
 
 msgid "Library"
 msgstr "Biblioteca"

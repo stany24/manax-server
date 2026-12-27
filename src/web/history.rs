@@ -16,7 +16,7 @@ use super::visit::{Visit, part};
 use crate::access::Access;
 use crate::error::ApiError;
 use crate::query;
-use crate::routes::history::{unlist, unlist_all};
+use crate::reads::{unlist, unlist_all};
 use crate::state::AppState;
 
 /// Entries shown at once, as in the client.
@@ -180,28 +180,18 @@ pub async fn remove(
     body: Bytes,
 ) -> Result<Response, WebError> {
     require_reads(&visit.access)?;
-    visit.access.require(Permission::WriteChapterRead)?;
     let shown = query::pairs(&String::from_utf8_lossy(&body))
         .into_iter()
         .filter(|(key, _)| key == "until")
         .filter_map(|(_, value)| date_of(&value))
         .min();
-    let (user, visibility) = (visit.access.user_id(), visit.access.visibility());
-    state
-        .db
-        .run(move |connection| unlist(connection, user, visibility, serie_id).map_err(ApiError::from))
-        .await?;
+    unlist(&state, &visit.user.caller, serie_id).await?;
     show(&state, &visit, shown.map_or(Span::Last, Span::BackTo)).await
 }
 
 /// `POST /web/history/clear`: as `DELETE api/me/history`, then the page again.
 pub async fn clear(State(state): State<AppState>, visit: Visit) -> Result<Response, WebError> {
     require_reads(&visit.access)?;
-    visit.access.require(Permission::WriteChapterRead)?;
-    let user = visit.access.user_id();
-    state
-        .db
-        .run(move |connection| unlist_all(connection, user).map_err(ApiError::from))
-        .await?;
+    unlist_all(&state, &visit.user.caller).await?;
     show(&state, &visit, Span::Last).await
 }

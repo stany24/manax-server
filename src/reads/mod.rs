@@ -27,6 +27,8 @@ use crate::visibility::{Visibility, visible_serie_ids};
 
 mod history;
 
+pub(crate) use history::{history_of, unlist, unlist_all};
+
 /// What a caller who may change their reads sees, and who they are.
 fn writer(caller: &Caller) -> ApiResult<(Visibility, i64)> {
     caller.require(Permission::WriteChapterRead)?;

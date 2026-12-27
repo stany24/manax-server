@@ -2,14 +2,13 @@
 
 use askama::Template;
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::Response;
-use manax_library::dto::permission::Permission;
 
 use super::WebError;
 use super::lang::Lang;
 use super::live::{Live, Part};
 use super::visit::Visit;
-use crate::routes::stats::self_stats_of;
 use crate::state::AppState;
 
 #[derive(Template)]
@@ -25,11 +24,11 @@ struct Stats {
 /// `GET /web/stats`: 403 without `ReadSelfStats`, as `api/me/stats`.
 pub async fn page(State(state): State<AppState>, visit: Visit) -> Result<Response, WebError> {
     let (lang, access) = (visit.lang, visit.access.clone());
-    access.require(Permission::ReadSelfStats)?;
     let stats = state
         .db
-        .run(move |connection| self_stats_of(connection, access.user_id(), access.visibility()))
-        .await?;
+        .run(move |connection| access.stats(connection))
+        .await?
+        .ok_or(WebError(StatusCode::FORBIDDEN))?;
     let most_ranked = stats.ranks.iter().map(|item| item.count).max().unwrap_or(0);
     let page = Stats {
         lang,

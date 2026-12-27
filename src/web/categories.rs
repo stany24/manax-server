@@ -16,7 +16,6 @@ use super::live::{Live, Part};
 use super::visit::{Visit, part};
 use super::{Tab, WebError};
 use crate::error::ApiError;
-use crate::routes::user_categories::categories_of;
 use crate::state::AppState;
 
 #[derive(Template)]
@@ -49,7 +48,7 @@ pub async fn page(State(state): State<AppState>, visit: Visit, RawQuery(raw): Ra
     let (tabs, found, actions) = state
         .db
         .run(move |connection| -> Result<_, ApiError> {
-            let categories = categories_of(connection, access.user_id(), access.visibility())?;
+            let categories = access.categories(connection)?;
             let shown = shown(&categories, listing.category);
             let id = shown.map(|category| category.id);
             let empty = shown.is_none_or(|category| category.serie_ids.is_empty());

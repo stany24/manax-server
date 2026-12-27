@@ -10,7 +10,7 @@ use axum::routing::{self, get, post, put};
 use axum::{Json, Router};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::batch::{BatchResultDto, MAX_BATCH_SERIES, SeriesRankDto};
+use manax_library::dto::batch::{BatchResultDto, SeriesRankDto};
 use manax_library::dto::permission::Permission;
 use manax_library::dto::rank::{
     RankCreateDto, RankDeletionAction, RankDto, RankUpdateDto, UserRankCreateDto, UserRankDto,
@@ -19,13 +19,12 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
 use crate::auth::Caller;
-use crate::batch;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::logging::sanitize;
-use crate::schema::{ranks, series, user_ranks};
+use crate::ranking::{self, Rank, find, my_ranks_of, scale};
+use crate::schema::{ranks, user_ranks};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_serie_ids, visible_series};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -34,34 +33,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/me/ranks", get(my_ranks).post(set_my_rank))
         .route("/api/me/ranks/series", post(set_series_rank))
         .route("/api/me/ranks/{serie_id}", routing::delete(remove_my_rank))
-}
-
-#[derive(Queryable, Selectable)]
-#[diesel(table_name = ranks)]
-struct Rank {
-    id: i64,
-    value: i64,
-    name: String,
-}
-
-impl Rank {
-    fn into_dto(self) -> RankDto {
-        RankDto {
-            id: self.id,
-            // Stored from an `i32`.
-            value: self.value.try_into().unwrap_or(i32::MAX),
-            name: self.name,
-        }
-    }
-}
-
-fn find(connection: &mut SqliteConnection, id: i64) -> ApiResult<Rank> {
-    ranks::table
-        .find(id)
-        .select(Rank::as_select())
-        .first(connection)
-        .optional()?
-        .ok_or_else(|| ApiError::not_found(ErrorCode::RankDoesNotExist))
 }
 
 #[utoipa::path(
@@ -284,40 +255,6 @@ async fn my_ranks(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
     Ok(Json(given))
 }
 
-/// The ranks `user_id` gave to the series `visibility` shows, by serie. The API's list and the web UI's pages both
-/// read through it.
-pub(crate) fn my_ranks_of(
-    connection: &mut SqliteConnection,
-    user_id: i64,
-    visibility: Visibility,
-) -> QueryResult<Vec<UserRankDto>> {
-    let given: Vec<(i64, i64, i64)> = user_ranks::table
-        .filter(user_ranks::user_id.eq(user_id))
-        .filter(user_ranks::serie_id.eq_any(visible_serie_ids(visibility)))
-        .order(user_ranks::serie_id)
-        .select((user_ranks::user_id, user_ranks::serie_id, user_ranks::rank_id))
-        .load(connection)?;
-    Ok(given
-        .into_iter()
-        .map(|(user_id, serie_id, rank_id)| UserRankDto {
-            user_id,
-            serie_id,
-            rank_id,
-        })
-        .collect())
-}
-
-/// The scale, lowest value first.
-pub(crate) fn scale(connection: &mut SqliteConnection) -> QueryResult<Vec<RankDto>> {
-    Ok(ranks::table
-        .order(ranks::value)
-        .select(Rank::as_select())
-        .load(connection)?
-        .into_iter()
-        .map(Rank::into_dto)
-        .collect())
-}
-
 /// Replaces the rank the caller gave the serie, if any. 404 for an unknown or hidden serie, or an unknown rank.
 #[utoipa::path(
     post,
@@ -334,79 +271,8 @@ async fn set_my_rank(
     caller: Caller,
     Json(wanted): Json<UserRankCreateDto>,
 ) -> ApiResult<StatusCode> {
-    caller.allow(&state.features, Permission::SetMyRank)?;
-    let (user_id, visibility) = (caller.user_id(), caller.visibility);
-    state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<()> {
-                let serie_visible = diesel::select(diesel::dsl::exists(
-                    visible_series(visibility).filter(series::id.eq(wanted.serie_id)),
-                ))
-                .get_result::<bool>(connection)?;
-                if !serie_visible {
-                    return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
-                }
-                find(connection, wanted.rank_id)?;
-                diesel::insert_into(user_ranks::table)
-                    .values((
-                        user_ranks::user_id.eq(user_id),
-                        user_ranks::serie_id.eq(wanted.serie_id),
-                        user_ranks::rank_id.eq(wanted.rank_id),
-                    ))
-                    .on_conflict((user_ranks::user_id, user_ranks::serie_id))
-                    .do_update()
-                    .set(user_ranks::rank_id.eq(wanted.rank_id))
-                    .execute(connection)?;
-                Ok(())
-            })
-        })
-        .await?;
+    ranking::give(&state, &caller, wanted).await?;
     Ok(StatusCode::OK)
-}
-
-/// Gives many series the caller's rank, or drops theirs, for the API and the web UI.
-pub(crate) async fn rank_series(state: &AppState, caller: &Caller, wanted: SeriesRankDto) -> ApiResult<BatchResultDto> {
-    caller.allow(&state.features, Permission::SetMyRank)?;
-    let (user_id, visibility) = (caller.user_id(), caller.visibility);
-    let ids = batch::serie_ids(wanted.serie_ids, MAX_BATCH_SERIES)?;
-    let rank_id = wanted.rank_id;
-    state
-        .db
-        .run(move |connection| {
-            connection.immediate_transaction(|connection| -> ApiResult<BatchResultDto> {
-                if let Some(rank_id) = rank_id {
-                    find(connection, rank_id)?;
-                }
-                let (found, failed) = batch::visible(connection, visibility, &ids)?;
-                match rank_id {
-                    Some(rank_id) => {
-                        for serie_id in found {
-                            diesel::insert_into(user_ranks::table)
-                                .values((
-                                    user_ranks::user_id.eq(user_id),
-                                    user_ranks::serie_id.eq(serie_id),
-                                    user_ranks::rank_id.eq(rank_id),
-                                ))
-                                .on_conflict((user_ranks::user_id, user_ranks::serie_id))
-                                .do_update()
-                                .set(user_ranks::rank_id.eq(rank_id))
-                                .execute(connection)?;
-                        }
-                    }
-                    None => {
-                        diesel::delete(
-                            user_ranks::table
-                                .filter(user_ranks::user_id.eq(user_id))
-                                .filter(user_ranks::serie_id.eq_any(found)),
-                        )
-                        .execute(connection)?;
-                    }
-                }
-                Ok(BatchResultDto { failed })
-            })
-        })
-        .await
 }
 
 /// Gives many series one rank, or drops theirs.
@@ -425,7 +291,7 @@ async fn set_series_rank(
     caller: Caller,
     Json(wanted): Json<SeriesRankDto>,
 ) -> ApiResult<Json<BatchResultDto>> {
-    Ok(Json(rank_series(&state, &caller, wanted).await?))
+    Ok(Json(ranking::give_many(&state, &caller, wanted).await?))
 }
 
 /// Drops the rank the caller gave the serie; nothing to drop is no error. 404 for an unknown or hidden serie.
@@ -444,26 +310,6 @@ async fn remove_my_rank(
     caller: Caller,
     Path(serie_id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    caller.allow(&state.features, Permission::SetMyRank)?;
-    let (user_id, visibility) = (caller.user_id(), caller.visibility);
-    state
-        .db
-        .run(move |connection| -> ApiResult<()> {
-            let serie_visible = diesel::select(diesel::dsl::exists(
-                visible_series(visibility).filter(series::id.eq(serie_id)),
-            ))
-            .get_result::<bool>(connection)?;
-            if !serie_visible {
-                return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
-            }
-            diesel::delete(
-                user_ranks::table
-                    .filter(user_ranks::user_id.eq(user_id))
-                    .filter(user_ranks::serie_id.eq(serie_id)),
-            )
-            .execute(connection)?;
-            Ok(())
-        })
-        .await?;
+    ranking::drop_mine(&state, &caller, serie_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

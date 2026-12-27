@@ -2544,6 +2544,48 @@ async fn a_long_category_is_paged() {
     assert_eq!(ids.len(), 30);
 }
 
+/// The ids of the cards, in order.
+fn card_ids(html: &str) -> Vec<i64> {
+    html.split("data-serie=\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap().parse().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn select_all_takes_the_series_of_every_page_of_the_list() {
+    let server = Server::with_web().await;
+    set_feature(&server, FeatureType::UserCategories, true);
+    let (browser, user) = own(&server, "kid", "Everyone", &OWN_PERMISSIONS).await;
+    let mut series = Vec::new();
+    for number in 0..30 {
+        series.push(server.add_serie(&format!("serie {number:02}"), None).await);
+    }
+    server.add_serie("serie hidden", Some("Adult")).await;
+    server.add_serie("other", None).await;
+    add_category(&server, user, "Long", 1, &series[..28]).await;
+
+    for (path, count) in [("/web/series", 30), ("/web/categories", 28)] {
+        // A tag that is gone filters nothing, on either.
+        let filter = "q=serie&tag=999&sort=name&order=desc";
+        let mut listed = Vec::new();
+        for page in 1..=2 {
+            let target = format!("more-{page}");
+            let cards = browser
+                .get_with(
+                    &format!("{path}?{filter}&page={page}"),
+                    &[("hx-request", "true"), ("hx-target", &target)],
+                )
+                .await
+                .text();
+            listed.extend(card_ids(&cards));
+        }
+        assert_eq!(listed.len(), count, "{path}");
+        let ids: Vec<i64> = browser.get(&format!("{path}/ids?{filter}")).await.json();
+        assert_eq!(ids, listed, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn the_categories_page_is_refused_as_the_api_is() {
     let server = Server::with_web().await;

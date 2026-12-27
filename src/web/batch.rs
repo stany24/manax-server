@@ -2,8 +2,6 @@
 //! the web UI changes of the user's own. The page offers them through [`Actions`]; `select.js` sends them here and
 //! takes JSON back.
 
-use std::collections::HashSet;
-
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
@@ -15,7 +13,7 @@ use serde::Serialize;
 
 use super::WebError;
 use super::categories::shown;
-use super::series::{Listing, Place};
+use super::list::{Listing, Place, every_id};
 use super::visit::Visit;
 use crate::access::Access;
 use crate::error::{ApiError, ApiResult};
@@ -62,7 +60,6 @@ impl Actions {
         })
     }
 
-    /// Whether there is anything to select series for.
     /// The rank to give, the best one chosen at first.
     pub fn rank_choice(&self, lang: &Lang) -> Dropdown {
         let mut choices: Vec<Choice> = self
@@ -75,6 +72,7 @@ impl Actions {
         Dropdown::new(lang.t("Rank"), "rank", choices)
     }
 
+    /// Whether there is anything to select series for.
     pub fn any(&self) -> bool {
         self.reads || self.categories.is_some() || !self.ranks.is_empty()
     }
@@ -179,26 +177,23 @@ pub async fn category_ids(
     ids_of(&state, visit, Listing::parse(Place::Categories, raw.as_deref())).await
 }
 
-async fn ids_of(state: &AppState, visit: Visit, mut listing: Listing) -> Result<Json<Vec<i64>>, WebError> {
+async fn ids_of(state: &AppState, visit: Visit, listing: Listing) -> Result<Json<Vec<i64>>, WebError> {
     let access = visit.access;
     access.require(Permission::ReadSeries)?;
     let ids = state
         .db
         .run(move |connection| -> Result<_, ApiError> {
-            // As the list: a tag or person that is gone no longer filters.
-            let tags = access.tags(connection)?;
-            let persons = access.person_names(connection, &listing.persons)?;
-            listing.tags.retain(|id| tags.iter().any(|(tag, _)| tag == id));
-            listing.persons.retain(|id| persons.contains_key(id));
-            let mut ids = access.matching(connection, listing.search())?;
-            if listing.place == Place::Categories {
-                let categories = categories_of(connection, access.user_id(), access.visibility())?;
-                let held: HashSet<i64> = shown(&categories, listing.category)
-                    .map(|category| category.serie_ids.iter().copied().collect())
-                    .unwrap_or_default();
-                ids.retain(|id| held.contains(id));
-            }
-            Ok(ids)
+            let category = match listing.place {
+                Place::Series => None,
+                Place::Categories => {
+                    let categories = categories_of(connection, access.user_id(), access.visibility())?;
+                    let Some(category) = shown(&categories, listing.category) else {
+                        return Ok(Vec::new());
+                    };
+                    Some(category.id)
+                }
+            };
+            every_id(connection, &access, listing, category)
         })
         .await?;
     Ok(Json(ids))

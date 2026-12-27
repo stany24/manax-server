@@ -15,6 +15,7 @@ mod dropdown;
 mod history;
 pub mod lang;
 mod language;
+mod list;
 mod live;
 mod login;
 mod more;

@@ -1,5 +1,5 @@
 //! The user's categories: their own, in their order, each a list of series searched, filtered and sorted as those of
-//! [`super::series`] (hidden ones left out, as in the API), which may be selected to change their categories
+//! [`super::list`] (hidden ones left out, as in the API), which may be selected to change their categories
 //! ([`super::batch`]). No push event is sent for categories: the page is live for the series on it, not for the
 //! categories themselves.
 
@@ -11,8 +11,8 @@ use manax_library::dto::user_category::UserCategoryDto;
 
 use super::batch::Actions;
 use super::lang::Lang;
+use super::list::{Filters, Found, ListPart, Listing, Place, Results};
 use super::live::{Live, Part};
-use super::series::{Filters, Found, ListPart, Listing, Place, Results};
 use super::visit::{Visit, part};
 use super::{Tab, WebError};
 use crate::error::ApiError;

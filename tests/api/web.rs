@@ -3215,6 +3215,59 @@ async fn selected_series_are_marked_categorized_and_ranked() {
 }
 
 #[tokio::test]
+async fn a_category_is_created_and_filled_from_the_serie_page_and_the_selection() {
+    let server = Server::with_web().await;
+    set_feature(&server, FeatureType::UserCategories, true);
+    let permissions = [
+        Permission::ReadSeries,
+        Permission::ReadMyCategories,
+        Permission::WriteMyCategories,
+    ];
+    let (browser, _) = own(&server, "kid", "Everyone", &permissions).await;
+    let serie = server.add_serie("First", Some("Everyone")).await.to_string();
+    let page = format!("/web/series/{serie}");
+
+    // Both are offered before the user has any category.
+    let shown = browser.get(&page).await.text();
+    assert!(shown.contains("data-serie-categories-open"));
+    assert!(shown.contains("You have no categories yet."));
+    assert!(shown.contains("data-new-category"));
+    let list = browser.get("/web/series").await.text();
+    assert!(list.contains(r#"data-open="categories""#));
+    assert!(list.contains("data-new-category"));
+
+    let new = [("serie", serie.as_str()), ("new", " Later ")];
+    let answer = browser.post("/web/series/batch/categories", &new).await;
+    assert_eq!(answer.json::<Value>(), json!({"failed": 0}));
+    let shown = browser.get(&page).await.text();
+    assert!(shown.contains(" checked>Later</label>"), "{shown}");
+
+    let answer = browser.post("/web/series/batch/categories", &new).await;
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    let long = "a".repeat(51);
+    let answer = browser
+        .post("/web/series/batch/categories", &[("serie", &serie), ("new", &long)])
+        .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn categories_are_not_offered_without_the_permission_to_change_them() {
+    let server = Server::with_web().await;
+    set_feature(&server, FeatureType::UserCategories, true);
+    let permissions = [Permission::ReadSeries, Permission::ReadMyCategories];
+    let (browser, _) = own(&server, "kid", "Everyone", &permissions).await;
+    let serie = server.add_serie("First", Some("Everyone")).await.to_string();
+
+    let page = browser.get(&format!("/web/series/{serie}")).await.text();
+    assert!(!page.contains("data-serie-categories"));
+    let answer = browser
+        .post("/web/series/batch/categories", &[("serie", &serie), ("new", "Later")])
+        .await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn selecting_is_offered_only_for_what_the_user_may_change() {
     let server = Server::with_web().await;
     let serie = server.add_serie("Serie", None).await.to_string();

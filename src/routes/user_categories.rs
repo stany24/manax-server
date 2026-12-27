@@ -122,6 +122,16 @@ async fn create(
     caller: Caller,
     Json(wanted): Json<UserCategoryCreateDto>,
 ) -> ApiResult<impl IntoResponse> {
+    let id = create_category(&state, &caller, wanted).await?;
+    Ok((StatusCode::CREATED, Json(id)))
+}
+
+/// Creates a category of the caller after their others and returns its id, for the API and the web UI.
+pub(crate) async fn create_category(
+    state: &AppState,
+    caller: &Caller,
+    wanted: UserCategoryCreateDto,
+) -> ApiResult<i64> {
     caller.allow(&state.features, Permission::WriteMyCategories)?;
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidUserCategoryData));
@@ -149,7 +159,7 @@ async fn create(
         })
         .await?;
     tracing::info!("{} created category {id}", caller.log_name());
-    Ok((StatusCode::CREATED, Json(id)))
+    Ok(id)
 }
 
 /// 404 for a category that is not the caller's, 400 for a blank or too long name, 409 when taken.

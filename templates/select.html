@@ -1,4 +1,4 @@
-<div class="select-bar" data-select data-failed="{{ lang.t("Series not changed:") }}" data-error="{{ lang.t("Something went wrong.") }}">
+<div class="select-bar" data-select data-failed="{{ lang.t("Series not changed:") }}" data-taken="{{ lang.t("A category already has this name.") }}" data-error="{{ lang.t("Something went wrong.") }}">
   <button type="button" class="icon-button" data-select-start aria-label="{{ lang.t("Select") }}" title="{{ lang.t("Select") }}"><svg class="icon" aria-hidden="true"><use href="#i-select"/></svg></button>
   <div class="select-actions" data-select-actions hidden>
     <span class="select-count" aria-live="polite" title="{{ lang.t("Selected:") }}"><span class="visually-hidden">{{ lang.t("Selected:") }} </span><span data-select-count>0</span></span>
@@ -7,7 +7,7 @@
     <button type="button" class="icon-button" data-open="read" data-needs-selection aria-label="{{ lang.t("Mark as read") }}" title="{{ lang.t("Mark as read") }}"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
     <button type="button" class="icon-button" data-open="unread" data-needs-selection aria-label="{{ lang.t("Mark as unread") }}" title="{{ lang.t("Mark as unread") }}"><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
     {% endif %}
-    {% if !actions.categories.is_empty() %}<button type="button" class="icon-button" data-open="categories" data-needs-selection aria-label="{{ lang.t("Categories") }}" title="{{ lang.t("Categories") }}"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></button>{% endif %}
+    {% if actions.categories.is_some() %}<button type="button" class="icon-button" data-open="categories" data-needs-selection aria-label="{{ lang.t("Categories") }}" title="{{ lang.t("Categories") }}"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></button>{% endif %}
     {% if !actions.ranks.is_empty() %}<button type="button" class="icon-button" data-open="rank" data-needs-selection aria-label="{{ lang.t("Rank") }}" title="{{ lang.t("Rank") }}"><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg></button>{% endif %}
     <button type="button" class="icon-button" data-select-done aria-label="{{ lang.t("Done") }}" title="{{ lang.t("Done") }}"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
@@ -28,10 +28,11 @@
     </div>
   </dialog>
   {% endif %}
-  {% if !actions.categories.is_empty() %}
+  {% if let Some(categories) = actions.categories %}
   <dialog data-dialog="categories">
     <p class="muted">{{ lang.t("Checked adds, unchecked removes, a dash leaves it as it is.") }}</p>
-    {% for category in actions.categories %}<label class="choice"><input type="checkbox" data-category="{{ category.0 }}">{{ category.1 }}</label>{% endfor %}
+    {% for category in categories %}<label class="choice"><input type="checkbox" data-category="{{ category.0 }}">{{ category.1 }}</label>{% else %}<p class="muted">{{ lang.t("You have no categories yet.") }}</p>{% endfor %}
+    {% include "new_category.html" %}
     <div class="dialog-actions">
       <button type="button" class="button" data-close>{{ lang.t("Cancel") }}</button>
       <button type="button" class="button primary" data-apply="categories">{{ lang.t("Apply") }}</button>

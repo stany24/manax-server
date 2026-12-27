@@ -1,6 +1,6 @@
 // Selecting series on the lists and the categories page: a click toggles, Shift+click takes a range, Ctrl+click starts
 // selecting, Escape ends. What is decided without the page is `selection.js`. No library, no inline script: the pages'
-// CSP allows these files only.
+// CSP allows these files only. The categories dialog of a serie's page is here too: it sends to the same route.
 import { Selection, nextMark, scope } from './selection.js';
 
 (() => {
@@ -59,20 +59,47 @@ import { Selection, nextMark, scope } from './selection.js';
     window.htmx?.ajax('GET', location.pathname + location.search, { target: '#content' });
   }
 
+  // What the server did not change, or why it refused: texts of `root`.
+  async function post(path, body, root) {
+    try {
+      const response = await fetch(path, { method: 'POST', body });
+      // The one conflict: the name of a new category.
+      if (response.status === 409) return { done: false, message: root?.dataset.taken ?? '' };
+      if (!response.ok || response.redirected) throw new Error(String(response.status));
+      const outcome = await response.json();
+      return { done: true, message: outcome.failed > 0 ? `${root?.dataset.failed ?? ''} ${outcome.failed}` : '' };
+    } catch {
+      return { done: false, message: root?.dataset.error ?? '' };
+    }
+  }
+
   async function send(path, fields) {
     const body = new URLSearchParams(fields);
     for (const id of selection.ids) body.append('serie', String(id));
     message = '';
-    try {
-      const response = await fetch(path, { method: 'POST', body });
-      if (!response.ok || response.redirected) throw new Error(String(response.status));
-      const outcome = await response.json();
-      if (outcome.failed > 0) message = `${bar()?.dataset.failed ?? ''} ${outcome.failed}`;
-    } catch {
-      failed();
-      return;
+    const answer = await post(path, body, bar());
+    message = answer.message;
+    if (answer.done) refresh();
+    else draw();
+  }
+
+  const serieDialog = () => document.querySelector('[data-serie-categories]');
+  const newCategory = (dialog) => dialog.querySelector('[data-new-category]');
+
+  async function applyToSerie(dialog) {
+    dialog.close();
+    const body = new URLSearchParams();
+    for (const box of dialog.querySelectorAll('[data-held]')) {
+      if (box.checked !== box.defaultChecked) body.append(box.checked ? 'add' : 'remove', box.dataset.held);
     }
-    refresh();
+    const name = newCategory(dialog).value.trim();
+    if (name) body.append('new', name);
+    if ([...body].length === 0) return;
+    body.append('serie', dialog.dataset.serieCategories);
+    const answer = await post('/web/series/batch/categories', body, dialog);
+    const status = document.querySelector('[data-serie-categories-message]');
+    if (status) status.textContent = answer.message;
+    if (answer.done) refresh();
   }
 
   function apply(what, dialog) {
@@ -82,6 +109,8 @@ import { Selection, nextMark, scope } from './selection.js';
       send('/web/series/batch/rank', { rank: dialog.querySelector('input[name="rank"]:checked').value });
     } else {
       const fields = [];
+      const name = newCategory(dialog).value.trim();
+      if (name) fields.push(['new', name]);
       for (const box of dialog.querySelectorAll('[data-category]')) {
         if (box.dataset.mark !== 'keep') fields.push([box.dataset.mark, box.dataset.category]);
       }
@@ -98,6 +127,8 @@ import { Selection, nextMark, scope } from './selection.js';
   function open(name) {
     const dialog = bar().querySelector(`[data-dialog="${name}"]`);
     for (const box of dialog.querySelectorAll('[data-category]')) showMark(box, 'keep');
+    const field = newCategory(dialog);
+    if (field) field.value = '';
     dialog.showModal();
   }
 
@@ -153,6 +184,29 @@ import { Selection, nextMark, scope } from './selection.js';
       dialog.close();
       apply(button.dataset.apply, dialog);
     }
+  });
+
+  document.addEventListener('click', (event) => {
+    const button = event.target instanceof Element ? event.target.closest('button') : null;
+    const dialog = serieDialog();
+    if (!button || !dialog) return;
+    if (button.hasAttribute('data-serie-categories-open')) {
+      // As the page shows them: what a cancelled dialog was left with is gone.
+      for (const box of dialog.querySelectorAll('[data-held]')) box.checked = box.defaultChecked;
+      newCategory(dialog).value = '';
+      dialog.showModal();
+    } else if (button.hasAttribute('data-serie-categories-close')) {
+      dialog.close();
+    } else if (button.hasAttribute('data-serie-categories-apply')) {
+      applyToSerie(dialog);
+    }
+  });
+
+  // Enter in the field applies, as the dialog's button.
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || !(event.target instanceof Element) || !event.target.matches('[data-new-category]')) return;
+    event.preventDefault();
+    event.target.closest('dialog').querySelector('.button.primary').click();
   });
 
   document.addEventListener('keydown', (event) => {

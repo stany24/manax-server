@@ -469,3 +469,12 @@ msgstr "Dicentang menambahkan, kosong menghapus, tanda setrip membiarkannya."
 
 msgid "More"
 msgstr "Lainnya"
+
+msgid "New category"
+msgstr "Kategori baru"
+
+msgid "You have no categories yet."
+msgstr "Anda belum punya kategori."
+
+msgid "A category already has this name."
+msgstr "Sudah ada kategori dengan nama ini."

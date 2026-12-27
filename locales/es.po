@@ -472,3 +472,12 @@ msgstr "Marcada añade, desmarcada quita y un guion lo deja como está."
 
 msgid "More"
 msgstr "Más"
+
+msgid "New category"
+msgstr "Nueva categoría"
+
+msgid "You have no categories yet."
+msgstr "Todavía no tiene categorías."
+
+msgid "A category already has this name."
+msgstr "Ya hay una categoría con este nombre."

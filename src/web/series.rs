@@ -645,6 +645,8 @@ struct SeriePage {
     similar: Vec<Related>,
     /// The name of the rank the user gave the serie.
     rank: Option<String>,
+    /// The user's categories and whether the serie is in each; none when they may not change them.
+    categories: Option<Vec<(i64, String, bool)>>,
     chapters: Option<ChapterList>,
     /// The parts there are something in; the one shown is none when there is nothing at all.
     tabs: Vec<Tab>,
@@ -736,6 +738,12 @@ pub async fn serie(
                 related,
                 similar,
                 rank: access.rank_of(connection, &serie)?,
+                categories: access.own_categories(connection)?.map(|categories| {
+                    categories
+                        .into_iter()
+                        .map(|category| (category.id, category.name, category.serie_ids.contains(&id)))
+                        .collect()
+                }),
                 chapters: access
                     .chapters(connection, id)?
                     .map(|list| ChapterList::of(list, lang, newest_first)),

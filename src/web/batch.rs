@@ -19,8 +19,8 @@ use crate::access::Access;
 use crate::categories::{change_series, create};
 use crate::error::{ApiError, ApiResult};
 use crate::query;
+use crate::ranking::give_many;
 use crate::reads::mark_series;
-use crate::routes::ranks::{rank_series, scale};
 use crate::state::AppState;
 use crate::web::dropdown::{Choice, Dropdown};
 use crate::web::lang::Lang;
@@ -44,15 +44,11 @@ impl Actions {
                 .map(|category| (category.id, category.name))
                 .collect()
         });
-        let ranks = if access.holds(Permission::ReadRanks) && access.holds(Permission::SetMyRank) {
-            scale(connection)?
-                .into_iter()
-                .rev()
-                .map(|rank| (rank.id, rank.name))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let ranks = access
+            .ranks_to_give(connection)?
+            .into_iter()
+            .map(|rank| (rank.id, rank.name))
+            .collect();
         Ok(Self {
             reads,
             categories,
@@ -153,7 +149,7 @@ pub async fn rank(State(state): State<AppState>, visit: Visit, body: Bytes) -> R
     let mut failed = 0;
     for serie_ids in form.series() {
         let wanted = SeriesRankDto { serie_ids, rank_id };
-        failed += rank_series(&state, &visit.user.caller, wanted).await?.failed.len();
+        failed += give_many(&state, &visit.user.caller, wanted).await?.failed.len();
     }
     Ok(Json(Outcome { failed }))
 }

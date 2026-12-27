@@ -16,6 +16,7 @@ use manax_library::dto::action::Action;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::history::HistoryEntryDto;
 use manax_library::dto::permission::Permission;
+use manax_library::dto::rank::RankDto;
 use manax_library::dto::read::{
     ChapterProgress, ContinueReadingDto, SerieProgressDto, is_finished, reading_position, start_page,
 };
@@ -27,6 +28,7 @@ use crate::auth::Caller;
 use crate::categories::categories_of;
 use crate::error::ApiResult;
 use crate::features::Features;
+use crate::ranking::{my_ranks_of, scale};
 use crate::reads::{continue_reading_of, history_of, progress_of, unsigned};
 use crate::schema::{
     age_ratings, chapters, libraries, person_roles, persons, ranks, reads, serie_persons, serie_tags, series, tags,
@@ -924,6 +926,38 @@ impl Access {
             return Ok(None);
         }
         self.categories(connection).map(Some)
+    }
+
+    /// The scale from the best, to give a rank from; none when they may not give one.
+    pub fn ranks_to_give(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<RankDto>> {
+        if !(self.holds(Permission::ReadRanks) && self.holds(Permission::SetMyRank)) {
+            return Ok(Vec::new());
+        }
+        let mut ranks = scale(connection)?;
+        ranks.reverse();
+        Ok(ranks)
+    }
+
+    /// The series the user ranked, under the name of each rank, the best first; a rank given to none is left out.
+    pub fn ranked(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<(String, Vec<Cover>)>> {
+        if !self.holds(Permission::ReadRanks) {
+            return Ok(Vec::new());
+        }
+        let mut given: HashMap<i64, Vec<i64>> = HashMap::new();
+        for rank in my_ranks_of(connection, self.user_id(), self.visibility())? {
+            given.entry(rank.rank_id).or_default().push(rank.serie_id);
+        }
+        let mut ranked = Vec::new();
+        for rank in scale(connection)?.into_iter().rev() {
+            let Some(ids) = given.remove(&rank.id) else {
+                continue;
+            };
+            let series = self.covers(connection, &ids)?;
+            if !series.is_empty() {
+                ranked.push((rank.name, series));
+            }
+        }
+        Ok(ranked)
     }
 
     /// The name of the rank the user gave the serie.

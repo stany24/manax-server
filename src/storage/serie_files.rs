@@ -14,7 +14,7 @@ use manax_library::dto::setting::ArchiveFormat;
 use super::SerieFolder;
 use crate::backup::journal;
 use crate::error::{ApiError, ApiResult};
-use crate::files;
+use crate::files::{self, ChapterFile};
 use crate::schema::{save_points, series};
 use crate::visibility::{Visibility, visible_series};
 
@@ -46,8 +46,8 @@ impl SerieLocation {
         files::banner(&self.save_point, self.serie_id)
     }
 
-    pub fn chapter(&self, number: i64, format: ArchiveFormat) -> PathBuf {
-        files::chapter(&self.save_point, self.serie_id, number, format)
+    pub fn chapter(&self, file: ChapterFile, format: ArchiveFormat) -> PathBuf {
+        files::chapter(&self.save_point, self.serie_id, file, format)
     }
 }
 
@@ -109,14 +109,19 @@ impl HeldSerie {
     }
 
     /// The next file of the chapter, whole on the disk but not in place: its commit is quick, unlike this.
-    pub async fn stage_chapter(&self, number: i64, format: ArchiveFormat, bytes: Bytes) -> io::Result<files::Staged> {
-        let path = self.chapter(number, format);
+    pub async fn stage_chapter(
+        &self,
+        file: ChapterFile,
+        format: ArchiveFormat,
+        bytes: Bytes,
+    ) -> io::Result<files::Staged> {
+        let path = self.chapter(file, format);
         tokio::task::spawn_blocking(move || files::Staged::write(&path, &bytes, false)).await?
     }
 
     /// Fine when there is none.
-    pub async fn remove_chapter(&self, number: i64, format: ArchiveFormat) -> io::Result<()> {
-        ignore_missing(tokio::fs::remove_file(self.chapter(number, format)).await)
+    pub async fn remove_chapter(&self, file: ChapterFile, format: ArchiveFormat) -> io::Result<()> {
+        ignore_missing(tokio::fs::remove_file(self.chapter(file, format)).await)
     }
 
     /// With everything in it. Fine when there is none.

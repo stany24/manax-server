@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use diesel::dsl::{count_star, sql};
 use diesel::prelude::*;
-use diesel::sql_types::BigInt;
+use diesel::sql_types::{BigInt, Bool};
 use diesel::sqlite::Sqlite;
 use manax_library::dto::read::is_finished;
 use manax_library::dto::search::{ReadStatus, Search};
@@ -15,9 +15,10 @@ use manax_library::dto::search::{ReadStatus, Search};
 use crate::db::lowercase;
 use crate::reads::unsigned;
 use crate::schema::{
-    alternative_titles, chapters, libraries, reads, serie_persons, serie_tags, series, user_categories,
+    alternative_titles, every_read, libraries, serie_persons, serie_tags, series, user_categories,
     user_category_series, user_ranks,
 };
+use crate::serie::count_chapters;
 use crate::visibility::{Visibility, visible_libraries, visible_series, visible_tag_ids};
 
 const LIKE_ESCAPE: char = '\\';
@@ -26,6 +27,7 @@ const LIKE_ESCAPE: char = '\\';
 pub(crate) fn matching(
     connection: &mut SqliteConnection,
     visibility: Visibility,
+    specials: bool,
     search: &Search,
     user_id: i64,
 ) -> QueryResult<Vec<i64>> {
@@ -33,7 +35,7 @@ pub(crate) fn matching(
         .select(series::id)
         .order(series::id)
         .load(connection)?;
-    by_chapters(connection, search, user_id, ids)
+    by_chapters(connection, specials, search, user_id, ids)
 }
 
 /// What a list of series is ordered by.
@@ -88,6 +90,7 @@ pub(crate) struct Page {
 pub(crate) fn page(
     connection: &mut SqliteConnection,
     visibility: Visibility,
+    specials: bool,
     user_id: i64,
     wanted: &Wanted,
 ) -> QueryResult<Page> {
@@ -101,7 +104,7 @@ pub(crate) fn page(
     };
     let counted = if counts_chapters(search) {
         let ids = by_sql().select(series::id).load(connection)?;
-        Some(by_chapters(connection, search, user_id, ids)?)
+        Some(by_chapters(connection, specials, search, user_id, ids)?)
     } else {
         None
     };
@@ -111,7 +114,7 @@ pub(crate) fn page(
     };
     Ok(Page {
         total: selected().count().get_result(connection)?,
-        ids: ordered(selected(), wanted.order)
+        ids: ordered(selected(), wanted.order, specials)
             .select(series::id)
             .offset(wanted.first)
             .limit(wanted.count)
@@ -121,9 +124,17 @@ pub(crate) fn page(
 
 /// Ties are broken by the id, in the direction of the order, so that a serie is never on two pages, or on none, while
 /// the list is being paged.
-fn ordered(query: series::BoxedQuery<'static, Sqlite>, order: Order) -> series::BoxedQuery<'static, Sqlite> {
+fn ordered(
+    query: series::BoxedQuery<'static, Sqlite>,
+    order: Order,
+    specials: bool,
+) -> series::BoxedQuery<'static, Sqlite> {
     let title = || lowercase(series::title);
-    let chapters = || sql::<BigInt>("(SELECT COUNT(*) FROM chapters WHERE chapters.serie_id = series.id)");
+    let chapters = || {
+        sql::<BigInt>("(SELECT COUNT(*) FROM every_chapter WHERE every_chapter.serie_id = series.id AND special <= ")
+            .bind::<Bool, _>(specials)
+            .sql(")")
+    };
     let query = match (order.key, order.descending) {
         (OrderKey::Title, false) => query.order(title().asc()),
         (OrderKey::Title, true) => query.order(title().desc()),
@@ -314,6 +325,7 @@ fn filtered(visibility: Visibility, search: &Search, user_id: i64) -> series::Bo
 /// Keeps of `ids` those within the chapter bounds and read statuses of the search.
 fn by_chapters(
     connection: &mut SqliteConnection,
+    specials: bool,
     search: &Search,
     user_id: i64,
     ids: Vec<i64>,
@@ -323,29 +335,23 @@ fn by_chapters(
     }
 
     // Counted for the series left only, and only when a filter needs it.
-    let counts = per_serie(
-        chapters::table
-            .filter(chapters::serie_id.eq_any(&ids))
-            .group_by(chapters::serie_id)
-            .select((chapters::serie_id, count_star()))
-            .load(connection)?,
-    );
+    let counts = per_serie(count_chapters(connection, specials, ids.clone())?);
     let started = per_serie(
-        reads::table
-            .inner_join(chapters::table)
-            .filter(reads::user_id.eq(user_id))
-            .filter(chapters::serie_id.eq_any(&ids))
-            .group_by(chapters::serie_id)
-            .select((chapters::serie_id, count_star()))
+        every_read::table
+            .filter(every_read::user_id.eq(user_id))
+            .filter(every_read::special.le(specials))
+            .filter(every_read::serie_id.eq_any(&ids))
+            .group_by(every_read::serie_id)
+            .select((every_read::serie_id, count_star()))
             .load(connection)?,
     );
     // A chapter only counts as read once finished (the library's `is_finished`).
     let mut finished: HashMap<i64, i64> = HashMap::new();
-    for (serie_id, page, pages) in reads::table
-        .inner_join(chapters::table)
-        .filter(reads::user_id.eq(user_id))
-        .filter(chapters::serie_id.eq_any(&ids))
-        .select((chapters::serie_id, reads::page, chapters::number_of_pages))
+    for (serie_id, page, pages) in every_read::table
+        .filter(every_read::user_id.eq(user_id))
+        .filter(every_read::special.le(specials))
+        .filter(every_read::serie_id.eq_any(&ids))
+        .select((every_read::serie_id, every_read::page, every_read::number_of_pages))
         .load::<(i64, i64, i64)>(connection)?
     {
         *finished.entry(serie_id).or_default() += i64::from(is_finished(unsigned(page), unsigned(pages)));

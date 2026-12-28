@@ -4,6 +4,7 @@ use askama::Template;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
+use manax_library::dto::chapter::ChapterPlace;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::{SerieRelationType, Status};
 use manax_library::dto::volume::volume_range;
@@ -125,7 +126,8 @@ impl Related {
 
 struct ChapterRow {
     id: i64,
-    number: u32,
+    /// `None` for a special chapter, which has a title.
+    number: Option<u32>,
     title: Option<String>,
     pages: u32,
     /// When it was added.
@@ -174,9 +176,10 @@ pub(super) struct ChaptersPart {
 }
 
 impl ChapterList {
-    /// By number, from the last when `newest_first`: the volumes and the chapters of each.
+    /// In the order they are read, from the last when `newest_first`: the volumes and the chapters of each.
     pub(super) fn of(list: Chapters, lang: Lang, newest_first: bool) -> Self {
-        let numbers: Vec<u32> = list.chapters.iter().map(|chapter| chapter.number).collect();
+        let places: Vec<ChapterPlace> = list.chapters.iter().map(|chapter| chapter.place).collect();
+        let numbers = ChapterPlace::volume_numbers(&places);
         let ranges: Vec<(u32, u32)> = list.volumes.iter().map(|volume| volume.range).collect();
         let mut left = list.chapters.into_iter().enumerate();
         let mut groups: Vec<ChapterGroup> = volume_range::runs(&numbers, &ranges)

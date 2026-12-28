@@ -484,3 +484,6 @@ msgstr "Você ainda não tem categorias."
 
 msgid "A category already has this name."
 msgstr "Já existe uma categoria com este nome."
+
+msgid "Special"
+msgstr "Especial"

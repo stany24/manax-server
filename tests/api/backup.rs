@@ -464,6 +464,38 @@ async fn a_deleted_chapter_goes_from_the_backup() {
 }
 
 #[tokio::test]
+async fn a_special_chapter_is_kept_with_an_unplugged_disk_and_goes_when_deleted() {
+    let (server, stand_in, token, serie) = backed_up().await;
+    server.set_specials(true);
+    let bonus = server.add_special(&token, serie, Some(1), "Bonus").await;
+    let file = format!("{serie}/special-{bonus}.cbz");
+    let mut syncer = Syncer::new(server.state.clone());
+    syncer.pass().await.unwrap();
+    assert!(stand_in.file(Some(server.save_point_id), &file).is_some());
+
+    // The disk unplugged, then a chapter uploaded in what is left at its path. The feature off, its file still counts.
+    server.set_specials(false);
+    let away = server.dir.path().join("away");
+    std::fs::rename(&server.save_point, &away).unwrap();
+    std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
+    let fields = [("serieId", serie.to_string()), ("number", "2".to_owned())];
+    let added = post_chapter(&server, "/api/chapters", &token, &fields, 1).await;
+    assert_eq!(added.status, StatusCode::CREATED);
+    syncer.pass().await.unwrap();
+    assert!(stand_in.file(Some(server.save_point_id), &file).is_some());
+
+    // The disk back, a special chapter deleted goes from the backup.
+    std::fs::remove_dir_all(&server.save_point).unwrap();
+    std::fs::rename(&away, &server.save_point).unwrap();
+    server.set_specials(true);
+    let uri = format!("/api/chapters/{bonus}");
+    let deleted = server.call(Method::DELETE, &uri, Some(&token), None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    syncer.pass().await.unwrap();
+    assert!(stand_in.file(Some(server.save_point_id), &file).is_none());
+}
+
+#[tokio::test]
 async fn an_interrupted_send_is_resumed() {
     let (server, stand_in, _, _) = backed_up().await;
     let sha256 = hash(b"face");

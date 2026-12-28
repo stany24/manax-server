@@ -3,13 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use diesel::dsl::count_star;
 use diesel::prelude::*;
 use manax_library::dto::serie::{
     AlternativeTitleDto, SerieDto, SeriePersonDto, SerieRelationDto, SerieRelationType, Status,
 };
 
-use crate::schema::{alternative_titles, chapters, libraries, serie_relations, series, similar_series};
+use crate::schema::{alternative_titles, libraries, serie_relations, series, similar_series};
 use crate::visibility::{ReadContext, Visibility, visible_libraries, visible_serie_ids, visible_series};
 
 mod changed;
@@ -21,7 +20,9 @@ pub(crate) mod search;
 mod tags;
 
 pub use changed::{SerieChange, serie_changed};
-pub(crate) use chapter::{Chapter, latest_chapters, latest_series};
+pub(crate) use chapter::{
+    Chapter, count_chapters, find_chapter, latest_chapters, latest_series, load_chapters, place_of,
+};
 pub(crate) use persons::{Person, load_persons, person_name, serie_person_pairs, store_serie_persons};
 pub use rating::{SeriesToRate, refresh_series};
 pub(crate) use tags::{Tag, load_tag, serie_tag_pairs, store_serie_tags};
@@ -195,7 +196,7 @@ fn visible_among(
     Ok(visible.into_iter().collect())
 }
 
-/// The visible series of these ids, with their chapter counts. Unknown and hidden ids are left out, and so are the
+/// The visible series of these ids, with their chapter counts (special chapters with the context's `specials`). Unknown and hidden ids are left out, and so are the
 /// links to hidden series and tags, and a hidden library. Both the routes and the push channel send series as loaded
 /// here: whatever else a serie names that is rated itself is to be cut here too.
 pub(crate) fn load_series(
@@ -207,14 +208,10 @@ pub(crate) fn load_series(
         .filter(series::id.eq_any(ids))
         .select(Serie::as_select())
         .load(connection)?;
-    let counts: HashMap<i64, i64> = chapters::table
-        .filter(chapters::serie_id.eq_any(found.iter().map(|serie| serie.id)))
-        .group_by(chapters::serie_id)
-        .select((chapters::serie_id, count_star()))
-        .load::<(i64, i64)>(connection)?
+    let found_ids: Vec<i64> = found.iter().map(|serie| serie.id).collect();
+    let counts: HashMap<i64, i64> = count_chapters(connection, context.specials, found_ids.clone())?
         .into_iter()
         .collect();
-    let found_ids: Vec<i64> = found.iter().map(|serie| serie.id).collect();
     let mut links = load_links(connection, context, &found_ids)?;
     let library_ids: HashSet<i64> = found.iter().filter_map(|serie| serie.library_id).collect();
     let libraries: HashSet<i64> = visible_libraries(context.visibility)

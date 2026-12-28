@@ -19,10 +19,10 @@
       {% when ReadState::Finished %}<span class="state finished"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">{{ lang.t("Read") }}</span></span>
       {% endmatch %}
       {% endif %}
-      <a class="chapter-name" href="/web/chapters/{{ chapter.id }}"><span class="chapter-number">{{ lang.t("Ch.") }} {{ chapter.number }}</span>{% if let Some(name) = chapter.title %} <span class="chapter-title">{{ name }}</span>{% endif %}</a>
+      <a class="chapter-name" href="/web/chapters/{{ chapter.id }}"><span class="chapter-number">{{ lang.chapter(lang.t("Ch."), *chapter.number, Some(lang.t("Special"))) }}</span>{% if let Some(name) = chapter.title %} <span class="chapter-title">{{ name }}</span>{% endif %}</a>
       {% if let Some(ReadState::Started(page)) = chapter.state %}<span class="chapter-pages started">{{ lang.t("p.") }} {{ page }} / {{ chapter.pages }}</span>{% else %}<span class="chapter-pages">{{ chapter.pages }} {{ lang.t("p.") }}</span>{% endif %}
       <span class="chapter-date">{{ chapter.added }}</span>
-      {% if list.marks || list.reports %}
+      {% if list.marks || (list.reports && chapter.number.is_some()) %}
       <details class="drop row-menu">
         <summary aria-label="{{ lang.t("More actions") }}"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary>
         <div class="panel">
@@ -31,7 +31,7 @@
           <button type="button" class="option" hx-post="/web/chapters/{{ chapter.id }}/mark-unread" hx-target="#chapters" hx-swap="outerHTML show:none" hx-push-url="false">{{ lang.t("Mark as unread") }}</button>
           {% if chapter.follows %}<button type="button" class="option" hx-post="/web/chapters/{{ chapter.id }}/mark-before" hx-target="#chapters" hx-swap="outerHTML show:none" hx-push-url="false">{{ lang.t("Read up to here") }}</button>{% endif %}
           {% endif %}
-          {% if list.reports %}
+          {% if list.reports && chapter.number.is_some() %}
           <button type="button" class="option" hx-get="/web/chapters/{{ chapter.id }}/report" hx-target="next .report" hx-swap="innerHTML show:none" hx-push-url="false">{{ lang.t("Report an issue…") }}</button>
           <div class="report" aria-live="polite"></div>
           {% endif %}

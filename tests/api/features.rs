@@ -46,7 +46,8 @@ async fn features_are_listed_and_set() {
             (7, true),
             (8, true),
             (9, true),
-            (10, false)
+            (10, false),
+            (11, false),
         ]
     );
     server
@@ -89,7 +90,7 @@ async fn features_are_listed_and_set() {
     server
         .call(
             Method::PUT,
-            "/api/features/11",
+            "/api/features/12",
             Some(&owner.access_token),
             Some(json!(true)),
         )
@@ -100,7 +101,7 @@ async fn features_are_listed_and_set() {
             Method::PUT,
             "/api/features",
             Some(&owner.access_token),
-            Some(json!([{"key": 1, "value": true}, {"key": 11, "value": true}])),
+            Some(json!([{"key": 1, "value": true}, {"key": 12, "value": true}])),
         )
         .await
         .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidFeatureData);
@@ -122,7 +123,8 @@ async fn features_are_listed_and_set() {
             (7, true),
             (8, true),
             (9, true),
-            (10, false)
+            (10, false),
+            (11, false),
         ]
     );
     let stored = Features::load(server.dir.path()).unwrap();

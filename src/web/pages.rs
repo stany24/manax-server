@@ -41,7 +41,8 @@ struct Reading {
     serie_id: i64,
     chapter_id: i64,
     title: String,
-    number: u32,
+    /// What the chapter is called.
+    chapter: String,
     /// The page the user is on, from 1, when the chapter was opened.
     page: Option<u32>,
     pages: u32,
@@ -129,7 +130,10 @@ pub async fn home(
             }));
         }
         Some("home-reading") => {
-            let reading = state.db.run(move |connection| reading(connection, &access)).await?;
+            let reading = state
+                .db
+                .run(move |connection| reading(connection, &access, lang))
+                .await?;
             return Ok(visit::part(&ReadingPart { lang, reading }));
         }
         Some("home-latest") => {
@@ -167,7 +171,7 @@ pub async fn home(
                         featured: featured(connection, &access)?,
                         banners,
                         latest: latest(connection, &access, 1)?,
-                        reading: reading(connection, &access)?,
+                        reading: reading(connection, &access, lang)?,
                     })
                 } else {
                     None
@@ -188,7 +192,7 @@ pub async fn home(
     Ok(visit.page(lang.t("Home"), &page))
 }
 
-fn reading(connection: &mut SqliteConnection, access: &Access) -> Result<Vec<Reading>, ApiError> {
+fn reading(connection: &mut SqliteConnection, access: &Access, lang: Lang) -> Result<Vec<Reading>, ApiError> {
     Ok(access
         .continue_reading(connection, CONTINUE_READING)?
         .into_iter()
@@ -196,7 +200,7 @@ fn reading(connection: &mut SqliteConnection, access: &Access) -> Result<Vec<Rea
             serie_id: item.chapter.serie_id,
             chapter_id: item.chapter.id,
             title,
-            number: item.chapter.number,
+            chapter: lang.chapter(lang.t("Ch."), item.chapter.number, item.chapter.title.as_deref()),
             page: item.read.map(|read| read.page + 1),
             pages: item.chapter.number_of_pages,
         })

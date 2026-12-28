@@ -145,6 +145,15 @@ pub fn role(role: &str) -> Element {
     Element::text("manax:role", role)
 }
 
+/// Marks a special chapter, with the number of the chapter it comes after, empty before the first. Not in
+/// `manax:number`: a reader would take it for that chapter.
+pub fn special(after: Option<u32>) -> Element {
+    Element::text(
+        "manax:special",
+        after.map(|after| after.to_string()).unwrap_or_default(),
+    )
+}
+
 /// The number of a chapter, which Atom has no place for and its title may not say.
 pub fn number(number: u32) -> Element {
     Element::text("manax:number", number.to_string())

@@ -3379,3 +3379,56 @@ async fn selecting_is_offered_only_for_what_the_user_may_change() {
         .await;
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn special_chapters_are_listed_read_and_named_by_their_title() {
+    let server = Server::with_web().await;
+    server.set_specials(true);
+    let owner = server.sign_in("owner", PASSWORD).await.access_token;
+    let permissions = [
+        &WRITER_PERMISSIONS[..],
+        &[Permission::ReadAllIssues, Permission::WriteIssues],
+    ]
+    .concat();
+    let (browser, _) = own(&server, "ada", "Everyone", &permissions).await;
+    set_feature(&server, FeatureType::ReportedIssues, true);
+    let serie = server.add_serie("Moon", None).await;
+    let one = server.add_pages(serie, 1, 3).await;
+    let two = server.add_pages(serie, 2, 3).await;
+    let bonus = server.add_special(&owner, serie, Some(1), "Beach <day>").await;
+
+    let marked = browser.post(&format!("/web/chapters/{one}/mark-read"), &[]).await;
+    assert_eq!(marked.status, StatusCode::OK);
+    let page = browser.get(&format!("/web/series/{serie}")).await.text();
+    let place = |id: i64| {
+        page.find(&format!(r#"class="chapter-name" href="/web/chapters/{id}""#))
+            .unwrap()
+    };
+    // The newest first.
+    assert!(place(two) < place(bonus) && place(bonus) < place(one));
+    assert!(page.contains("Continue · Beach &#60;day&#62;"), "{page}");
+    assert!(page.contains(r#"<span class="chapter-number">Special</span> <span class="chapter-title">Beach"#));
+    assert!(page.contains(&format!("/web/chapters/{one}/report")));
+    assert!(!page.contains(&format!("/web/chapters/{bonus}/report")));
+
+    let reader = browser.get(&format!("/web/chapters/{bonus}")).await.text();
+    assert!(reader.contains("Moon — Beach &#60;day&#62;</h1>"), "{reader}");
+    assert!(reader.contains(&format!(r#"data-next href="/web/chapters/{two}""#)));
+    assert!(reader.contains(&format!(r#"data-previous href="/web/chapters/{one}""#)));
+    let report = [("page", "1"), ("seconds", "5")];
+    let told = browser.post(&format!("/web/chapters/{bonus}/progress"), &report).await;
+    assert_eq!(told.status, StatusCode::NO_CONTENT);
+    let home = sections(&browser).await;
+    assert!(home.contains("Beach &#60;day&#62; · p. 2 / 3"), "{home}");
+    let history = browser.get("/web/history").await.text();
+    assert!(
+        history.contains(r#"<span class="card-meta">Beach &#60;day&#62;</span>"#),
+        "{history}"
+    );
+
+    server.set_specials(false);
+    let page = browser.get(&format!("/web/series/{serie}")).await.text();
+    assert!(!page.contains("Beach") && page.contains("Continue · Ch. 2"));
+    let reader = browser.get(&format!("/web/chapters/{bonus}")).await;
+    assert_eq!(reader.status, StatusCode::NOT_FOUND);
+}

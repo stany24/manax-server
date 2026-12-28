@@ -54,9 +54,12 @@ async fn list(
         .map(|date| date.to_utc());
     let visibility = caller.visibility;
     let user_id = caller.user_id();
+    let specials = state.features.specials();
     let entries = state
         .db
-        .run(move |connection| history_of(connection, user_id, visibility, count, before).map_err(ApiError::from))
+        .run(move |connection| {
+            history_of(connection, user_id, visibility, specials, count, before).map_err(ApiError::from)
+        })
         .await?;
     Ok(Json(entries))
 }

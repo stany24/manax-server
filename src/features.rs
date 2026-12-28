@@ -34,6 +34,11 @@ fn parse(bytes: &[u8]) -> Option<Vec<(i64, bool)>> {
 }
 
 impl Features {
+    /// Whether special chapters are shown, counted and taken.
+    pub fn specials(&self) -> bool {
+        self.is_enabled(FeatureType::SpecialChapters)
+    }
+
     /// Blocking: reads `features.json` of `data_dir`; a missing file turns every feature off. An unreadable file is
     /// moved to `features_backup.json` for inspection and every feature is off. Keys that are no feature are dropped.
     pub fn load(data_dir: &Path) -> io::Result<Self> {

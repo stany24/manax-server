@@ -26,7 +26,8 @@ struct Entry {
     serie_id: i64,
     chapter_id: i64,
     title: String,
-    number: u32,
+    /// What the chapter is called.
+    chapter: String,
     /// In UTC: `ui.js` writes the day and the time again in the time zone of the browser.
     date: DateTime<Utc>,
     day: String,
@@ -120,7 +121,7 @@ async fn rows(state: &AppState, access: Access, lang: Lang, span: Span) -> Resul
                 serie_id: entry.chapter.serie_id,
                 chapter_id: entry.chapter.id,
                 title,
-                number: entry.chapter.number,
+                chapter: lang.chapter(lang.t("Chapter"), entry.chapter.number, entry.chapter.title.as_deref()),
                 date: entry.date,
                 day: lang.date(entry.date),
                 starts_day: above.replace(day) != Some(day),

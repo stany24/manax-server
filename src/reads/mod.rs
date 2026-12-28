@@ -1,7 +1,7 @@
 //! How far each user got in the chapters, and their history: the rules, for the API and the web UI alike. One row per
 //! chapter and user; `page` is the 0-based page the reader stopped on, so a chapter is finished at its number of pages
 //! minus 1. A finished read is final until it is deleted. Reads of chapters hidden from the user are neither read nor
-//! changed. A change asks for the caller and checks their permission; what is only read asks for the user.
+//! changed, nor are those of special chapters while their feature is off. A change asks for the caller and checks their permission; what is only read asks for the user.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::batch::{BatchResultDto, MAX_BATCH_SERIES, SeriesReadDto};
+use manax_library::dto::chapter::ChapterPlace;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::read::{
     ChapterProgress, ContinueReadingDto, ReadCreateDto, ReadDto, SerieProgressDto, is_finished, last_page,
@@ -20,10 +21,23 @@ use crate::auth::Caller;
 use crate::batch;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
-use crate::schema::{chapters, reads, users};
-use crate::serie::Chapter;
+use crate::schema::{every_chapter, every_read, users};
+use crate::serie::{count_chapters, load_chapters, place_of};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_serie_ids};
+
+/// Runs `$body` with `$table` the table of the chapter `$id` names: `$numbered`, or `$special` for a special chapter.
+macro_rules! by_kind {
+    ($id:expr, $numbered:ident or $special:ident as $table:ident => $body:expr) => {
+        if manax_library::dto::chapter::is_special($id) {
+            use crate::schema::$special as $table;
+            $body
+        } else {
+            use crate::schema::$numbered as $table;
+            $body
+        }
+    };
+}
 
 mod history;
 
@@ -40,41 +54,96 @@ pub(crate) fn unsigned(column: i64) -> u32 {
     u32::try_from(column).unwrap_or(0)
 }
 
-/// The visible chapter's serie, number and number of pages.
-fn visible_chapter(connection: &mut SqliteConnection, visibility: Visibility, id: i64) -> ApiResult<(i64, i64, i64)> {
-    chapters::table
-        .find(id)
-        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-        .select((chapters::serie_id, chapters::number, chapters::number_of_pages))
+/// A chapter as its reads need it.
+struct Found {
+    serie_id: i64,
+    place: ChapterPlace,
+    pages: u32,
+}
+
+/// The chapter, when the caller may see it: a special one only with `specials`.
+fn visible_chapter(
+    connection: &mut SqliteConnection,
+    visibility: Visibility,
+    specials: bool,
+    id: i64,
+) -> ApiResult<Found> {
+    let (serie_id, place, position, pages): (i64, Option<i64>, Option<i64>, i64) = every_chapter::table
+        .filter(every_chapter::id.eq(id))
+        .filter(every_chapter::special.le(specials))
+        .filter(every_chapter::serie_id.eq_any(visible_serie_ids(visibility)))
+        .select((
+            every_chapter::serie_id,
+            every_chapter::place,
+            every_chapter::position,
+            every_chapter::number_of_pages,
+        ))
         .first(connection)
         .optional()?
-        .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
+        .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
+    Ok(Found {
+        serie_id,
+        place: place_of(place, position),
+        pages: unsigned(pages),
+    })
 }
 
 fn store(
     connection: &mut SqliteConnection,
     user_id: i64,
     chapter_id: i64,
-    page: i64,
+    page: u32,
     date: DateTime<Utc>,
 ) -> ApiResult<ReadDto> {
-    diesel::insert_into(reads::table)
-        .values((
-            reads::chapter_id.eq(chapter_id),
-            reads::user_id.eq(user_id),
-            reads::page.eq(page),
-            reads::date.eq(date),
-        ))
-        .on_conflict((reads::chapter_id, reads::user_id))
-        .do_update()
-        .set((reads::page.eq(page), reads::date.eq(date)))
-        .execute(connection)?;
+    by_kind!(chapter_id, reads or special_reads as table => {
+        diesel::replace_into(table::table)
+            .values((
+                table::chapter_id.eq(chapter_id),
+                table::user_id.eq(user_id),
+                table::page.eq(i64::from(page)),
+                table::date.eq(date),
+            ))
+            .execute(connection)?
+    });
     Ok(ReadDto {
         chapter_id,
-        page: page as u32,
+        page,
         date,
         user_id,
     })
+}
+
+/// Returns whether there was one.
+fn remove(connection: &mut SqliteConnection, user_id: i64, chapter_id: i64) -> QueryResult<bool> {
+    let deleted = by_kind!(chapter_id, reads or special_reads as table => {
+        diesel::delete(table::table.find((chapter_id, user_id))).execute(connection)?
+    });
+    Ok(deleted > 0)
+}
+
+/// The page the user reached in the chapter, `None` when they never opened it. Asks nothing of the chapter.
+pub(crate) fn page_reached(
+    connection: &mut SqliteConnection,
+    user_id: i64,
+    chapter_id: i64,
+) -> QueryResult<Option<u32>> {
+    let page: Option<i64> = every_read::table
+        .filter(every_read::chapter_id.eq(chapter_id))
+        .filter(every_read::user_id.eq(user_id))
+        .select(every_read::page)
+        .first(connection)
+        .optional()?;
+    Ok(page.map(unsigned))
+}
+
+/// The pages the user reached in the chapters of these series, by chapter.
+fn pages_reached(connection: &mut SqliteConnection, user_id: i64, series: &[i64]) -> QueryResult<HashMap<i64, u32>> {
+    let found: Vec<(i64, i64)> = every_read::table
+        .filter(every_read::user_id.eq(user_id))
+        .filter(every_read::serie_id.eq_any(series))
+        .select((every_read::chapter_id, every_read::page))
+        .load(connection)?;
+    Ok(found.into_iter().map(|(id, page)| (id, unsigned(page))).collect())
 }
 
 /// Replaces the page reached before, unless the chapter was already finished. A date later than now is now. Without
@@ -103,30 +172,26 @@ async fn save(
     create: ReadCreateDto,
     imported: bool,
 ) -> ApiResult<()> {
+    let specials = state.features.specials();
     state
         .change(
             move |connection| {
                 connection.immediate_transaction(|connection| -> ApiResult<Option<ReadDto>> {
-                    let (_, _, pages) = visible_chapter(connection, visibility, create.chapter_id)?;
-                    let pages = unsigned(pages);
+                    let pages = visible_chapter(connection, visibility, specials, create.chapter_id)?.pages;
                     if imported && users::table.find(user_id).count().get_result::<i64>(connection)? == 0 {
                         return Err(ApiError::not_found(ErrorCode::UserDoesNotExist));
                     }
-                    let existing: Option<i64> = reads::table
-                        .find((create.chapter_id, user_id))
-                        .select(reads::page)
-                        .first(connection)
-                        .optional()?;
+                    let existing = page_reached(connection, user_id, create.chapter_id)?;
                     let now = Utc::now();
                     let date = create.date.filter(|date| *date < now).unwrap_or(now);
                     if !create.mark && !imported {
                         history::record(connection, user_id, create.chapter_id, date, create.seconds)?;
                     }
                     // A finished chapter stays finished, with the date it was read on, until it is marked as unread.
-                    if existing.is_some_and(|page| is_finished(unsigned(page), pages)) {
+                    if existing.is_some_and(|page| is_finished(page, pages)) {
                         return Ok(None);
                     }
-                    let page = i64::from(create.page.min(last_page(pages)));
+                    let page = create.page.min(last_page(pages));
                     if imported && existing.is_some_and(|existing| existing >= page) {
                         return Ok(None);
                     }
@@ -144,36 +209,39 @@ async fn save(
         .await
 }
 
-/// Finishes every chapter of the serie numbered before this one. Finished ones keep the date they were read on. 403
+/// Finishes every chapter of the serie before this one, special ones included. Finished ones keep the date they were read on. 403
 /// without `WriteChapterRead`.
 pub(crate) async fn record_before(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
     let (visibility, user_id) = writer(caller)?;
+    let specials = state.features.specials();
     state
         .change(
             move |connection| {
                 connection.immediate_transaction(|connection| -> ApiResult<Vec<ReadDto>> {
-                    let (serie_id, number, _) = visible_chapter(connection, visibility, id)?;
-                    let previous: Vec<(i64, i64, Option<i64>)> = chapters::table
-                        .left_join(reads::table.on(reads::chapter_id.eq(chapters::id).and(reads::user_id.eq(user_id))))
-                        .filter(chapters::serie_id.eq(serie_id))
-                        .filter(chapters::number.lt(number))
-                        .order(chapters::number)
-                        .select((chapters::id, chapters::number_of_pages, reads::page.nullable()))
+                    let until = visible_chapter(connection, visibility, specials, id)?;
+                    let chapters: Vec<(i64, Option<i64>, Option<i64>, i64)> = every_chapter::table
+                        .filter(every_chapter::serie_id.eq(until.serie_id))
+                        .filter(every_chapter::special.le(specials))
+                        .order((every_chapter::place, every_chapter::position))
+                        .select((
+                            every_chapter::id,
+                            every_chapter::place,
+                            every_chapter::position,
+                            every_chapter::number_of_pages,
+                        ))
                         .load(connection)?;
+                    let reached = pages_reached(connection, user_id, &[until.serie_id])?;
                     let now = Utc::now();
                     let mut changed = Vec::new();
-                    for (chapter_id, pages, page) in previous {
+                    for (chapter_id, place, position, pages) in chapters {
+                        if place_of(place, position) >= until.place {
+                            break;
+                        }
                         let pages = unsigned(pages);
-                        if page.is_some_and(|page| is_finished(unsigned(page), pages)) {
+                        if reached.get(&chapter_id).is_some_and(|page| is_finished(*page, pages)) {
                             continue;
                         }
-                        changed.push(store(
-                            connection,
-                            user_id,
-                            chapter_id,
-                            i64::from(last_page(pages)),
-                            now,
-                        )?);
+                        changed.push(store(connection, user_id, chapter_id, last_page(pages), now)?);
                     }
                     Ok(changed)
                 })
@@ -192,25 +260,18 @@ pub(crate) async fn record_before(state: &AppState, caller: &Caller, id: i64) ->
 /// Forgets how far the user read the chapter. Nothing to do is not an error. 403 without `WriteChapterRead`.
 pub(crate) async fn forget(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
     let (visibility, user_id) = writer(caller)?;
+    let specials = state.features.specials();
     state
         .change(
-            move |connection| -> ApiResult<usize> {
-                Ok(diesel::delete(
-                    reads::table
-                        .filter(reads::chapter_id.eq(id))
-                        .filter(reads::user_id.eq(user_id))
-                        .filter(
-                            reads::chapter_id.eq_any(
-                                chapters::table
-                                    .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                                    .select(chapters::id),
-                            ),
-                        ),
-                )
-                .execute(connection)?)
+            move |connection| -> ApiResult<bool> {
+                match visible_chapter(connection, visibility, specials, id) {
+                    Ok(_) => Ok(remove(connection, user_id, id)?),
+                    Err(error) if error.code == ErrorCode::ChapterDoesNotExist => Ok(false),
+                    Err(error) => Err(error),
+                }
             },
             async move |state, deleted| {
-                if deleted > 0 {
+                if deleted {
                     state.hub.notify(Audience::User(user_id), Notification::ReadDeleted(id));
                 }
             },
@@ -224,35 +285,37 @@ pub(crate) async fn mark_series(state: &AppState, caller: &Caller, mark: SeriesR
     let (visibility, user_id) = writer(caller)?;
     let ids = batch::serie_ids(mark.serie_ids, MAX_BATCH_SERIES)?;
     let read = mark.read;
+    let specials = state.features.specials();
     state
         .change(
             move |connection| {
                 connection.immediate_transaction(|connection| -> ApiResult<_> {
                     let (found, failed) = batch::visible(connection, visibility, &ids)?;
-                    let chapters: Vec<(i64, i64, i64, Option<i64>)> = chapters::table
-                        .left_join(reads::table.on(reads::chapter_id.eq(chapters::id).and(reads::user_id.eq(user_id))))
-                        .filter(chapters::serie_id.eq_any(&found))
+                    let chapters: Vec<(i64, i64, i64)> = every_chapter::table
+                        .filter(every_chapter::serie_id.eq_any(&found))
+                        .filter(every_chapter::special.le(specials))
                         .select((
-                            chapters::serie_id,
-                            chapters::id,
-                            chapters::number_of_pages,
-                            reads::page.nullable(),
+                            every_chapter::serie_id,
+                            every_chapter::id,
+                            every_chapter::number_of_pages,
                         ))
                         .load(connection)?;
+                    let reached = pages_reached(connection, user_id, &found)?;
                     let now = Utc::now();
                     let mut changed = BTreeSet::new();
-                    for (serie_id, chapter_id, pages, page) in chapters {
+                    for (serie_id, chapter_id, pages) in chapters {
                         let pages = unsigned(pages);
+                        let page = reached.get(&chapter_id);
                         if read {
-                            if page.is_some_and(|page| is_finished(unsigned(page), pages)) {
+                            if page.is_some_and(|page| is_finished(*page, pages)) {
                                 continue;
                             }
-                            store(connection, user_id, chapter_id, i64::from(last_page(pages)), now)?;
+                            store(connection, user_id, chapter_id, last_page(pages), now)?;
                         } else {
                             if page.is_none() {
                                 continue;
                             }
-                            diesel::delete(reads::table.find((chapter_id, user_id))).execute(connection)?;
+                            remove(connection, user_id, chapter_id)?;
                         }
                         changed.insert(serie_id);
                     }
@@ -272,18 +335,25 @@ pub(crate) async fn mark_series(state: &AppState, caller: &Caller, mark: SeriesR
         .await
 }
 
-/// The series the user is reading, last read first, at most `count`, each with the chapter to continue on.
+/// The series the user is reading, last read first, at most `count`, each with the chapter to continue on, which may be
+/// a special one with `specials`.
 pub(crate) fn continue_reading_of(
     connection: &mut SqliteConnection,
     visibility: Visibility,
+    specials: bool,
     user_id: i64,
     count: usize,
 ) -> ApiResult<Vec<ContinueReadingDto>> {
-    let read: Vec<(i64, i64, i64, DateTime<Utc>)> = reads::table
-        .inner_join(chapters::table)
-        .filter(reads::user_id.eq(user_id))
-        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-        .select((chapters::serie_id, reads::chapter_id, reads::page, reads::date))
+    let read: Vec<(i64, i64, i64, DateTime<Utc>)> = every_read::table
+        .filter(every_read::user_id.eq(user_id))
+        .filter(every_read::special.le(specials))
+        .filter(every_read::serie_id.eq_any(visible_serie_ids(visibility)))
+        .select((
+            every_read::serie_id,
+            every_read::chapter_id,
+            every_read::page,
+            every_read::date,
+        ))
         .load(connection)?;
 
     // Per serie: the date of its last read, for the order of the list.
@@ -300,10 +370,15 @@ pub(crate) fn continue_reading_of(
     // Only the sizes of the chapters: whole rows are loaded for those returned alone.
     let serie_ids: Vec<i64> = order.iter().map(|&(serie_id, _)| serie_id).collect();
     let mut by_serie: HashMap<i64, Vec<ChapterProgress>> = HashMap::new();
-    for (serie_id, chapter_id, pages) in chapters::table
-        .filter(chapters::serie_id.eq_any(&serie_ids))
-        .order((chapters::serie_id, chapters::number))
-        .select((chapters::serie_id, chapters::id, chapters::number_of_pages))
+    for (serie_id, chapter_id, pages) in every_chapter::table
+        .filter(every_chapter::serie_id.eq_any(&serie_ids))
+        .filter(every_chapter::special.le(specials))
+        .order((every_chapter::serie_id, every_chapter::place, every_chapter::position))
+        .select((
+            every_chapter::serie_id,
+            every_chapter::id,
+            every_chapter::number_of_pages,
+        ))
         .load::<(i64, i64, i64)>(connection)?
     {
         by_serie.entry(serie_id).or_default().push(ChapterProgress {
@@ -328,17 +403,11 @@ pub(crate) fn continue_reading_of(
         .take(count)
         .collect();
 
-    let mut chapters: HashMap<i64, Chapter> = chapters::table
-        .filter(chapters::id.eq_any(picked.iter().map(|&(id, _)| id)))
-        .select(Chapter::as_select())
-        .load(connection)?
-        .into_iter()
-        .map(|chapter| (chapter.id, chapter))
-        .collect();
+    let mut chapters = load_chapters(connection, picked.iter().map(|&(id, _)| id).collect())?;
     let items = picked
         .into_iter()
         .filter_map(|(id, read)| {
-            let chapter = chapters.remove(&id)?.into_dto();
+            let chapter = chapters.remove(&id)?;
             Some(ContinueReadingDto { chapter, read })
         })
         .collect();
@@ -346,32 +415,29 @@ pub(crate) fn continue_reading_of(
 }
 
 /// How far the user is in each visible serie they started, of those in `only` when given: its chapters, and how many of
-/// them are finished. Series without a read are left out.
+/// them are finished, special ones included with `specials`. Series without a read are left out.
 pub(crate) fn progress_of(
     connection: &mut SqliteConnection,
     visibility: Visibility,
+    specials: bool,
     user_id: i64,
     only: Option<&[i64]>,
 ) -> ApiResult<Vec<SerieProgressDto>> {
-    let mut query = reads::table
-        .inner_join(chapters::table)
-        .filter(reads::user_id.eq(user_id))
-        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-        .select((chapters::serie_id, reads::page, chapters::number_of_pages))
+    let mut query = every_read::table
+        .filter(every_read::user_id.eq(user_id))
+        .filter(every_read::special.le(specials))
+        .filter(every_read::serie_id.eq_any(visible_serie_ids(visibility)))
+        .select((every_read::serie_id, every_read::page, every_read::number_of_pages))
         .into_boxed();
     if let Some(only) = only {
-        query = query.filter(chapters::serie_id.eq_any(only));
+        query = query.filter(every_read::serie_id.eq_any(only));
     }
     let read: Vec<(i64, i64, i64)> = query.load(connection)?;
     let mut finished: HashMap<i64, u32> = HashMap::new();
     for (serie_id, page, pages) in read {
         *finished.entry(serie_id).or_default() += u32::from(is_finished(unsigned(page), unsigned(pages)));
     }
-    let counts: Vec<(i64, i64)> = chapters::table
-        .filter(chapters::serie_id.eq_any(finished.keys().copied().collect::<Vec<_>>()))
-        .group_by(chapters::serie_id)
-        .select((chapters::serie_id, diesel::dsl::count_star()))
-        .load(connection)?;
+    let counts = count_chapters(connection, specials, finished.keys().copied().collect())?;
     let mut items: Vec<SerieProgressDto> = counts
         .into_iter()
         .map(|(serie_id, count)| SerieProgressDto {

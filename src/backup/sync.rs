@@ -24,7 +24,8 @@ use super::client::{Client, Failure};
 use super::journal::{self, DATA};
 use crate::data_folder::{self, DataFile};
 use crate::db::DbError;
-use crate::schema::{chapters, save_points, series};
+use crate::files::ChapterFile;
+use crate::schema::{every_chapter, save_points, series};
 use crate::state::AppState;
 
 /// Between two looks at what changed.
@@ -393,7 +394,7 @@ impl Syncer {
         held: &HashSet<String>,
         found: &[(String, Version)],
     ) -> Result<HashSet<String>, Failure> {
-        let numbers: Option<Vec<i64>> = self
+        let chapters: Option<HashSet<ChapterFile>> = self
             .state
             .db
             .run(move |connection| -> Result<_, DbError> {
@@ -404,22 +405,30 @@ impl Syncer {
                 if stored == 0 {
                     return Ok(None);
                 }
-                let numbers = chapters::table
-                    .filter(chapters::serie_id.eq(serie_id))
-                    .select(chapters::number)
+                let chapters: Vec<(i64, Option<i64>, bool)> = every_chapter::table
+                    .filter(every_chapter::serie_id.eq(serie_id))
+                    .select((every_chapter::id, every_chapter::place, every_chapter::special))
                     .load(connection)?;
-                Ok(Some(numbers))
+                Ok(Some(
+                    chapters
+                        .into_iter()
+                        .filter_map(|(id, place, special)| match special {
+                            true => Some(ChapterFile::Special(id)),
+                            false => place.map(ChapterFile::Numbered),
+                        })
+                        .collect(),
+                ))
             })
             .await
             .map_err(Failure::local)?;
-        let Some(numbers) = numbers else {
+        let Some(chapters) = chapters else {
             return Ok(HashSet::new());
         };
         // A chapter is still there in another archive format.
         let kept = |file: &str| {
             let name = file.rsplit_once('/').map_or(file, |(_, name)| name);
             match name.split_once('.') {
-                Some((number, _)) => number.parse().ok().filter(|number| numbers.contains(number)),
+                Some((chapter, _)) => ChapterFile::parse(chapter).filter(|chapter| chapters.contains(chapter)),
                 None => None,
             }
             .map(Expected::Chapter)
@@ -437,7 +446,7 @@ impl Syncer {
 /// A file the database expects in a serie folder.
 #[derive(PartialEq, Eq, Hash)]
 enum Expected {
-    Chapter(i64),
+    Chapter(ChapterFile),
     Image(String),
 }
 

@@ -29,7 +29,7 @@
     <p class="labels">{% for tag in tags %}<a class="label" href="/web/series?tag={{ tag.id }}"><svg class="swatch" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="{{ tag.color }}"/></svg>{{ tag.name }}</a>{% endfor %}</p>
     {% endif %}
     <p class="actions">
-      {% if let Some(list) = chapters %}{% if let Some(next) = list.next %}<a class="button primary" href="/web/chapters/{{ next.id }}"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>{% if next.started %}{{ lang.t("Continue") }}{% else %}{{ lang.t("Start") }}{% endif %} · {{ lang.t("Ch.") }} {{ next.number.unwrap_or_default() }}</a>{% endif %}{% endif %}
+      {% if let Some(list) = chapters %}{% if let Some(next) = list.next %}<a class="button primary" href="/web/chapters/{{ next.id }}"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>{% if next.started %}{{ lang.t("Continue") }}{% else %}{{ lang.t("Start") }}{% endif %} · {{ lang.chapter(lang.t("Ch."), *next.number, next.title.as_deref()) }}</a>{% endif %}{% endif %}
       {% if let Some(rank) = rank %}<a class="button" href="/web/ranks" aria-label="{{ lang.t("Your rank") }}: {{ rank }}" title="{{ lang.t("Your rank") }}"><svg class="icon" aria-hidden="true"><use href="#i-star-filled"/></svg>{{ rank }}</a>{% endif %}
       {% if categories.is_some() %}<button type="button" class="button" data-serie-categories-open><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>{{ lang.t("Categories") }}</button>{% endif %}
     </p>

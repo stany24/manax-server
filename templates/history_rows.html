@@ -3,7 +3,7 @@
   <h2 class="day"{% if !entry.starts_day %} hidden{% endif %}>{{ entry.day }}</h2>
   <div class="history-row">
     <img src="/web/series/{{ entry.serie_id }}/poster" alt="" loading="lazy" width="40" height="60">
-    <a class="history-name" href="/web/chapters/{{ entry.chapter_id }}"><span class="card-title">{{ entry.title }}</span><span class="card-meta">{{ lang.t("Chapter") }} {{ entry.number }}</span></a>
+    <a class="history-name" href="/web/chapters/{{ entry.chapter_id }}"><span class="card-title">{{ entry.title }}</span><span class="card-meta">{{ entry.chapter }}</span></a>
     <time datetime="{{ entry.stamp() }}">{{ entry.time() }}</time>
     {% if editable %}<button type="button" class="button" hx-post="/web/history/{{ entry.serie_id }}/remove" hx-include=".history [name=until]" hx-target="#content" hx-swap="innerHTML show:none" hx-push-url="false" aria-label="{{ lang.t("Remove") }} {{ entry.title }}">{{ lang.t("Remove") }}</button>{% endif %}
   </div>

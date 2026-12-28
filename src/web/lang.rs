@@ -141,6 +141,14 @@ impl Lang {
         if n < 0 { format!("-{grouped}") } else { grouped }
     }
 
+    /// What a chapter is called: its number after the translated `prefix`, or the title of a special one.
+    pub fn chapter(self, prefix: &str, number: Option<u32>, title: Option<&str>) -> String {
+        match (number, title) {
+            (Some(number), _) => format!("{prefix} {number}"),
+            (None, title) => title.unwrap_or_default().to_owned(),
+        }
+    }
+
     /// A date: year first in English, day first in the other languages.
     pub fn date(self, date: DateTime<Utc>) -> String {
         let (year, month, day) = (date.year(), date.month(), date.day());

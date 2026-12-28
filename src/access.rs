@@ -249,14 +249,6 @@ impl Access {
         }
     }
 
-    /// As with the `SpecialChapters` feature off: the web UI does not show them yet.
-    pub fn without_specials(self) -> Self {
-        Self {
-            specials: false,
-            ..self
-        }
-    }
-
     fn user_id(&self) -> i64 {
         self.caller.user_id()
     }

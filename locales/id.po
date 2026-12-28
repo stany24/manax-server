@@ -481,3 +481,6 @@ msgstr "Anda belum punya kategori."
 
 msgid "A category already has this name."
 msgstr "Sudah ada kategori dengan nama ini."
+
+msgid "Special"
+msgstr "Spesial"

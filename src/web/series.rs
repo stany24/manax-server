@@ -126,7 +126,8 @@ impl Related {
 
 struct ChapterRow {
     id: i64,
-    number: u32,
+    /// `None` for a special chapter, which has a title.
+    number: Option<u32>,
     title: Option<String>,
     pages: u32,
     /// When it was added.
@@ -175,7 +176,7 @@ pub(super) struct ChaptersPart {
 }
 
 impl ChapterList {
-    /// By number, from the last when `newest_first`: the volumes and the chapters of each.
+    /// In the order they are read, from the last when `newest_first`: the volumes and the chapters of each.
     pub(super) fn of(list: Chapters, lang: Lang, newest_first: bool) -> Self {
         let places: Vec<ChapterPlace> = list.chapters.iter().map(|chapter| chapter.place).collect();
         let numbers = ChapterPlace::volume_numbers(&places);
@@ -189,7 +190,7 @@ impl ChapterList {
                     .take(run.chapters.len())
                     .map(|(index, chapter)| ChapterRow {
                         id: chapter.id,
-                        number: chapter.number.unwrap_or_default(),
+                        number: chapter.number,
                         title: chapter.title.filter(|title| !title.trim().is_empty()),
                         pages: chapter.pages,
                         added: lang.date(chapter.added),

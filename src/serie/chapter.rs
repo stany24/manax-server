@@ -1,22 +1,26 @@
-//! A chapter as stored.
+//! A chapter as stored, numbered or special.
 
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use diesel::dsl::sql;
+use diesel::dsl::{count_star, sql};
 use diesel::prelude::*;
 use diesel::sql_types::Text;
-use manax_library::dto::chapter::{ChapterDto, LatestChapterDto};
+use manax_library::dto::chapter::{ChapterDto, ChapterPlace, LatestChapterDto, SpecialPlaceDto};
 
-use crate::schema::chapters;
+use crate::files::ChapterFile;
+use crate::reads::unsigned;
+use crate::schema::{chapters, every_chapter};
 use crate::visibility::{Visibility, visible_serie_ids};
 
+/// A chapter of either kind. For a special one, `position` is there and `place` is the number it comes after.
 #[derive(Queryable, Selectable)]
-#[diesel(table_name = chapters, check_for_backend(diesel::sqlite::Sqlite))]
+#[diesel(table_name = every_chapter, check_for_backend(diesel::sqlite::Sqlite))]
 pub(crate) struct Chapter {
     pub(crate) id: i64,
     pub(crate) serie_id: i64,
-    pub(crate) number: i64,
+    place: Option<i64>,
+    position: Option<i64>,
     pub(crate) title: Option<String>,
     pub(crate) number_of_pages: i64,
     creation: DateTime<Utc>,
@@ -24,11 +28,31 @@ pub(crate) struct Chapter {
 }
 
 impl Chapter {
+    /// `None` for a special chapter.
+    pub(crate) fn number(&self) -> Option<u32> {
+        self.place.filter(|_| self.position.is_none()).map(unsigned)
+    }
+
+    fn special(&self) -> Option<SpecialPlaceDto> {
+        self.position.map(|position| SpecialPlaceDto {
+            after: self.place.map(unsigned),
+            position: unsigned(position),
+        })
+    }
+
+    pub(crate) fn file(&self) -> ChapterFile {
+        match (self.position, self.place) {
+            (None, Some(number)) => ChapterFile::Numbered(number),
+            _ => ChapterFile::Special(self.id),
+        }
+    }
+
     pub(crate) fn into_dto(self) -> ChapterDto {
         ChapterDto {
             id: self.id,
             serie_id: self.serie_id,
-            number: self.number as u32,
+            number: self.number(),
+            special: self.special(),
             title: self.title,
             number_of_pages: self.number_of_pages as u32,
             creation: self.creation,
@@ -37,7 +61,59 @@ impl Chapter {
     }
 }
 
-/// The ids of `count` series that got a chapter, those `visibility` shows, the newest first, from the place `first`
+/// The place of a chapter in its serie, from the columns of the views.
+pub(crate) fn place_of(place: Option<i64>, position: Option<i64>) -> ChapterPlace {
+    match position {
+        Some(position) => ChapterPlace::special(SpecialPlaceDto {
+            after: place.map(unsigned),
+            position: unsigned(position),
+        }),
+        None => ChapterPlace::numbered(place.map_or(0, unsigned)),
+    }
+}
+
+/// The chapter, when the caller may see it: a special one only with `specials`.
+pub(crate) fn find_chapter(
+    connection: &mut SqliteConnection,
+    visibility: Visibility,
+    specials: bool,
+    id: i64,
+) -> QueryResult<Option<Chapter>> {
+    every_chapter::table
+        .filter(every_chapter::id.eq(id))
+        .filter(every_chapter::special.le(specials))
+        .filter(every_chapter::serie_id.eq_any(visible_serie_ids(visibility)))
+        .select(Chapter::as_select())
+        .first(connection)
+        .optional()
+}
+
+/// The chapters of these ids, by id. Asks nothing: whoever has the ids may see them.
+pub(crate) fn load_chapters(connection: &mut SqliteConnection, ids: Vec<i64>) -> QueryResult<HashMap<i64, ChapterDto>> {
+    Ok(every_chapter::table
+        .filter(every_chapter::id.eq_any(ids))
+        .select(Chapter::as_select())
+        .load(connection)?
+        .into_iter()
+        .map(|chapter| (chapter.id, chapter.into_dto()))
+        .collect())
+}
+
+/// How many chapters these series have, special ones counted with `specials`. Series without any are left out.
+pub(crate) fn count_chapters(
+    connection: &mut SqliteConnection,
+    specials: bool,
+    series: Vec<i64>,
+) -> QueryResult<Vec<(i64, i64)>> {
+    every_chapter::table
+        .filter(every_chapter::serie_id.eq_any(series))
+        .filter(every_chapter::special.le(specials))
+        .group_by(every_chapter::serie_id)
+        .select((every_chapter::serie_id, count_star()))
+        .load(connection)
+}
+
+/// The ids of `count` series that got a numbered chapter, those `visibility` shows, the newest first, from the place `first`
 /// (from 0).
 pub(crate) fn latest_series(
     connection: &mut SqliteConnection,
@@ -55,7 +131,7 @@ pub(crate) fn latest_series(
         .load(connection)
 }
 
-/// The last `count` series that got a chapter, those `visibility` shows, the newest first.
+/// The last `count` series that got a numbered chapter, those `visibility` shows, the newest first.
 pub(crate) fn latest_chapters(
     connection: &mut SqliteConnection,
     visibility: Visibility,

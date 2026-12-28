@@ -4,6 +4,7 @@ use askama::Template;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
+use manax_library::dto::chapter::ChapterPlace;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::{SerieRelationType, Status};
 use manax_library::dto::volume::volume_range;
@@ -176,7 +177,8 @@ pub(super) struct ChaptersPart {
 impl ChapterList {
     /// By number, from the last when `newest_first`: the volumes and the chapters of each.
     pub(super) fn of(list: Chapters, lang: Lang, newest_first: bool) -> Self {
-        let numbers: Vec<u32> = list.chapters.iter().map(|chapter| chapter.number).collect();
+        let places: Vec<ChapterPlace> = list.chapters.iter().map(|chapter| chapter.place).collect();
+        let numbers = ChapterPlace::volume_numbers(&places);
         let ranges: Vec<(u32, u32)> = list.volumes.iter().map(|volume| volume.range).collect();
         let mut left = list.chapters.into_iter().enumerate();
         let mut groups: Vec<ChapterGroup> = volume_range::runs(&numbers, &ranges)
@@ -187,7 +189,7 @@ impl ChapterList {
                     .take(run.chapters.len())
                     .map(|(index, chapter)| ChapterRow {
                         id: chapter.id,
-                        number: chapter.number,
+                        number: chapter.number.unwrap_or_default(),
                         title: chapter.title.filter(|title| !title.trim().is_empty()),
                         pages: chapter.pages,
                         added: lang.date(chapter.added),

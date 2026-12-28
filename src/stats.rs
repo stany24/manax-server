@@ -12,7 +12,8 @@ use manax_library::dto::stats::{RankCountDto, UserStatsDto};
 
 use crate::error::ApiResult;
 use crate::reads::unsigned;
-use crate::schema::{chapters, history, ranks, reads, user_ranks};
+use crate::schema::{every_chapter, every_history, every_read, ranks, user_ranks};
+use crate::serie::count_chapters;
 use crate::visibility::{Visibility, visible_serie_ids, visible_series};
 
 pub(crate) fn clamp_i32(count: i64) -> i32 {
@@ -31,29 +32,31 @@ fn time_span(seconds: i64) -> String {
     if days == 0 { clock } else { format!("{days}.{clock}") }
 }
 
-/// The figures of `user_id` over the series `visibility` shows. Asks no permission.
+/// The figures of `user_id` over the series `visibility` shows, special chapters counted with `specials`. Asks no permission.
 pub(crate) fn self_stats_of(
     connection: &mut SqliteConnection,
     user_id: i64,
     visibility: Visibility,
+    specials: bool,
 ) -> ApiResult<UserStatsDto> {
-    let chapters_total: i64 = chapters::table
-        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+    let chapters_total: i64 = every_chapter::table
+        .filter(every_chapter::special.le(specials))
+        .filter(every_chapter::serie_id.eq_any(visible_serie_ids(visibility)))
         .count()
         .get_result(connection)?;
     let series_total: i64 = visible_series(visibility).count().get_result(connection)?;
     // The reads of visible chapters, each with the serie and number of pages of its chapter.
-    let given: Vec<(i64, i64, DateTime<Utc>, i64, i64)> = reads::table
-        .inner_join(chapters::table)
-        .filter(reads::user_id.eq(user_id))
-        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-        .order(reads::chapter_id)
+    let given: Vec<(i64, i64, DateTime<Utc>, i64, i64)> = every_read::table
+        .filter(every_read::user_id.eq(user_id))
+        .filter(every_read::special.le(specials))
+        .filter(every_read::serie_id.eq_any(visible_serie_ids(visibility)))
+        .order(every_read::chapter_id)
         .select((
-            reads::chapter_id,
-            reads::page,
-            reads::date,
-            chapters::serie_id,
-            chapters::number_of_pages,
+            every_read::chapter_id,
+            every_read::page,
+            every_read::date,
+            every_read::serie_id,
+            every_read::number_of_pages,
         ))
         .load(connection)?;
 
@@ -68,11 +71,7 @@ pub(crate) fn self_stats_of(
         }
     }
     // Only a started serie can be completed.
-    let series_completed = chapters::table
-        .filter(chapters::serie_id.eq_any(started.keys()))
-        .group_by(chapters::serie_id)
-        .select((chapters::serie_id, count_star()))
-        .load::<(i64, i64)>(connection)?
+    let series_completed = count_chapters(connection, specials, started.keys().copied().collect())?
         .into_iter()
         .filter(|(serie_id, all)| started.get(serie_id) == Some(all))
         .count() as i64;
@@ -88,11 +87,11 @@ pub(crate) fn self_stats_of(
         .load(connection)?;
 
     // Removed entries included: removing hides them and keeps their time.
-    let seconds: i64 = history::table
-        .inner_join(chapters::table)
-        .filter(history::user_id.eq(user_id))
-        .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-        .select(history::seconds)
+    let seconds: i64 = every_history::table
+        .filter(every_history::user_id.eq(user_id))
+        .filter(every_history::special.le(specials))
+        .filter(every_history::serie_id.eq_any(visible_serie_ids(visibility)))
+        .select(every_history::seconds)
         .load::<i64>(connection)?
         .into_iter()
         .fold(0, i64::saturating_add);

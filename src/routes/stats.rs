@@ -17,7 +17,7 @@ use manax_library::dto::stats::{ServerStatsDto, UserStatsDto};
 
 use crate::auth::Caller;
 use crate::error::ApiResult;
-use crate::schema::{chapters, reads, save_points, series, users};
+use crate::schema::{every_chapter, every_read, save_points, series, users};
 use crate::state::AppState;
 use crate::stats::{clamp_i32, self_stats_of};
 use crate::storage::{deletion, disk};
@@ -46,9 +46,10 @@ async fn self_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<
     caller.require(Permission::ReadSelfStats)?;
     let visibility = caller.visibility;
     let user_id = caller.user_id();
+    let specials = state.features.specials();
     let stats = state
         .db
-        .run(move |connection| self_stats_of(connection, user_id, visibility))
+        .run(move |connection| self_stats_of(connection, user_id, visibility, specials))
         .await?;
     Ok(Json(stats))
 }
@@ -64,6 +65,7 @@ async fn self_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<
 )]
 async fn server_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<ServerStatsDto>> {
     caller.require(Permission::ReadServerStats)?;
+    let specials = state.features.specials();
     let visibility = caller.visibility;
     let (series_count, chapters_count, users_count, active_users, per_library, without_library, never_read, folders) =
         state
@@ -81,9 +83,9 @@ async fn server_stats(State(state): State<AppState>, caller: Caller) -> ApiResul
                     .group_by(series::library_id)
                     .select((series::library_id, count_star()))
                     .load(connection)?;
-                let read_series = reads::table
-                    .inner_join(chapters::table)
-                    .select(chapters::serie_id)
+                let read_series = every_read::table
+                    .filter(every_read::special.le(specials))
+                    .select(every_read::serie_id)
                     .distinct()
                     .load::<i64>(connection)?;
                 let read_series: HashSet<i64> = read_series.into_iter().collect();
@@ -109,7 +111,10 @@ async fn server_stats(State(state): State<AppState>, caller: Caller) -> ApiResul
                 }
                 Ok((
                     series_count,
-                    chapters::table.count().get_result::<i64>(connection)?,
+                    every_chapter::table
+                        .filter(every_chapter::special.le(specials))
+                        .count()
+                        .get_result::<i64>(connection)?,
                     users::table.count().get_result::<i64>(connection)?,
                     users::table
                         .filter(users::last_login.gt(since))

@@ -11,7 +11,7 @@ use axum::{Router, body::Bytes};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::chapter::NewChapterDto;
+use manax_library::dto::chapter::{NewChapterDto, NewSpecialChapterDto};
 use manax_library::dto::date;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
@@ -71,6 +71,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/persons/{id}/poster", put(set_person_poster))
         .route("/api/chapters", post(upload_chapter))
         .route("/api/chapters/replacements", post(replace_chapter))
+        .route("/api/chapters/specials", post(upload_special))
+        .route("/api/chapters/specials/{id}/replacement", post(replace_special))
 }
 
 struct Upload {
@@ -83,12 +85,9 @@ fn unreadable(error: MultipartError) -> ApiError {
     ApiError::for_status(error.status())
 }
 
-/// The form of a chapter, its field names in any case.
-async fn read_chapter(mut form: Multipart) -> ApiResult<(NewChapterDto, Bytes)> {
-    let invalid = || ApiError::bad_request(ErrorCode::InvalidRequest);
-    let parse_date = |text: &str| -> ApiResult<DateTime<Utc>> { date::parse(text).map_err(|_| invalid()) };
-    let mut chapter = NewChapterDto::default();
-    let (mut serie_id, mut number, mut file) = (None, None, None);
+/// The form of an archive: its text fields that are not empty, their names in lower case, and the `file`.
+async fn read_archive(mut form: Multipart) -> ApiResult<(Vec<(String, String)>, Bytes)> {
+    let (mut fields, mut file) = (Vec::new(), None);
     while let Some(field) = form.next_field().await.map_err(unreadable)? {
         let name = field.name().unwrap_or_default().to_ascii_lowercase();
         if name == "file" {
@@ -96,21 +95,51 @@ async fn read_chapter(mut form: Multipart) -> ApiResult<(NewChapterDto, Bytes)> 
             continue;
         }
         let value = field.text().await.map_err(unreadable)?;
-        if value.is_empty() {
-            continue;
+        if !value.is_empty() {
+            fields.push((name, value));
         }
+    }
+    Ok((fields, file.ok_or_else(unread)?))
+}
+
+fn unread() -> ApiError {
+    ApiError::bad_request(ErrorCode::InvalidRequest)
+}
+
+async fn read_chapter(form: Multipart) -> ApiResult<(NewChapterDto, Bytes)> {
+    let parse_date = |text: &str| -> ApiResult<DateTime<Utc>> { date::parse(text).map_err(|_| unread()) };
+    let (fields, file) = read_archive(form).await?;
+    let mut chapter = NewChapterDto::default();
+    let (mut serie_id, mut number) = (None, None);
+    for (name, value) in fields {
         match name.as_str() {
-            "serieid" => serie_id = Some(value.parse().map_err(|_| invalid())?),
-            "number" => number = Some(value.parse().map_err(|_| invalid())?),
+            "serieid" => serie_id = Some(value.parse().map_err(|_| unread())?),
+            "number" => number = Some(value.parse().map_err(|_| unread())?),
             "title" => chapter.title = Some(value),
             "creation" => chapter.creation = Some(parse_date(&value)?),
             "lastmodification" => chapter.last_modification = Some(parse_date(&value)?),
             _ => {}
         }
     }
-    chapter.serie_id = serie_id.ok_or_else(invalid)?;
-    chapter.number = number.ok_or_else(invalid)?;
-    Ok((chapter, file.ok_or_else(invalid)?))
+    chapter.serie_id = serie_id.ok_or_else(unread)?;
+    chapter.number = number.ok_or_else(unread)?;
+    Ok((chapter, file))
+}
+
+async fn read_special(form: Multipart) -> ApiResult<(NewSpecialChapterDto, Bytes)> {
+    let (fields, file) = read_archive(form).await?;
+    let mut chapter = NewSpecialChapterDto::default();
+    let mut serie_id = None;
+    for (name, value) in fields {
+        match name.as_str() {
+            "serieid" => serie_id = Some(value.parse().map_err(|_| unread())?),
+            "after" => chapter.after = Some(value.parse().map_err(|_| unread())?),
+            "title" => chapter.title = value,
+            _ => {}
+        }
+    }
+    chapter.serie_id = serie_id.ok_or_else(unread)?;
+    Ok((chapter, file))
 }
 
 #[utoipa::path(
@@ -193,6 +222,61 @@ async fn replace_chapter(
         })
         .await?;
     content::replace_chapter(&state, chapter_id, chapter, archive).await?;
+    Ok(StatusCode::OK)
+}
+
+/// Adds a special chapter: a title and a place instead of a number.
+#[utoipa::path(
+    post,
+    path = "/api/chapters/specials",
+    operation_id = "uploads_upload_special",
+    tag = "uploads",
+    description = "A form: the cbz as `file`, `SerieId`, `Title`, and `After`, the number of the chapter it comes after (none before the first one). It goes after the special chapters already there. 400 `InvalidChapterData` for a blank title or pages that do not match the server settings, 403 `FeatureDisabled` without the `SpecialChapters` feature.",
+    request_body(content = Vec<u8>, content_type = "multipart/form-data"),
+    responses((status = 201)),
+    security(("bearer" = [])),
+)]
+async fn upload_special(
+    State(state): State<AppState>,
+    caller: Caller,
+    ChapterForm(form): ChapterForm,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::UploadChapter)?;
+    state.features.require(FeatureType::SpecialChapters)?;
+    let (chapter, archive) = read_special(form).await?;
+    let serie_id = chapter.serie_id;
+    tracing::info!("{} uploading a special chapter to serie {serie_id}", caller.log_name());
+    let visibility = caller.visibility;
+    state
+        .db
+        .run(move |connection| serie_files::locate(connection, visibility, serie_id))
+        .await?;
+    content::add_special(&state, caller.user_id(), chapter, archive).await?;
+    Ok(StatusCode::CREATED)
+}
+
+/// Replaces the file of a special chapter, its title and place kept.
+#[utoipa::path(
+    post,
+    path = "/api/chapters/specials/{id}/replacement",
+    operation_id = "uploads_replace_special",
+    tag = "uploads",
+    description = "The cbz as the `file` of a form. The title and the place are kept. 403 `FeatureDisabled` without the `SpecialChapters` feature.",
+    params(("id" = i64, Path)),
+    request_body(content = Vec<u8>, content_type = "multipart/form-data"),
+    responses((status = 200)),
+    security(("bearer" = [])),
+)]
+async fn replace_special(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    ChapterForm(form): ChapterForm,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::UploadChapter)?;
+    state.features.require(FeatureType::SpecialChapters)?;
+    let (_, archive) = read_archive(form).await?;
+    content::replace_special(&state, &caller, id, archive).await?;
     Ok(StatusCode::OK)
 }
 

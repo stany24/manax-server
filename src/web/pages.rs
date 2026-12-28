@@ -196,7 +196,7 @@ fn reading(connection: &mut SqliteConnection, access: &Access) -> Result<Vec<Rea
             serie_id: item.chapter.serie_id,
             chapter_id: item.chapter.id,
             title,
-            number: item.chapter.number,
+            number: item.chapter.number.unwrap_or_default(),
             page: item.read.map(|read| read.page + 1),
             pages: item.chapter.number_of_pages,
         })

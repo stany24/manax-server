@@ -20,7 +20,7 @@ use crate::backup::journal;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
 use crate::hub::Audience;
-use crate::schema::{chapters, save_points, series};
+use crate::schema::{every_chapter, save_points, series};
 use crate::state::AppState;
 use crate::visibility::{Visibility, visible_series};
 
@@ -332,8 +332,8 @@ impl Mover {
         let reachable = !had_files
             && has_entries(&self.source)
             && self.query(move |connection| {
-                let count: i64 = chapters::table
-                    .filter(chapters::serie_id.eq(serie_id))
+                let count: i64 = every_chapter::table
+                    .filter(every_chapter::serie_id.eq(serie_id))
                     .count()
                     .get_result(connection)?;
                 Ok(count == 0)

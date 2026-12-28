@@ -13,23 +13,25 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::chapter::{ChapterTitleDto, NewChapterDto};
+use manax_library::dto::chapter::{
+    ChapterDto, ChapterTitleDto, NewChapterDto, NewSpecialChapterDto, SpecialChapterUpdateDto, is_special,
+};
 use manax_library::dto::permission::Permission;
 use manax_library::dto::serie::Status;
 use manax_library::dto::setting::ArchiveFormat;
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
-use super::{Chapter, SerieChange, serie_changed};
+use super::{Chapter, SerieChange, find_chapter, serie_changed};
 use crate::auth::Caller;
 use crate::db::Connection;
 use crate::error::{ApiError, ApiResult};
-use crate::files::Staged;
+use crate::files::{ChapterFile, Staged};
 use crate::hub::{Audience, Rated};
 use crate::images::{self, CheckedChapter};
 use crate::issues;
 use crate::logging::sanitize;
-use crate::schema::{chapters, series};
+use crate::schema::{chapters, series, special_chapters};
 use crate::state::AppState;
 use crate::storage::serie_files::{HeldSerie, SerieLocation};
 use crate::storage::{SERIE_FOLDER_WAIT, SerieFolder};
@@ -185,10 +187,11 @@ pub(crate) async fn add_chapter(
                 held.locate(connection, Visibility::Everything)
             })
             .await?;
-        let staged = stage(&serie, number, settings.archive_format, archive).await?;
+        let file = ChapterFile::Numbered(i64::from(number));
+        let staged = stage(&serie, file, settings.archive_format, archive).await?;
         let added = state
             .db
-            .run(move |connection| -> ApiResult<Chapter> {
+            .run(move |connection| -> ApiResult<ChapterDto> {
                 let now = Utc::now();
                 let creation = not_later(chapter.creation, now).unwrap_or(now);
                 let last_modification = not_later(chapter.last_modification, now).unwrap_or(now);
@@ -205,28 +208,17 @@ pub(crate) async fn add_chapter(
                         chapters::creation.eq(creation),
                         chapters::last_modification.eq(last_modification),
                     ))
-                    .returning(Chapter::as_returning())
-                    .get_result::<Chapter>(connection)
+                    .returning(chapters::id)
+                    .get_result::<i64>(connection)
                     .map_err(ApiError::taken(ErrorCode::ChapterAlreadyExists))?;
                 if let Err(error) = staged.commit() {
-                    let error = unstored(serie_id, number, error);
-                    diesel::delete(chapters::table.find(added.id)).execute(connection)?;
+                    let error = unstored(serie_id, file, error);
+                    diesel::delete(chapters::table.find(added)).execute(connection)?;
                     return Err(error);
                 }
                 // A chapter dated elsewhere (a migration) leaves a serie modified since alone.
-                connection.immediate_transaction(|connection| -> QueryResult<()> {
-                    let modified: DateTime<Utc> = series::table
-                        .find(serie_id)
-                        .select(series::last_modification)
-                        .first(connection)?;
-                    if creation > modified {
-                        diesel::update(series::table.find(serie_id))
-                            .set(series::last_modification.eq(creation))
-                            .execute(connection)?;
-                    }
-                    Ok(())
-                })?;
-                Ok(added)
+                serie_got_chapter(connection, serie_id, creation)?;
+                stored(connection, added)
             })
             .await?;
         drop(serie);
@@ -234,7 +226,7 @@ pub(crate) async fn add_chapter(
         tracing::info!("chapter {number} of serie {serie_id} added ({pages} pages), uploaded by user {uploader_id}");
         state.hub.notify(
             readers(serie_id, Permission::ReadChapters),
-            Notification::ChapterAdded(added.into_dto()),
+            Notification::ChapterAdded(added),
         );
         serie_changed(&state, SerieChange::Chapters(serie_id)).await;
         Ok(())
@@ -267,14 +259,15 @@ pub(crate) async fn replace_chapter(
                 Ok((held.locate(connection, Visibility::Everything)?, creation))
             })
             .await?;
-        let staged = stage(&serie, number, settings.archive_format, archive).await?;
+        let file = ChapterFile::Numbered(i64::from(number));
+        let staged = stage(&serie, file, settings.archive_format, archive).await?;
         let replaced = state
             .db
-            .run(move |connection| -> ApiResult<Chapter> {
+            .run(move |connection| -> ApiResult<ChapterDto> {
                 let now = Utc::now();
                 // The file goes in place last, the row being undone if it cannot: the previous one survives until then.
-                connection.immediate_transaction(|connection| -> ApiResult<Chapter> {
-                    let replaced = diesel::update(chapters::table.find(chapter_id))
+                connection.immediate_transaction(|connection| -> ApiResult<ChapterDto> {
+                    diesel::update(chapters::table.find(chapter_id))
                         .set((
                             chapters::title.eq(chapter.title),
                             chapters::number_of_pages.eq(pages),
@@ -282,9 +275,9 @@ pub(crate) async fn replace_chapter(
                             chapters::creation.eq(not_later(chapter.creation, now).unwrap_or(creation)),
                             chapters::last_modification.eq(not_later(chapter.last_modification, now).unwrap_or(now)),
                         ))
-                        .returning(Chapter::as_returning())
-                        .get_result::<Chapter>(connection)?;
-                    staged.commit().map_err(|error| unstored(serie_id, number, error))?;
+                        .execute(connection)?;
+                    let replaced = stored(connection, chapter_id)?;
+                    staged.commit().map_err(|error| unstored(serie_id, file, error))?;
                     Ok(replaced)
                 })
             })
@@ -294,7 +287,7 @@ pub(crate) async fn replace_chapter(
         tracing::info!("chapter {number} of serie {serie_id} replaced ({pages} pages)");
         state.hub.notify(
             readers(serie_id, Permission::ReadChapters),
-            Notification::ChapterUpdated(replaced.into_dto()),
+            Notification::ChapterUpdated(replaced),
         );
         serie_changed(&state, SerieChange::Chapters(serie_id)).await;
         Ok(())
@@ -302,7 +295,7 @@ pub(crate) async fn replace_chapter(
     .await
 }
 
-/// Changes the titles of the chapters the caller may see, nothing else of them: their dates and their serie's stay.
+/// Changes the titles of the numbered chapters the caller may see, nothing else of them: their dates and their serie's stay.
 /// The folders are not held, no file changes.
 pub(crate) async fn set_chapter_titles(
     state: &AppState,
@@ -312,36 +305,34 @@ pub(crate) async fn set_chapter_titles(
     let caller = caller.clone();
     let visibility = caller.visibility;
     let work = move |connection: &mut Connection| {
-        connection.immediate_transaction(|connection| -> ApiResult<Vec<Chapter>> {
+        connection.immediate_transaction(|connection| -> ApiResult<Vec<ChapterDto>> {
             let mut changed = Vec::new();
             for ChapterTitleDto { id, title } in titles {
                 let title = title.filter(|title| !title.trim().is_empty());
-                let chapter = chapters::table
+                let current: Option<Option<String>> = chapters::table
                     .find(id)
                     .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                    .select(Chapter::as_select())
+                    .select(chapters::title)
                     .first(connection)
                     .optional()?;
-                if chapter.is_none_or(|chapter| chapter.title == title) {
+                if current.is_none_or(|current| current == title) {
                     continue;
                 }
-                changed.push(
-                    diesel::update(chapters::table.find(id))
-                        .set(chapters::title.eq(title))
-                        .returning(Chapter::as_returning())
-                        .get_result::<Chapter>(connection)?,
-                );
+                diesel::update(chapters::table.find(id))
+                    .set(chapters::title.eq(title))
+                    .execute(connection)?;
+                changed.push(stored(connection, id)?);
             }
             Ok(changed)
         })
     };
-    let follow = async move |state: AppState, changed: Vec<Chapter>| {
+    let follow = async move |state: AppState, changed: Vec<ChapterDto>| {
         tracing::info!("{} changed the titles of {} chapters", caller.log_name(), changed.len());
         let series: BTreeSet<i64> = changed.iter().map(|chapter| chapter.serie_id).collect();
         for chapter in changed {
             state.hub.notify(
                 readers(chapter.serie_id, Permission::ReadChapters),
-                Notification::ChapterUpdated(chapter.into_dto()),
+                Notification::ChapterUpdated(chapter),
             );
         }
         for serie_id in series {
@@ -351,51 +342,50 @@ pub(crate) async fn set_chapter_titles(
     state.change(work, follow).await
 }
 
-/// Deletes the chapter and its file.
-pub(crate) async fn delete_chapter(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
-    let visibility = caller.visibility;
-    let serie_id: i64 = state
+/// The chapter of either kind, or 404 `ChapterDoesNotExist` when there is none for the caller: a special one only while
+/// their feature is on.
+async fn find(state: &AppState, caller: &Caller, id: i64) -> ApiResult<Chapter> {
+    let (visibility, specials) = (caller.visibility, state.features.specials());
+    state
         .db
-        .run(move |connection| -> ApiResult<i64> {
-            chapters::table
-                .find(id)
-                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select(chapters::serie_id)
-                .first(connection)
-                .optional()?
+        .run(move |connection| -> ApiResult<_> {
+            find_chapter(connection, visibility, specials, id)?
                 .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
         })
-        .await?;
+        .await
+}
+
+/// Deletes the chapter, numbered or special, and its file.
+pub(crate) async fn delete_chapter(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
+    let serie_id = find(state, caller, id).await?.serie_id;
     let caller = caller.clone();
     change(state, serie_id, async move |state, held| {
-        let (serie, number) = state
+        // Looked up again once the folder is held: the chapter may be gone.
+        let file = find(&state, &caller, id).await?.file();
+        let serie = state
             .db
             .run(move |connection| -> ApiResult<_> {
-                // Looked up again once the folder is held: the chapter may be gone.
-                let number: i64 = chapters::table
-                    .find(id)
-                    .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                    .select(chapters::number)
-                    .first(connection)
-                    .optional()?
-                    .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
                 // Located before the row goes: a failure leaves the chapter whole.
                 let serie = held.locate(connection, Visibility::Everything)?;
-                diesel::delete(chapters::table.find(id)).execute(connection)?;
-                Ok((serie, number))
+                if is_special(id) {
+                    diesel::delete(special_chapters::table.find(id)).execute(connection)?;
+                } else {
+                    diesel::delete(chapters::table.find(id)).execute(connection)?;
+                }
+                Ok(serie)
             })
             .await?;
         let format = state.settings.current().archive_format;
-        if let Err(error) = serie.remove_chapter(number, format).await {
+        if let Err(error) = serie.remove_chapter(file, format).await {
             tracing::error!(
                 chapter = id,
                 %error,
                 "deleting {} failed",
-                LogName::path(serie.chapter(number, format).to_string_lossy())
+                LogName::path(serie.chapter(file, format).to_string_lossy())
             );
         }
         tracing::info!(
-            "{} deleted chapter {number} of serie {serie_id} ({id})",
+            "{} deleted chapter {file} of serie {serie_id} ({id})",
             caller.log_name()
         );
         state.hub.notify(
@@ -406,6 +396,220 @@ pub(crate) async fn delete_chapter(state: &AppState, caller: &Caller, id: i64) -
         Ok(())
     })
     .await
+}
+
+/// The title of a special chapter, which stands for its number: 400 `InvalidChapterData` for a blank one.
+fn special_title(title: &str) -> ApiResult<String> {
+    match title.trim() {
+        "" => Err(ApiError::bad_request(ErrorCode::InvalidChapterData)),
+        title => Ok(title.to_owned()),
+    }
+}
+
+/// The position after the special chapters already at this place.
+fn next_position(connection: &mut SqliteConnection, serie_id: i64, after: Option<i64>) -> QueryResult<i64> {
+    let last: Option<i64> = special_chapters::table
+        .filter(special_chapters::serie_id.eq(serie_id))
+        .filter(special_chapters::after_number.is(after))
+        .select(diesel::dsl::max(special_chapters::position))
+        .first(connection)?;
+    Ok(last.map_or(0, |last| last + 1))
+}
+
+/// Adds the special chapter to its serie, after those already at its place. The issues are left alone: they are about
+/// numbered chapters.
+pub(crate) async fn add_special(
+    state: &AppState,
+    uploader_id: i64,
+    chapter: NewSpecialChapterDto,
+    archive: Bytes,
+) -> ApiResult<()> {
+    let title = special_title(&chapter.title)?;
+    let (checked, archive) = check(state, archive).await?;
+    change(state, chapter.serie_id, async move |state, held| {
+        let format = state.settings.current().archive_format;
+        let serie_id = chapter.serie_id;
+        let after = chapter.after.map(i64::from);
+        let (pages, width) = (checked.pages as i64, checked.min_page_width);
+        let now = Utc::now();
+        // Its id names its file, so its row comes first; removed if the file cannot be written.
+        let (serie, id) = state
+            .db
+            .run(move |connection| -> ApiResult<_> {
+                let serie = held.locate(connection, Visibility::Everything)?;
+                let id: i64 = connection.immediate_transaction(|connection| -> QueryResult<i64> {
+                    let position = next_position(connection, serie_id, after)?;
+                    diesel::insert_into(special_chapters::table)
+                        .values((
+                            special_chapters::serie_id.eq(serie_id),
+                            special_chapters::uploader_id.eq(uploader_id),
+                            special_chapters::after_number.eq(after),
+                            special_chapters::position.eq(position),
+                            special_chapters::title.eq(title),
+                            special_chapters::number_of_pages.eq(pages),
+                            special_chapters::min_page_width.eq(i64::from(width)),
+                            special_chapters::creation.eq(now),
+                            special_chapters::last_modification.eq(now),
+                        ))
+                        .returning(special_chapters::id)
+                        .get_result(connection)
+                })?;
+                Ok((serie, id))
+            })
+            .await?;
+        let file = ChapterFile::Special(id);
+        let staged = stage(&serie, file, format, archive).await;
+        let added = state
+            .db
+            .run(move |connection| -> ApiResult<ChapterDto> {
+                let committed =
+                    staged.and_then(|staged| staged.commit().map_err(|error| unstored(serie_id, file, error)));
+                if let Err(error) = committed {
+                    diesel::delete(special_chapters::table.find(id)).execute(connection)?;
+                    return Err(error);
+                }
+                serie_got_chapter(connection, serie_id, now)?;
+                stored(connection, id)
+            })
+            .await?;
+        drop(serie);
+        tracing::info!(
+            "special chapter {id} of serie {serie_id} added ({pages} pages), uploaded by user {uploader_id}"
+        );
+        state.hub.notify(
+            readers(serie_id, Permission::ReadChapters),
+            Notification::ChapterAdded(added),
+        );
+        serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+        Ok(())
+    })
+    .await
+}
+
+/// Replaces the file of the special chapter, its title and place kept.
+pub(crate) async fn replace_special(state: &AppState, caller: &Caller, id: i64, archive: Bytes) -> ApiResult<()> {
+    let serie_id = find_special(state, caller, id).await?.serie_id;
+    let (checked, archive) = check(state, archive).await?;
+    let caller = caller.clone();
+    change(state, serie_id, async move |state, held| {
+        let format = state.settings.current().archive_format;
+        let (pages, width) = (checked.pages as i64, checked.min_page_width);
+        // Looked up again once the folder is held: the chapter may be gone.
+        find_special(&state, &caller, id).await?;
+        let serie = state
+            .db
+            .run(move |connection| held.locate(connection, Visibility::Everything))
+            .await?;
+        let file = ChapterFile::Special(id);
+        let staged = stage(&serie, file, format, archive).await?;
+        let replaced = state
+            .db
+            .run(move |connection| -> ApiResult<ChapterDto> {
+                // The file goes in place last, as for a numbered chapter.
+                connection.immediate_transaction(|connection| -> ApiResult<ChapterDto> {
+                    diesel::update(special_chapters::table.find(id))
+                        .set((
+                            special_chapters::number_of_pages.eq(pages),
+                            special_chapters::min_page_width.eq(i64::from(width)),
+                            special_chapters::last_modification.eq(Utc::now()),
+                        ))
+                        .execute(connection)?;
+                    let replaced = stored(connection, id)?;
+                    staged.commit().map_err(|error| unstored(serie_id, file, error))?;
+                    Ok(replaced)
+                })
+            })
+            .await?;
+        drop(serie);
+        tracing::info!(
+            "{} replaced special chapter {id} of serie {serie_id} ({pages} pages)",
+            caller.log_name()
+        );
+        state.hub.notify(
+            readers(serie_id, Permission::ReadChapters),
+            Notification::ChapterUpdated(replaced),
+        );
+        serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+        Ok(())
+    })
+    .await
+}
+
+/// Changes the title and the place of the special chapter. One that moves goes after those already there. Its folder is
+/// not held, no file changes.
+pub(crate) async fn update_special(
+    state: &AppState,
+    caller: &Caller,
+    id: i64,
+    update: SpecialChapterUpdateDto,
+) -> ApiResult<()> {
+    let title = special_title(&update.title)?;
+    let serie_id = find_special(state, caller, id).await?.serie_id;
+    let caller = caller.clone();
+    let work = move |connection: &mut Connection| {
+        connection.immediate_transaction(|connection| -> ApiResult<ChapterDto> {
+            let (current, position): (Option<i64>, i64) = special_chapters::table
+                .find(id)
+                .select((special_chapters::after_number, special_chapters::position))
+                .first(connection)
+                .optional()?
+                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
+            let after = update.after.map(i64::from);
+            let position = if after == current {
+                position
+            } else {
+                next_position(connection, serie_id, after)?
+            };
+            diesel::update(special_chapters::table.find(id))
+                .set((
+                    special_chapters::title.eq(title),
+                    special_chapters::after_number.eq(after),
+                    special_chapters::position.eq(position),
+                ))
+                .execute(connection)?;
+            stored(connection, id)
+        })
+    };
+    let follow = async move |state: AppState, updated: ChapterDto| {
+        tracing::info!("{} changed special chapter {id} of serie {serie_id}", caller.log_name());
+        state.hub.notify(
+            readers(serie_id, Permission::ReadChapters),
+            Notification::ChapterUpdated(updated),
+        );
+        serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+    };
+    state.change(work, follow).await
+}
+
+/// [`find`], for a special chapter alone.
+async fn find_special(state: &AppState, caller: &Caller, id: i64) -> ApiResult<Chapter> {
+    if !is_special(id) {
+        return Err(ApiError::not_found(ErrorCode::ChapterDoesNotExist));
+    }
+    find(state, caller, id).await
+}
+
+/// The chapter just written, as told.
+fn stored(connection: &mut SqliteConnection, id: i64) -> ApiResult<ChapterDto> {
+    find_chapter(connection, Visibility::Everything, true, id)?
+        .map(Chapter::into_dto)
+        .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
+}
+
+/// A serie changes with its newest chapter, unless it did since.
+fn serie_got_chapter(connection: &mut SqliteConnection, serie_id: i64, creation: DateTime<Utc>) -> QueryResult<()> {
+    connection.immediate_transaction(|connection| {
+        let modified: DateTime<Utc> = series::table
+            .find(serie_id)
+            .select(series::last_modification)
+            .first(connection)?;
+        if creation > modified {
+            diesel::update(series::table.find(serie_id))
+                .set(series::last_modification.eq(creation))
+                .execute(connection)?;
+        }
+        Ok(())
+    })
 }
 
 /// A picture of a serie.
@@ -488,15 +692,15 @@ pub(crate) async fn set_image(
 
 /// Writes the archive beside the file of the chapter, before a connection is taken to put it in place: as large as they
 /// are, a few at once would leave the other requests without one.
-async fn stage(serie: &HeldSerie, number: u32, format: ArchiveFormat, archive: Bytes) -> ApiResult<Staged> {
+async fn stage(serie: &HeldSerie, file: ChapterFile, format: ArchiveFormat, archive: Bytes) -> ApiResult<Staged> {
     serie
-        .stage_chapter(i64::from(number), format, archive)
+        .stage_chapter(file, format, archive)
         .await
-        .map_err(|error| unstored(serie.serie_id(), number, error))
+        .map_err(|error| unstored(serie.serie_id(), file, error))
 }
 
-fn unstored(serie_id: i64, number: u32, error: std::io::Error) -> ApiError {
-    tracing::error!(serie = serie_id, number, %error, "writing the chapter failed");
+fn unstored(serie_id: i64, file: ChapterFile, error: std::io::Error) -> ApiError {
+    tracing::error!(serie = serie_id, chapter = %file, %error, "writing the chapter failed");
     ApiError::internal()
 }
 

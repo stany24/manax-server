@@ -85,13 +85,13 @@ async fn read_for(
     record_for(&state, &caller, id, create).await
 }
 
-/// Finishes every chapter of the serie numbered before this one. Finished ones keep the date they were read on.
+/// Finishes every chapter of the serie before this one, special ones included. Finished ones keep the date they were read on.
 #[utoipa::path(
     post,
     path = "/api/me/reads/before/{id}",
     operation_id = "reads_read_previous",
     tag = "reads",
-    description = "Finishes every chapter of the serie numbered before this one. Finished ones keep the date they were read on.",
+    description = "Finishes every chapter of the serie before this one, special ones included. Finished ones keep the date they were read on.",
     params(("id" = i64, Path)),
     responses((status = 200)),
     security(("bearer" = [])),
@@ -143,9 +143,10 @@ async fn continue_reading(
     .clamp(1, MAX_CONTINUE_READING) as usize;
     let visibility = caller.visibility;
     let user_id = caller.user_id();
+    let specials = state.features.specials();
     let items = state
         .db
-        .run(move |connection| continue_reading_of(connection, visibility, user_id, count))
+        .run(move |connection| continue_reading_of(connection, visibility, specials, user_id, count))
         .await?;
     Ok(Json(items))
 }
@@ -165,9 +166,10 @@ async fn progress(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
     caller.allow_action(&state.features, Action::ReadProgress)?;
     let visibility = caller.visibility;
     let user_id = caller.user_id();
+    let specials = state.features.specials();
     let items = state
         .db
-        .run(move |connection| progress_of(connection, visibility, user_id, None))
+        .run(move |connection| progress_of(connection, visibility, specials, user_id, None))
         .await?;
     Ok(Json(items))
 }

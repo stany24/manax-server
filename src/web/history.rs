@@ -120,7 +120,7 @@ async fn rows(state: &AppState, access: Access, lang: Lang, span: Span) -> Resul
                 serie_id: entry.chapter.serie_id,
                 chapter_id: entry.chapter.id,
                 title,
-                number: entry.chapter.number,
+                number: entry.chapter.number.unwrap_or_default(),
                 date: entry.date,
                 day: lang.date(entry.date),
                 starts_day: above.replace(day) != Some(day),

@@ -844,20 +844,35 @@ async fn series_feed(
     ))
 }
 
+/// The number of the chapter with its title, or the title alone of a special one.
+fn chapter_name(chapter: &Listed) -> String {
+    let title = chapter.title.as_deref().filter(|title| !title.trim().is_empty());
+    match (chapter.place.filter(|_| !chapter.special), title) {
+        (Some(number), Some(title)) => format!("Chapter {number}: {title}"),
+        (Some(number), None) => format!("Chapter {number}"),
+        (None, title) => title.unwrap_or("Special").to_owned(),
+    }
+}
+
 fn chapter_entry(chapter: Listed) -> opds::Element {
+    let name = chapter_name(&chapter);
     let Listed {
         id,
         serie_id,
-        number,
-        title,
+        place,
+        special,
+        title: _,
         pages,
         creation,
         last_modification,
     } = chapter;
-    let name = match title.as_deref().filter(|title| !title.trim().is_empty()) {
-        Some(title) => format!("Chapter {number}: {title}"),
-        None => format!("Chapter {number}"),
-    };
+    let mut children = vec![opds::published(creation)];
+    let place = place.map(|place| place as u32);
+    if special {
+        children.push(opds::special(place));
+    } else if let Some(number) = place {
+        children.push(opds::number(number));
+    }
     opds::entry(
         urn("chapter", id),
         &name,
@@ -882,7 +897,7 @@ fn chapter_entry(chapter: Listed) -> opds::Element {
             ),
         ],
     )
-    .children([opds::published(creation), opds::number(number as u32)])
+    .children(children)
 }
 
 #[utoipa::path(
@@ -890,7 +905,7 @@ fn chapter_entry(chapter: Listed) -> opds::Element {
     path = "/opds/v1.2/series/{id}",
     operation_id = "opds_serie_chapters",
     tag = "opds",
-    description = "The chapters of the serie, by number, one page at a time. 404 for a serie hidden from the caller. Its tags are named only to a caller who may read tags, its people only to one who may read persons.",
+    description = "The chapters of the serie, special ones in their place, one page at a time. 404 for a serie hidden from the caller. Its tags are named only to a caller who may read tags, its people only to one who may read persons.",
     params(("id" = i64, Path)),
     responses((status = 200)),
     security(("basic" = [])),
@@ -973,7 +988,11 @@ async fn chapter_feed(State(state): State<AppState>, caller: Caller, Path(id): P
         .run(move |connection| access.listed_chapter(connection, id).map_err(ApiError::from))
         .await?
         .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
-    let (serie_id, number) = (chapter.serie_id, chapter.number);
+    let serie_id = chapter.serie_id;
+    let title = match chapter.place {
+        Some(number) if !chapter.special => format!("Chapter {number}"),
+        _ => chapter_name(&chapter),
+    };
     let links = vec![
         opds::link("self", href(&format!("chapters/{id}")), ACQUISITION_TYPE),
         opds::link("start", href("catalog"), NAVIGATION_TYPE),
@@ -983,7 +1002,7 @@ async fn chapter_feed(State(state): State<AppState>, caller: Caller, Path(id): P
         ACQUISITION_TYPE,
         opds::Feed {
             id: urn("chapter", id),
-            title: &format!("Chapter {number}"),
+            title: &title,
             updated: Utc::now(),
             links,
             entries: vec![chapter_entry(chapter)],
@@ -1022,9 +1041,15 @@ async fn archive(
         .db
         .run(move |connection| access.chapter(connection, id).map_err(ApiError::from))
         .await?
-        .and_then(|chapter| Some((chapter.serie_title?, chapter.number)));
-    if let Some((title, number)) = named {
-        let name = format!("{} - {number}.cbz", file_safe(&title));
+        .and_then(|chapter| {
+            let name = match chapter.number {
+                Some(number) => number.to_string(),
+                None => file_safe(chapter.title.as_deref().unwrap_or("Special")),
+            };
+            Some((chapter.serie_title?, name))
+        });
+    if let Some((title, chapter)) = named {
+        let name = format!("{} - {chapter}.cbz", file_safe(&title));
         let ascii: String = name
             .chars()
             .map(|c| if c.is_ascii() && c != '"' && c != '\\' { c } else { '_' })

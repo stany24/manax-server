@@ -77,6 +77,8 @@ pub struct ReadContext {
     pub visibility: Visibility,
     /// Whether the `Persons` feature is on; off, series have no credits.
     pub credits: bool,
+    /// Whether the `SpecialChapters` feature is on; off, special chapters are not counted.
+    pub specials: bool,
 }
 
 impl ReadContext {
@@ -84,6 +86,7 @@ impl ReadContext {
         Self {
             visibility,
             credits: features.is_enabled(FeatureType::Persons),
+            specials: features.specials(),
         }
     }
 }

@@ -28,6 +28,7 @@ mod serie_links;
 mod series;
 mod settings;
 mod source_plugins;
+mod special_chapters;
 mod stats;
 mod tags;
 mod uploads;

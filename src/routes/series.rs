@@ -18,7 +18,7 @@ use super::{serie_edit, serie_search};
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
-use crate::schema::{chapters, reads, series};
+use crate::schema::{chapters, every_chapter, every_read, series};
 use crate::serie::{MAX_LOOKUP, is_visible, latest_chapters, load_series};
 use crate::state::AppState;
 use crate::storage::serie_files;
@@ -164,6 +164,7 @@ async fn lookup(
 )]
 async fn chapter_ids(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadChapters)?;
+    let specials = state.features.specials();
     let visibility = caller.visibility;
     let ids = state
         .db
@@ -171,10 +172,11 @@ async fn chapter_ids(State(state): State<AppState>, caller: Caller, Path(id): Pa
             if !is_visible(connection, visibility, id)? {
                 return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
             }
-            Ok(chapters::table
-                .filter(chapters::serie_id.eq(id))
-                .order(chapters::number)
-                .select(chapters::id)
+            Ok(every_chapter::table
+                .filter(every_chapter::serie_id.eq(id))
+                .filter(every_chapter::special.le(specials))
+                .order((every_chapter::place, every_chapter::position))
+                .select(every_chapter::id)
                 .load(connection)?)
         })
         .await?;
@@ -228,6 +230,7 @@ async fn chapter_numbers(
 )]
 async fn reads(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<Vec<ReadDto>>> {
     caller.require(Permission::ReadChapterRead)?;
+    let specials = state.features.specials();
     let visibility = caller.visibility;
     let user_id = caller.user_id();
     let reads = state
@@ -236,12 +239,12 @@ async fn reads(State(state): State<AppState>, caller: Caller, Path(id): Path<i64
             if !is_visible(connection, visibility, id)? {
                 return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
             }
-            Ok(reads::table
-                .inner_join(chapters::table)
-                .filter(chapters::serie_id.eq(id))
-                .filter(reads::user_id.eq(user_id))
-                .order(chapters::number)
-                .select((reads::chapter_id, reads::page, reads::date))
+            Ok(every_read::table
+                .filter(every_read::serie_id.eq(id))
+                .filter(every_read::user_id.eq(user_id))
+                .filter(every_read::special.le(specials))
+                .order((every_read::place, every_read::position))
+                .select((every_read::chapter_id, every_read::page, every_read::date))
                 .load(connection)?)
         })
         .await?;

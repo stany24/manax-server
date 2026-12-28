@@ -1,5 +1,5 @@
-//! Serie folders: `{save point}/{serie id}/` holds `poster`, `banner` (no extension) and `{chapter number}.{archive
-//! extension}` (`.cbz`), whose pages are `{index}.{image extension}`.
+//! Serie folders: `{save point}/{serie id}/` holds `poster`, `banner` (no extension) and its chapters, `{chapter
+//! number}.{archive extension}` (`.cbz`) or `special-{chapter id}.{archive extension}` ([`ChapterFile`]), whose pages are `{index}.{image extension}`.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -30,9 +30,39 @@ pub fn banner(save_point: &str, serie_id: i64) -> PathBuf {
     serie_folder(save_point, serie_id).join("banner")
 }
 
+/// The file of a chapter in its serie folder, without its extension. Displayed as its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChapterFile {
+    /// By its number.
+    Numbered(i64),
+    /// By its id: its place may change, and its title is no file name.
+    Special(i64),
+}
+
+const SPECIAL_PREFIX: &str = "special-";
+
+impl ChapterFile {
+    /// The chapter a file is of, by its name up to the extension; `None` for a file of something else.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.strip_prefix(SPECIAL_PREFIX) {
+            Some(id) => id.parse().ok().map(Self::Special),
+            None => name.parse().ok().map(Self::Numbered),
+        }
+    }
+}
+
+impl std::fmt::Display for ChapterFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Numbered(number) => write!(f, "{number}"),
+            Self::Special(id) => write!(f, "{SPECIAL_PREFIX}{id}"),
+        }
+    }
+}
+
 /// The extension comes from the archive format of the settings.
-pub fn chapter(save_point: &str, serie_id: i64, number: i64, format: ArchiveFormat) -> PathBuf {
-    serie_folder(save_point, serie_id).join(format!("{number}.{}", format.extension()))
+pub fn chapter(save_point: &str, serie_id: i64, file: ChapterFile, format: ArchiveFormat) -> PathBuf {
+    serie_folder(save_point, serie_id).join(format!("{file}.{}", format.extension()))
 }
 
 /// The name of a page inside its chapter archive, numbered from 0, which gives its image format to whoever serves it.
@@ -598,9 +628,18 @@ mod tests {
     }
 
     #[test]
+    fn a_chapter_file_is_known_by_its_name() {
+        for file in [ChapterFile::Numbered(12), ChapterFile::Special(1 << 30)] {
+            assert_eq!(ChapterFile::parse(&file.to_string()), Some(file));
+        }
+        assert_eq!(ChapterFile::parse("poster"), None);
+        assert_eq!(ChapterFile::parse("special-"), None);
+    }
+
+    #[test]
     fn paths_take_their_extension_from_the_settings() {
         assert_eq!(
-            chapter("/save", 3, 12, ArchiveFormat::Cbz),
+            chapter("/save", 3, ChapterFile::Numbered(12), ArchiveFormat::Cbz),
             Path::new("/save").join("3").join("12.cbz")
         );
         assert_eq!(chapter_page(4, ImageFormat::Webp), "4.webp");

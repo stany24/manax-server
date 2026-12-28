@@ -7,17 +7,20 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
-use manax_library::dto::chapter::{ChapterDto, ChapterTitleDto, MAX_CHAPTER_TITLES, PageSizeDto};
+use manax_library::dto::chapter::{
+    ChapterDto, ChapterTitleDto, MAX_CHAPTER_TITLES, PageSizeDto, SpecialChapterUpdateDto,
+};
+use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files::{self, PageError};
 use crate::rate_limit::PagesPermit;
-use crate::schema::{chapters, save_points, series};
-use crate::serie::{Chapter, MAX_LOOKUP, content};
+use crate::schema::every_chapter;
+use crate::serie::{Chapter, MAX_LOOKUP, content, find_chapter};
 use crate::state::AppState;
-use crate::storage::serie_files::SerieLocation;
+use crate::storage::serie_files;
 use crate::visibility::visible_serie_ids;
 
 pub fn routes() -> Router<AppState> {
@@ -25,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/chapters", get(list))
         .route("/api/chapters/lookup", post(lookup))
         .route("/api/chapters/titles", put(set_titles))
+        .route("/api/chapters/specials/{id}", put(update_special))
         .route("/api/chapters/{id}", get(one).delete(delete))
         .route("/api/chapters/{id}/archive", get(archive))
         .route("/api/chapters/{id}/page-sizes", get(page_sizes))
@@ -43,14 +47,15 @@ pub fn routes() -> Router<AppState> {
 )]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadChapters)?;
-    let visibility = caller.visibility;
+    let (visibility, specials) = (caller.visibility, state.features.specials());
     let ids = state
         .db
         .run(move |connection| -> ApiResult<Vec<i64>> {
-            Ok(chapters::table
-                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                .order(chapters::id)
-                .select(chapters::id)
+            Ok(every_chapter::table
+                .filter(every_chapter::special.le(specials))
+                .filter(every_chapter::serie_id.eq_any(visible_serie_ids(visibility)))
+                .order(every_chapter::id)
+                .select(every_chapter::id)
                 .load(connection)?)
         })
         .await?;
@@ -69,16 +74,11 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 )]
 async fn one(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<ChapterDto>> {
     caller.require(Permission::ReadChapters)?;
-    let visibility = caller.visibility;
+    let (visibility, specials) = (caller.visibility, state.features.specials());
     let chapter = state
         .db
         .run(move |connection| -> ApiResult<Chapter> {
-            chapters::table
-                .find(id)
-                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select(Chapter::as_select())
-                .first(connection)
-                .optional()?
+            find_chapter(connection, visibility, specials, id)?
                 .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
         })
         .await?;
@@ -105,13 +105,14 @@ async fn lookup(
     if ids.len() > MAX_LOOKUP {
         return Err(ApiError::bad_request(ErrorCode::TooManyChaptersRequested));
     }
-    let visibility = caller.visibility;
+    let (visibility, specials) = (caller.visibility, state.features.specials());
     let chapters: Vec<Chapter> = state
         .db
         .run(move |connection| {
-            chapters::table
-                .filter(chapters::id.eq_any(&ids))
-                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+            every_chapter::table
+                .filter(every_chapter::id.eq_any(ids))
+                .filter(every_chapter::special.le(specials))
+                .filter(every_chapter::serie_id.eq_any(visible_serie_ids(visibility)))
                 .select(Chapter::as_select())
                 .load(connection)
                 .map_err(ApiError::from)
@@ -121,13 +122,13 @@ async fn lookup(
 }
 
 /// A missing or blank title removes the one there. The files and the dates stay as they are. Unknown and hidden ids are
-/// left out.
+/// left out, and so are special chapters.
 #[utoipa::path(
     put,
     path = "/api/chapters/titles",
     operation_id = "chapters_set_titles",
     tag = "chapters",
-    description = "At most 100 chapters, else 400 `TooManyChaptersRequested`. A missing or blank title removes the one there. The files and the dates stay as they are. Unknown and hidden ids are left out.",
+    description = "At most 100 chapters, else 400 `TooManyChaptersRequested`. A missing or blank title removes the one there. The files and the dates stay as they are. Unknown and hidden ids are left out, and so are special chapters.",
     request_body = Vec<ChapterTitleDto>,
     responses((status = 204)),
     security(("bearer" = [])),
@@ -146,21 +147,43 @@ async fn set_titles(
 }
 
 async fn chapter_file(state: &AppState, caller: &Caller, id: i64) -> ApiResult<PathBuf> {
-    let visibility = caller.visibility;
-    let (save_point, serie_id, number) = state
+    let (visibility, specials) = (caller.visibility, state.features.specials());
+    let (serie, file) = state
         .db
-        .run(move |connection| -> ApiResult<(String, i64, i64)> {
-            chapters::table
-                .inner_join(series::table.inner_join(save_points::table))
-                .filter(chapters::id.eq(id))
-                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select((save_points::path, series::id, chapters::number))
-                .first(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
+        .run(move |connection| -> ApiResult<_> {
+            let chapter = find_chapter(connection, visibility, specials, id)?
+                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
+            Ok((
+                serie_files::locate(connection, visibility, chapter.serie_id)?,
+                chapter.file(),
+            ))
         })
         .await?;
-    Ok(SerieLocation::new(save_point, serie_id).chapter(number, state.settings.current().archive_format))
+    Ok(serie.chapter(file, state.settings.current().archive_format))
+}
+
+/// Changes the title and the place of a special chapter. One that moves goes after those already there.
+#[utoipa::path(
+    put,
+    path = "/api/chapters/specials/{id}",
+    operation_id = "chapters_update_special",
+    tag = "chapters",
+    description = "Changes the title and the place of a special chapter. One that moves goes after those already there. 400 `InvalidChapterData` for a blank title, 403 `FeatureDisabled` without the `SpecialChapters` feature.",
+    params(("id" = i64, Path)),
+    request_body = SpecialChapterUpdateDto,
+    responses((status = 204)),
+    security(("bearer" = [])),
+)]
+async fn update_special(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    Json(update): Json<SpecialChapterUpdateDto>,
+) -> ApiResult<StatusCode> {
+    caller.require(Permission::UploadChapter)?;
+    state.features.require(FeatureType::SpecialChapters)?;
+    content::update_special(&state, &caller, id, update).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn page_error(chapter: i64, error: PageError) -> ApiError {

@@ -78,7 +78,7 @@ impl WebUser {
 
     /// What they get of the data.
     pub fn access(&self, state: &AppState) -> Access {
-        Access::of(self.caller.clone(), state)
+        Access::of(self.caller.clone(), state).without_specials()
     }
 }
 

@@ -47,7 +47,7 @@ pub async fn reader(State(state): State<AppState>, visit: Visit, Path(id): Path<
         .run(move |connection| access.chapter(connection, id).map_err(ApiError::from))
         .await?
         .ok_or(WebError(StatusCode::NOT_FOUND))?;
-    let place = format!("{} {}", lang.t("Chapter"), chapter.number);
+    let place = format!("{} {}", lang.t("Chapter"), chapter.number.unwrap_or_default());
     let heading = match &chapter.serie_title {
         Some(serie) => format!("{serie} · {place}"),
         None => place,

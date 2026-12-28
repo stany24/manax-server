@@ -255,6 +255,84 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    special_chapters (id) {
+        id -> BigInt,
+        serie_id -> BigInt,
+        uploader_id -> Nullable<BigInt>,
+        after_number -> Nullable<BigInt>,
+        position -> BigInt,
+        title -> Text,
+        number_of_pages -> BigInt,
+        min_page_width -> BigInt,
+        creation -> TimestamptzSqlite,
+        last_modification -> TimestamptzSqlite,
+    }
+}
+
+diesel::table! {
+    special_reads (chapter_id, user_id) {
+        chapter_id -> BigInt,
+        user_id -> BigInt,
+        page -> BigInt,
+        date -> TimestamptzSqlite,
+    }
+}
+
+diesel::table! {
+    special_history (chapter_id, user_id) {
+        chapter_id -> BigInt,
+        user_id -> BigInt,
+        date -> TimestamptzSqlite,
+        seconds -> BigInt,
+        listed -> Bool,
+    }
+}
+
+// Views over the chapters of both kinds: only read. `special` is compared with whether they are wanted
+// (`every_chapter::special.le(specials)`).
+diesel::table! {
+    every_chapter (id) {
+        id -> BigInt,
+        serie_id -> BigInt,
+        place -> Nullable<BigInt>,
+        position -> Nullable<BigInt>,
+        title -> Nullable<Text>,
+        number_of_pages -> BigInt,
+        creation -> TimestamptzSqlite,
+        last_modification -> TimestamptzSqlite,
+        special -> Bool,
+    }
+}
+
+diesel::table! {
+    every_read (chapter_id, user_id) {
+        chapter_id -> BigInt,
+        user_id -> BigInt,
+        page -> BigInt,
+        date -> TimestamptzSqlite,
+        serie_id -> BigInt,
+        place -> Nullable<BigInt>,
+        position -> Nullable<BigInt>,
+        number_of_pages -> BigInt,
+        special -> Bool,
+    }
+}
+
+diesel::table! {
+    every_history (chapter_id, user_id) {
+        chapter_id -> BigInt,
+        user_id -> BigInt,
+        date -> TimestamptzSqlite,
+        seconds -> BigInt,
+        listed -> Bool,
+        serie_id -> BigInt,
+        place -> Nullable<BigInt>,
+        position -> Nullable<BigInt>,
+        special -> Bool,
+    }
+}
+
 diesel::joinable!(serie_sources -> source_plugins (source_plugin_id));
 diesel::joinable!(serie_sources -> series (serie_id));
 diesel::joinable!(user_categories -> users (user_id));
@@ -351,6 +429,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     automatic_chapter_issues,
     automatic_serie_issues,
     chapters,
+    every_chapter,
+    every_history,
+    every_read,
     libraries,
     login_attempts,
     person_roles,
@@ -371,6 +452,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     sessions,
     similar_series,
     source_plugins,
+    special_chapters,
+    special_history,
+    special_reads,
     tags,
     user_permissions,
     user_categories,

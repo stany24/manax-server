@@ -106,8 +106,11 @@ fn unread() -> ApiError {
     ApiError::bad_request(ErrorCode::InvalidRequest)
 }
 
+fn parse_date(text: &str) -> ApiResult<DateTime<Utc>> {
+    date::parse(text).map_err(|_| unread())
+}
+
 async fn read_chapter(form: Multipart) -> ApiResult<(NewChapterDto, Bytes)> {
-    let parse_date = |text: &str| -> ApiResult<DateTime<Utc>> { date::parse(text).map_err(|_| unread()) };
     let (fields, file) = read_archive(form).await?;
     let mut chapter = NewChapterDto::default();
     let (mut serie_id, mut number) = (None, None);
@@ -135,6 +138,8 @@ async fn read_special(form: Multipart) -> ApiResult<(NewSpecialChapterDto, Bytes
             "serieid" => serie_id = Some(value.parse().map_err(|_| unread())?),
             "after" => chapter.after = Some(value.parse().map_err(|_| unread())?),
             "title" => chapter.title = value,
+            "creation" => chapter.creation = Some(parse_date(&value)?),
+            "lastmodification" => chapter.last_modification = Some(parse_date(&value)?),
             _ => {}
         }
     }
@@ -231,7 +236,7 @@ async fn replace_chapter(
     path = "/api/chapters/specials",
     operation_id = "uploads_upload_special",
     tag = "uploads",
-    description = "A form: the cbz as `file`, `SerieId`, `Title`, and `After`, the number of the chapter it comes after (none before the first one). It goes after the special chapters already there. 400 `InvalidChapterData` for a blank title or pages that do not match the server settings, 403 `FeatureDisabled` without the `SpecialChapters` feature.",
+    description = "A form: the cbz as `file`, `SerieId`, `Title`, and optionally `After`, the number of the chapter it comes after (none before the first one), `Creation` and `LastModification`. It goes after the special chapters already there. 400 `InvalidChapterData` for a blank title or pages that do not match the server settings, 403 `FeatureDisabled` without the `SpecialChapters` feature.",
     request_body(content = Vec<u8>, content_type = "multipart/form-data"),
     responses((status = 201)),
     security(("bearer" = [])),

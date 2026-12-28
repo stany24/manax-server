@@ -448,3 +448,50 @@ async fn the_catalog_lists_special_chapters_in_their_place() {
     let archive = get(format!("/opds/v1.2/chapters/{bonus}/archive")).await;
     assert!(archive.header("content-disposition").contains("Serie - Bonus.cbz"));
 }
+
+#[tokio::test]
+async fn a_special_chapter_keeps_the_dates_it_had_elsewhere() {
+    use manax_server::schema::series;
+
+    let serie = Serie::new().await;
+    let (id, modified) = (serie.id, "2022-01-01T00:00:00+00:00");
+    let date = modified.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    serie
+        .server
+        .db
+        .run(move |c| {
+            diesel::update(series::table.find(id))
+                .set(series::last_modification.eq(date))
+                .execute(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+    let fields = [
+        ("SerieId", id.to_string()),
+        ("After", "1".to_owned()),
+        ("Title", "Bonus".to_owned()),
+        ("Creation", "2020-01-02T03:04:05Z".to_owned()),
+        ("LastModification", "2021-01-02T03:04:05Z".to_owned()),
+    ];
+    let added = post_chapter(&serie.server, "/api/chapters/specials", &serie.token, &fields, 3).await;
+    assert_eq!(added.status, StatusCode::CREATED);
+
+    let special = serie.chapter(serie.order().await[1]).await;
+    assert_eq!(special.creation.to_rfc3339(), "2020-01-02T03:04:05+00:00");
+    assert_eq!(special.last_modification.to_rfc3339(), "2021-01-02T03:04:05+00:00");
+    // The serie, modified since, is left alone.
+    let after: chrono::DateTime<chrono::Utc> = serie
+        .server
+        .db
+        .run(move |c| {
+            series::table
+                .find(id)
+                .select(series::last_modification)
+                .first(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+    assert_eq!(after, date);
+}

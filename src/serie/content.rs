@@ -432,6 +432,8 @@ pub(crate) async fn add_special(
         let after = chapter.after.map(i64::from);
         let (pages, width) = (checked.pages as i64, checked.min_page_width);
         let now = Utc::now();
+        let creation = not_later(chapter.creation, now).unwrap_or(now);
+        let last_modification = not_later(chapter.last_modification, now).unwrap_or(now);
         // Its id names its file, so its row comes first; removed if the file cannot be written.
         let (serie, id) = state
             .db
@@ -448,8 +450,8 @@ pub(crate) async fn add_special(
                             special_chapters::title.eq(title),
                             special_chapters::number_of_pages.eq(pages),
                             special_chapters::min_page_width.eq(i64::from(width)),
-                            special_chapters::creation.eq(now),
-                            special_chapters::last_modification.eq(now),
+                            special_chapters::creation.eq(creation),
+                            special_chapters::last_modification.eq(last_modification),
                         ))
                         .returning(special_chapters::id)
                         .get_result(connection)
@@ -468,7 +470,7 @@ pub(crate) async fn add_special(
                     diesel::delete(special_chapters::table.find(id)).execute(connection)?;
                     return Err(error);
                 }
-                serie_got_chapter(connection, serie_id, now)?;
+                serie_got_chapter(connection, serie_id, creation)?;
                 stored(connection, id)
             })
             .await?;

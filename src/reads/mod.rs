@@ -150,7 +150,14 @@ fn pages_reached(connection: &mut SqliteConnection, user_id: i64, series: &[i64]
 /// `mark` it also enters the history, with its `seconds`, finished chapter or not. 403 without `WriteChapterRead`.
 pub(crate) async fn record(state: &AppState, caller: &Caller, create: ReadCreateDto) -> ApiResult<()> {
     let (visibility, user_id) = writer(caller)?;
-    save(state, visibility, user_id, create, false).await
+    save(state, visibility, user_id, create, Source::Api).await
+}
+
+/// [`record`] for a report of the web reader, which sends the first page of a chapter it does not finish only when the
+/// chapter is left there: nothing is recorded then, no history either, and the read the chapter had is removed.
+pub(crate) async fn record_from_reader(state: &AppState, caller: &Caller, create: ReadCreateDto) -> ApiResult<()> {
+    let (visibility, user_id) = writer(caller)?;
+    save(state, visibility, user_id, create, Source::WebReader).await
 }
 
 /// Records what another user read elsewhere, for a migration: a read as far or further is left alone, and so is the
@@ -162,7 +169,15 @@ pub(crate) async fn record_for(
     create: ReadCreateDto,
 ) -> ApiResult<()> {
     caller.require_owner(state).await?;
-    save(state, caller.visibility, user_id, create, true).await
+    save(state, caller.visibility, user_id, create, Source::Migration).await
+}
+
+/// Where a read to record comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Api,
+    WebReader,
+    Migration,
 }
 
 async fn save(
@@ -170,39 +185,44 @@ async fn save(
     visibility: Visibility,
     user_id: i64,
     create: ReadCreateDto,
-    imported: bool,
+    source: Source,
 ) -> ApiResult<()> {
+    let imported = source == Source::Migration;
     let specials = state.features.specials();
     state
         .change(
             move |connection| {
-                connection.immediate_transaction(|connection| -> ApiResult<Option<ReadDto>> {
+                connection.immediate_transaction(|connection| -> ApiResult<Option<Notification>> {
                     let pages = visible_chapter(connection, visibility, specials, create.chapter_id)?.pages;
                     if imported && users::table.find(user_id).count().get_result::<i64>(connection)? == 0 {
                         return Err(ApiError::not_found(ErrorCode::UserDoesNotExist));
                     }
                     let existing = page_reached(connection, user_id, create.chapter_id)?;
+                    let finished = existing.is_some_and(|page| is_finished(page, pages));
+                    if source == Source::WebReader && create.page == 0 && !finished && !is_finished(0, pages) {
+                        let removed = remove(connection, user_id, create.chapter_id)?;
+                        return Ok(removed.then_some(Notification::ReadDeleted(create.chapter_id)));
+                    }
                     let now = Utc::now();
                     let date = create.date.filter(|date| *date < now).unwrap_or(now);
                     if !create.mark && !imported {
                         history::record(connection, user_id, create.chapter_id, date, create.seconds)?;
                     }
                     // A finished chapter stays finished, with the date it was read on, until it is marked as unread.
-                    if existing.is_some_and(|page| is_finished(page, pages)) {
+                    if finished {
                         return Ok(None);
                     }
                     let page = create.page.min(last_page(pages));
                     if imported && existing.is_some_and(|existing| existing >= page) {
                         return Ok(None);
                     }
-                    store(connection, user_id, create.chapter_id, page, date).map(Some)
+                    let read = store(connection, user_id, create.chapter_id, page, date)?;
+                    Ok(Some(Notification::ReadCreated(read)))
                 })
             },
-            async move |state, read| {
-                if let Some(read) = read {
-                    state
-                        .hub
-                        .notify(Audience::User(user_id), Notification::ReadCreated(read));
+            async move |state, event| {
+                if let Some(event) = event {
+                    state.hub.notify(Audience::User(user_id), event);
                 }
             },
         )

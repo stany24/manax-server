@@ -25,7 +25,7 @@ use crate::access::OpenChapter;
 use crate::error::ApiError;
 use crate::query;
 use crate::rate_limit::PagesPermit;
-use crate::reads::{forget, record, record_before};
+use crate::reads::{forget, record, record_before, record_from_reader};
 use crate::routes::chapters::{serve_page, sizes_of};
 use crate::state::AppState;
 use crate::web::dropdown::{Choice, Dropdown};
@@ -127,7 +127,8 @@ pub async fn page(
 const MAX_REPORT: usize = 256;
 
 /// `POST /web/chapters/{id}/progress`: the page reached and the seconds read since the last report, as
-/// `POST api/me/reads` takes them. A form, so that `sendBeacon` can send it as the page closes.
+/// `POST api/me/reads` takes them, but for the first page: the script sends it for a chapter it leaves there, which is
+/// not started ([`record_from_reader`]). A form, so that `sendBeacon` can send it as the page closes.
 pub async fn progress(
     State(state): State<AppState>,
     user: WebUser,
@@ -154,7 +155,7 @@ pub async fn progress(
         seconds,
         mark: false,
     };
-    record(&state, &user.caller, create).await?;
+    record_from_reader(&state, &user.caller, create).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

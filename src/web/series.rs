@@ -11,7 +11,7 @@ use manax_library::dto::volume::volume_range;
 
 use super::batch::Actions;
 use super::lang::Lang;
-use super::list::{Filters, Found, ListPart, Listing, Place, Results, by_name};
+use super::list::{Filters, Found, ListPart, Listing, PAGE_SIZE, Place, Results, by_name};
 use super::live::{Live, Part};
 use super::session::WebUser;
 use super::visit::{Visit, part};
@@ -72,10 +72,11 @@ pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): Ra
     access.require(Permission::ReadSeries)?;
     let listing = Listing::parse(Place::Series, raw.as_deref());
     let alone = ListPart::of(&visit);
+    let pages = visit.pages(PAGE_SIZE);
     let (found, around) = state
         .db
         .run(move |connection| -> Result<_, ApiError> {
-            let found = Found::load(connection, &access, listing, None)?;
+            let found = Found::load(connection, &access, listing, None, pages)?;
             let around = match alone {
                 Some(_) => None,
                 None => Some((access.libraries(connection)?, Actions::load(&access, connection)?)),

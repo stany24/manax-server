@@ -11,7 +11,7 @@ use manax_library::dto::user_category::UserCategoryDto;
 
 use super::batch::Actions;
 use super::lang::Lang;
-use super::list::{Filters, Found, ListPart, Listing, Place, Results};
+use super::list::{Filters, Found, ListPart, Listing, PAGE_SIZE, Place, Results};
 use super::live::{Live, Part};
 use super::visit::{Visit, part};
 use super::{Tab, WebError};
@@ -45,6 +45,7 @@ pub async fn page(State(state): State<AppState>, visit: Visit, RawQuery(raw): Ra
     access.require(Permission::ReadMyCategories)?;
     let listing = Listing::parse(Place::Categories, raw.as_deref());
     let alone = ListPart::of(&visit);
+    let pages = visit.pages(PAGE_SIZE);
     let (tabs, found, actions) = state
         .db
         .run(move |connection| -> Result<_, ApiError> {
@@ -54,7 +55,7 @@ pub async fn page(State(state): State<AppState>, visit: Visit, RawQuery(raw): Ra
             let empty = shown.is_none_or(|category| category.serie_ids.is_empty());
             // The form asks for its results even when the category was emptied meanwhile.
             let found = if id.is_some() && (alone.is_some() || !empty) {
-                Some(Found::load(connection, &access, listing, id)?)
+                Some(Found::load(connection, &access, listing, id, pages)?)
             } else {
                 None
             };

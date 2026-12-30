@@ -33,6 +33,10 @@
   let reload = false;
   let wanted = false;
   let refreshing = false;
+  // The last refresh swapped in, null once something else was: the same answer again changes nothing.
+  let last = null;
+  // Whether a picture on screen may have changed, which the page does not tell.
+  let pictures = false;
 
   // The one serie an event is about, null for none told.
   function serieOf(event, payload) {
@@ -58,6 +62,11 @@
     });
   }
 
+  // Whether a picture of this serie is on screen.
+  function pictured(serie) {
+    return document.querySelector(`#content img[src^="/web/series/${serie}/"]`) !== null;
+  }
+
   function onMessage(message) {
     const event = EVENTS[message.type];
     if (!event) {
@@ -67,6 +76,9 @@
       reload = true;
       schedule();
     } else if (shows(event, message.payload)) {
+      if (event.topic === 'people' || (event.topic === 'images' && pictured(serieOf(event, message.payload)))) {
+        pictures = true;
+      }
       wanted = true;
       schedule();
     }
@@ -106,6 +118,12 @@
     refresh();
   }
 
+  // The cards of the list on screen, or of the home page's row: the server gives back as many, so that those of the
+  // pages loaded since stay.
+  function cardsShown() {
+    return document.querySelectorAll('#content .grid [data-serie], #content [data-row] [data-serie]').length;
+  }
+
   // The page's content, fetched again from the address on screen and swapped in place: no history entry, no scroll.
   function refresh() {
     wanted = false;
@@ -123,7 +141,7 @@
       .ajax('GET', location.pathname + location.search, {
         source: '#live',
         target: '#content',
-        headers: { 'X-Live': '1' },
+        headers: { 'X-Live': String(cardsShown()) },
       })
       .then(done, done);
   }
@@ -137,6 +155,20 @@
     const asked = detail.pathInfo && detail.pathInfo.requestPath;
     if (asked !== location.pathname + location.search || !SWAPPED.includes(detail.xhr.status)) {
       detail.shouldSwap = false;
+      return;
+    }
+    // An import sends events without end, most of them about series a filtered list does not show: it is left alone.
+    if (detail.serverResponse === last && !pictures) {
+      detail.shouldSwap = false;
+      return;
+    }
+    last = detail.serverResponse;
+    pictures = false;
+  });
+
+  document.body.addEventListener('htmx:afterSwap', (event) => {
+    if (!event.detail.requestConfig?.headers?.['X-Live']) {
+      last = null;
     }
   });
 
@@ -157,6 +189,7 @@
         failures = 0;
         // What was pushed while the connection was down is lost: see the page as it is now.
         if (connectedOnce) {
+          pictures = true;
           wanted = true;
           schedule(0);
         }

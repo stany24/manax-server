@@ -199,29 +199,29 @@ pub(crate) async fn add_chapter(
                 let creation = not_later(chapter.creation, now).unwrap_or(now);
                 let last_modification = not_later(chapter.last_modification, now).unwrap_or(now);
                 // Saved before the file is in place: the unique serie and number turn away a chapter uploaded twice before
-                // it can overwrite the file of the first.
-                let added = diesel::insert_into(chapters::table)
-                    .values((
-                        chapters::serie_id.eq(serie_id),
-                        chapters::uploader_id.eq(uploader_id),
-                        chapters::number.eq(i64::from(number)),
-                        chapters::title.eq(chapter.title),
-                        chapters::number_of_pages.eq(pages),
-                        chapters::min_page_width.eq(i64::from(width)),
-                        chapters::creation.eq(creation),
-                        chapters::last_modification.eq(last_modification),
-                    ))
-                    .returning(chapters::id)
-                    .get_result::<i64>(connection)
-                    .map_err(ApiError::taken(ErrorCode::ChapterAlreadyExists))?;
-                if let Err(error) = staged.commit() {
-                    let error = unstored(serie_id, file, error);
-                    diesel::delete(chapters::table.find(added)).execute(connection)?;
-                    return Err(error);
-                }
-                // A chapter dated elsewhere (a migration) leaves a serie modified since alone.
-                serie_got_chapter(connection, serie_id, creation)?;
-                stored(connection, added)
+                // it can overwrite the file of the first. Both or neither, even after a crash: the row counts once the file
+                // is there.
+                connection.immediate_transaction(|connection| -> ApiResult<ChapterDto> {
+                    let added = diesel::insert_into(chapters::table)
+                        .values((
+                            chapters::serie_id.eq(serie_id),
+                            chapters::uploader_id.eq(uploader_id),
+                            chapters::number.eq(i64::from(number)),
+                            chapters::title.eq(chapter.title),
+                            chapters::number_of_pages.eq(pages),
+                            chapters::min_page_width.eq(i64::from(width)),
+                            chapters::creation.eq(creation),
+                            chapters::last_modification.eq(last_modification),
+                        ))
+                        .returning(chapters::id)
+                        .get_result::<i64>(connection)
+                        .map_err(ApiError::taken(ErrorCode::ChapterAlreadyExists))?;
+                    // A chapter dated elsewhere (a migration) leaves a serie modified since alone.
+                    serie_got_chapter(connection, serie_id, creation)?;
+                    let added = stored(connection, added)?;
+                    staged.commit().map_err(|error| unstored(serie_id, file, error))?;
+                    Ok(added)
+                })
             })
             .await?;
         drop(serie);
@@ -437,14 +437,22 @@ pub(crate) async fn add_special(
         let now = Utc::now();
         let creation = not_later(chapter.creation, now).unwrap_or(now);
         let last_modification = not_later(chapter.last_modification, now).unwrap_or(now);
-        // Its id names its file, so its row comes first; removed if the file cannot be written.
-        let (serie, id) = state
+        let serie = state
             .db
-            .run(move |connection| -> ApiResult<_> {
-                let serie = held.locate(connection, Visibility::Everything)?;
-                let id: i64 = connection.immediate_transaction(|connection| -> QueryResult<i64> {
+            .run(move |connection| held.locate(connection, Visibility::Everything))
+            .await?;
+        let staged = serie.stage_new_special(archive).await.map_err(|error| {
+            tracing::error!(serie = serie_id, %error, "writing a special chapter failed");
+            ApiError::internal()
+        })?;
+        let location = SerieLocation::clone(&serie);
+        let added = state
+            .db
+            .run(move |connection| -> ApiResult<ChapterDto> {
+                // As for a numbered chapter, but for the name of the file, which is the id the row gets.
+                connection.immediate_transaction(|connection| -> ApiResult<ChapterDto> {
                     let position = next_position(connection, serie_id, after)?;
-                    diesel::insert_into(special_chapters::table)
+                    let id: i64 = diesel::insert_into(special_chapters::table)
                         .values((
                             special_chapters::serie_id.eq(serie_id),
                             special_chapters::uploader_id.eq(uploader_id),
@@ -457,29 +465,21 @@ pub(crate) async fn add_special(
                             special_chapters::last_modification.eq(last_modification),
                         ))
                         .returning(special_chapters::id)
-                        .get_result(connection)
-                })?;
-                Ok((serie, id))
-            })
-            .await?;
-        let file = ChapterFile::Special(id);
-        let staged = stage(&serie, file, format, archive).await;
-        let added = state
-            .db
-            .run(move |connection| -> ApiResult<ChapterDto> {
-                let committed =
-                    staged.and_then(|staged| staged.commit().map_err(|error| unstored(serie_id, file, error)));
-                if let Err(error) = committed {
-                    diesel::delete(special_chapters::table.find(id)).execute(connection)?;
-                    return Err(error);
-                }
-                serie_got_chapter(connection, serie_id, creation)?;
-                stored(connection, id)
+                        .get_result(connection)?;
+                    serie_got_chapter(connection, serie_id, creation)?;
+                    let added = stored(connection, id)?;
+                    let file = ChapterFile::Special(id);
+                    staged
+                        .commit_as(&location.chapter(file, format))
+                        .map_err(|error| unstored(serie_id, file, error))?;
+                    Ok(added)
+                })
             })
             .await?;
         drop(serie);
         tracing::info!(
-            "special chapter {id} of serie {serie_id} added ({pages} pages), uploaded by user {uploader_id}"
+            "special chapter {} of serie {serie_id} added ({pages} pages), uploaded by user {uploader_id}",
+            added.id
         );
         state.hub.notify(
             readers(serie_id, Permission::ReadChapters),
@@ -601,20 +601,18 @@ fn stored(connection: &mut SqliteConnection, id: i64) -> ApiResult<ChapterDto> {
         .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
 }
 
-/// A serie changes with its newest chapter, unless it did since.
+/// A serie changes with its newest chapter, unless it did since. In the transaction of the caller.
 fn serie_got_chapter(connection: &mut SqliteConnection, serie_id: i64, creation: DateTime<Utc>) -> QueryResult<()> {
-    connection.immediate_transaction(|connection| {
-        let modified: DateTime<Utc> = series::table
-            .find(serie_id)
-            .select(series::last_modification)
-            .first(connection)?;
-        if creation > modified {
-            diesel::update(series::table.find(serie_id))
-                .set(series::last_modification.eq(creation))
-                .execute(connection)?;
-        }
-        Ok(())
-    })
+    let modified: DateTime<Utc> = series::table
+        .find(serie_id)
+        .select(series::last_modification)
+        .first(connection)?;
+    if creation > modified {
+        diesel::update(series::table.find(serie_id))
+            .set(series::last_modification.eq(creation))
+            .execute(connection)?;
+    }
+    Ok(())
 }
 
 /// A picture of a serie.

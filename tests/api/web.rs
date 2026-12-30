@@ -981,12 +981,14 @@ async fn a_list_is_paged_and_each_page_comes_whole_or_as_a_fragment() {
     }
 
     // The form swaps the results alone, a link the content with its title, a restore the whole page.
-    let results = browser
-        .get_with(
-            "/web/series?q=serie+0",
-            &[("hx-request", "true"), ("hx-target", "results")],
-        )
-        .await;
+    let swap = [("hx-request", "true"), ("hx-target", "results")];
+    let untagged = browser.get_with("/web/series?q=serie+0", &swap).await.text();
+    assert!(
+        !untagged.contains("tag-count"),
+        "without tags the form has no button to tell"
+    );
+    server.add_tag("fun", &[]).await;
+    let results = browser.get_with("/web/series?q=serie+0", &swap).await;
     assert!(!results.text().contains("<h1") && titles(&results.text()).len() == 10);
     assert!(
         results.text().contains(r#"id="tag-count" hx-swap-oob="true""#),

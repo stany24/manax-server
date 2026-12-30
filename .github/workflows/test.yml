@@ -62,3 +62,7 @@ jobs:
       - name: Web UI script tests
         working-directory: manax-server
         run: node --test tests/js/*.test.mjs
+      # Chrome is on the runner; the server was built by the tests.
+      - name: Web UI browser tests
+        working-directory: manax-server
+        run: node --test --test-concurrency=2 tests/browser/*.test.mjs

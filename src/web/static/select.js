@@ -54,9 +54,14 @@ import { Selection, nextMark, scope } from './selection.js';
     draw();
   }
 
-  // The page's content, fetched again from the address on screen: covers and marks follow what was done.
+  // The page's content, fetched again from the address on screen: covers and marks follow what was done. Asked from
+  // `#live`, which adds no entry to the history.
   function refresh() {
-    window.htmx?.ajax('GET', location.pathname + location.search, { target: '#content' });
+    window.htmx?.ajax('GET', location.pathname + location.search, {
+      source: '#live',
+      target: '#content',
+      swap: 'innerHTML show:window:top',
+    });
   }
 
   // What the server did not change, or why it refused: texts of `root`.

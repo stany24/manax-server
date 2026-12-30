@@ -2287,6 +2287,8 @@ a.tag-card:hover {
 }
 
 .reader-stage.paged {
+  /* A swipe sideways turns the page: the browser would take it for Back too. */
+  touch-action: pan-y pinch-zoom;
   display: flex;
   align-items: center;
   justify-content: center;

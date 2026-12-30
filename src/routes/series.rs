@@ -14,7 +14,7 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::read::ReadDto;
 use manax_library::dto::serie::SerieDto;
 
-use super::{serie_edit, serie_search};
+use super::{narrowed, serie_edit, serie_search};
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
@@ -76,7 +76,10 @@ const MAX_LATEST: i64 = 10_000;
     operation_id = "series_latest_chapters",
     tag = "series",
     description = "The visible series that got a chapter last, the newest first, each with the number of that chapter.",
-    params(("count" = Option<i64>, Query, description = "How many series, 20 by default, 10000 at most")),
+    params(
+        ("count" = Option<i64>, Query, description = "How many series, 20 by default, 10000 at most"),
+        ("maxAgeRating" = Option<i64>, Query, description = "The value of an age rating: series rated above it are left out before the count, unrated ones stay. Ignored while the AgeRating feature is off."),
+    ),
     responses((status = 200, body = Vec<LatestChapterDto>)),
     security(("bearer" = [])),
 )]
@@ -94,7 +97,7 @@ async fn latest(
         None => 20,
     }
     .clamp(1, MAX_LATEST);
-    let visibility = caller.visibility;
+    let visibility = narrowed(&state, &caller, &query)?;
     let latest = state
         .db
         .run(move |connection| latest_chapters(connection, visibility, count).map_err(ApiError::from))

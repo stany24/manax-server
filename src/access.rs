@@ -49,6 +49,8 @@ pub struct Access {
     features: Arc<Features>,
     /// Whether special chapters are shown and counted.
     specials: bool,
+    /// The maximum age rating of the series listed, on the home page: not part of what the user may see.
+    listed_max: Option<i64>,
 }
 
 /// A serie as a picture and its title.
@@ -246,7 +248,22 @@ impl Access {
             caller,
             features: state.features.clone(),
             specials: state.features.specials(),
+            listed_max: None,
         }
+    }
+
+    /// The access of the home page: its lists of series leave out those rated above `max`, the maximum the user
+    /// picked, if they may read the age ratings. Libraries, tags and the other pages keep all the user may see.
+    pub fn on_home(mut self, max: Option<i64>) -> Self {
+        if self.holds(Permission::ReadAgeRatings) {
+            self.listed_max = max;
+        }
+        self
+    }
+
+    /// The series the lists show.
+    fn listed(&self) -> Visibility {
+        self.visibility().at_most(self.listed_max)
     }
 
     fn user_id(&self) -> i64 {
@@ -381,7 +398,7 @@ impl Access {
             });
         }
         self.keep_allowed(&mut wanted.search, &mut wanted.credits);
-        search::page(connection, self.visibility(), self.specials, self.user_id(), &wanted)
+        search::page(connection, self.listed(), self.specials, self.user_id(), &wanted)
     }
 
     /// The series that got a chapter last, the newest first, from the place `first` (from 0); none without
@@ -390,7 +407,7 @@ impl Access {
         if !self.holds(Permission::ReadSeries) || !self.holds(Permission::ReadChapters) {
             return Ok(Vec::new());
         }
-        latest_series(connection, self.visibility(), first, count)
+        latest_series(connection, self.listed(), first, count)
     }
 
     /// Where the user left off, latest first, each with the title of its serie.
@@ -402,7 +419,7 @@ impl Access {
         if !self.reads_progress() {
             return Ok(Vec::new());
         }
-        let items = continue_reading_of(connection, self.visibility(), self.specials, self.user_id(), count)?;
+        let items = continue_reading_of(connection, self.listed(), self.specials, self.user_id(), count)?;
         let ids: Vec<i64> = items.iter().map(|item| item.chapter.serie_id).collect();
         let titles = self.titles(connection, &ids)?;
         Ok(items
@@ -755,6 +772,22 @@ impl Access {
             .load(connection)
     }
 
+    /// The value and name of each age rating up to the user's own, lowest first.
+    pub fn age_rating_limits(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<(i64, String)>> {
+        if !self.holds(Permission::ReadAgeRatings) {
+            return Ok(Vec::new());
+        }
+        let limit = match self.visibility() {
+            Visibility::Everything => i64::MAX,
+            Visibility::UpTo(limit) => limit,
+        };
+        age_ratings::table
+            .filter(age_ratings::value.le(limit))
+            .order((age_ratings::value, age_ratings::id))
+            .select((age_ratings::value, age_ratings::name))
+            .load(connection)
+    }
+
     /// The persons of the series the user may see, once for each role they have in any, by role then name. Nobody is
     /// there for a hidden serie alone.
     pub fn credited(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<Credited>> {
@@ -1095,6 +1128,7 @@ mod tests {
                 },
                 features: self.features.clone(),
                 specials: self.features.specials(),
+                listed_max: None,
             }
         }
 

@@ -29,19 +29,38 @@ pub(crate) mod user_categories;
 mod users;
 mod volumes;
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::Router;
+use axum::http::StatusCode;
 use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
 use utoipa::OpenApi;
 use utoipa_scalar::Servable;
 
-use crate::error::ApiError;
+use crate::auth::Caller;
+use crate::error::{ApiError, ApiResult};
 use crate::pipeline;
 use crate::state::AppState;
+use crate::visibility::Visibility;
 
 /// How long a chapter or image upload has to answer, its body read included: 300 MB at about 170 kB/s.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// What the caller sees, narrowed to the `maxAgeRating` asked for, which is ignored while the `AgeRating` feature is
+/// off. 400 when it is no number.
+fn narrowed(state: &AppState, caller: &Caller, query: &HashMap<String, String>) -> ApiResult<Visibility> {
+    let max = match query.get("maxAgeRating") {
+        Some(max) => Some(
+            max.parse::<i64>()
+                .map_err(|_| ApiError::for_status(StatusCode::BAD_REQUEST))?,
+        ),
+        None => None,
+    };
+    let max = max.filter(|_| state.features.is_enabled(FeatureType::AgeRating));
+    Ok(caller.visibility.at_most(max))
+}
 
 pub fn router(state: AppState) -> Router {
     let development = state.config.development;

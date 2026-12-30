@@ -487,3 +487,12 @@ msgstr "Ya hay una categoría con este nombre."
 
 msgid "Special"
 msgstr "Especial"
+
+msgid "Maximum age rating"
+msgstr "Clasificación por edad máxima"
+
+msgid "No limit"
+msgstr "Sin límite"
+
+msgid "Series rated above it are left out of the home page of this browser."
+msgstr "Las series con una clasificación superior no aparecen en la página de inicio de este navegador."

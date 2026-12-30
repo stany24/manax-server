@@ -25,6 +25,17 @@ pub enum Visibility {
     UpTo(i64),
 }
 
+impl Visibility {
+    /// Narrowed to series rated at most `max`, when there is one: never widened.
+    pub fn at_most(self, max: Option<i64>) -> Self {
+        match (self, max) {
+            (_, None) => self,
+            (Self::Everything, Some(max)) => Self::UpTo(max),
+            (Self::UpTo(limit), Some(max)) => Self::UpTo(limit.min(max)),
+        }
+    }
+}
+
 /// What the user may see: everything while the `AgeRating` feature is off, without asking the database.
 pub async fn visibility_of(db: &Database, features: &Features, user: i64) -> ApiResult<Visibility> {
     if !features.is_enabled(FeatureType::AgeRating) {

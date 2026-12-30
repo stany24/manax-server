@@ -18,6 +18,8 @@ pub const LANGUAGE_COOKIE: &str = "manax_web_language";
 /// `oldest` when the user chose the chapters oldest first.
 pub const CHAPTER_ORDER_COOKIE: &str = "manax_web_chapter_order";
 pub const OLDEST_FIRST: &str = "oldest";
+/// The value of the maximum age rating the user chose for the home page.
+pub const MAX_AGE_RATING_COOKIE: &str = "manax_web_max_age_rating";
 
 const FORWARDED_HOST: &str = "x-forwarded-host";
 const FORWARDED_PROTO: &str = "x-forwarded-proto";
@@ -51,6 +53,8 @@ pub struct Ctx {
     pub lang: Lang,
     /// Whether the serie page lists the last chapter first, as the client does by default.
     pub newest_first: bool,
+    /// The maximum age rating of the home page, when one was chosen.
+    pub max_age_rating: Option<i64>,
     /// An htmx request that wants the content alone. A history restore wants the whole page: the cache is off, so
     /// going back never shows a bare fragment.
     pub fragment: bool,
@@ -76,6 +80,7 @@ impl Ctx {
                 .and_then(Lang::of_code)
                 .unwrap_or_else(|| Lang::negotiate(header(headers, ACCEPT_LANGUAGE.as_str()))),
             newest_first: cookie(headers, CHAPTER_ORDER_COOKIE) != Some(OLDEST_FIRST),
+            max_age_rating: cookie(headers, MAX_AGE_RATING_COOKIE).and_then(|value| value.parse().ok()),
             fragment: header(headers, HX_REQUEST) == Some("true") && header(headers, HX_HISTORY_RESTORE).is_none(),
             target: header(headers, HX_TARGET).map(str::to_owned),
             live: header(headers, "x-live").map(OnScreen::of),

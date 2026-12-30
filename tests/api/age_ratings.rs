@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::age_rating::AgeRatingDto;
+use manax_library::dto::chapter::LatestChapterDto;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::permission::Permission;
 use manax_library::notification::Notification;
@@ -373,4 +374,80 @@ async fn a_value_is_moved_only_within_the_callers_own_rating() {
         server.call(Method::GET, &serie, Some(&token), None).await.status,
         StatusCode::OK
     );
+}
+
+#[tokio::test]
+async fn the_home_rows_leave_out_the_series_rated_above_the_maximum_asked_for() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let (me, token) = (owner.user.id, owner.access_token);
+    let permissions = [
+        Permission::ReadSeries,
+        Permission::ReadChapters,
+        Permission::ReadChapterRead,
+    ];
+    let teen_id = server.add_user("teen", PASSWORD, "Teen", &permissions).await;
+    let teen = server.sign_in("teen", PASSWORD).await.access_token;
+    // One per rating, each with a chapter added and read after the one before: the rows list them from the last.
+    let mut series = Vec::new();
+    let mut chapters = Vec::new();
+    for (day, rating) in [None, Some("Everyone"), Some("Teen"), Some("Adult")]
+        .into_iter()
+        .enumerate()
+    {
+        let serie = server.add_serie(&format!("Serie {day}"), rating).await;
+        let chapter = server.add_pages(serie, 1, 2).await;
+        let date = format!("2020-01-0{}T00:00:00Z", day + 1);
+        server.add_read_at(chapter, me, 0, &date).await;
+        server.add_read_at(chapter, teen_id, 0, &date).await;
+        series.push(serie);
+        chapters.push(chapter);
+    }
+    let latest = async |token: &str, query: &str| -> Vec<i64> {
+        server
+            .call(
+                Method::GET,
+                &format!("/api/series/latest-chapters{query}"),
+                Some(token),
+                None,
+            )
+            .await
+            .json::<Vec<LatestChapterDto>>()
+            .into_iter()
+            .map(|latest| latest.serie_id)
+            .collect()
+    };
+    let reading = async |token: &str, query: &str| -> Vec<i64> {
+        let found = server.continue_reading(token, query).await;
+        found.into_iter().map(|(chapter, _)| chapter).collect()
+    };
+    // Those of these places in the order they were added, the last first.
+    let of = |ids: &[i64], places: &[usize]| -> Vec<i64> { places.iter().map(|&place| ids[place]).collect() };
+
+    for (token, query, places) in [
+        (&token, "", &[3, 2, 1, 0][..]),
+        (&token, "?maxAgeRating=18", &[3, 2, 1, 0]),
+        (&token, "?maxAgeRating=12", &[2, 1, 0]),
+        (&token, "?maxAgeRating=6", &[1, 0]),
+        // Before the count: the row stays full.
+        (&token, "?count=1&maxAgeRating=12", &[2]),
+        // Never past the limit of the account.
+        (&teen, "", &[2, 1, 0]),
+        (&teen, "?maxAgeRating=18", &[2, 1, 0]),
+        (&teen, "?maxAgeRating=0", &[1, 0]),
+    ] {
+        assert_eq!(latest(token, query).await, of(&series, places), "{query}");
+        assert_eq!(reading(token, query).await, of(&chapters, places), "{query}");
+    }
+
+    for path in ["/api/series/latest-chapters", "/api/me/continue-reading"] {
+        server
+            .call(Method::GET, &format!("{path}?maxAgeRating=teen"), Some(&token), None)
+            .await
+            .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
+    }
+
+    server.set_feature(&token, FeatureType::AgeRating, false).await;
+    assert_eq!(latest(&token, "?maxAgeRating=0").await, of(&series, &[3, 2, 1, 0]));
+    assert_eq!(reading(&token, "?maxAgeRating=0").await, of(&chapters, &[3, 2, 1, 0]));
 }

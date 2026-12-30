@@ -1722,6 +1722,37 @@ async fn progress_is_recorded_as_the_api_records_it() {
 }
 
 #[tokio::test]
+async fn a_chapter_the_reader_leaves_on_its_first_page_is_not_started() {
+    let server = Server::with_web().await;
+    let (browser, user) = writer(&server, "ada", "Adult").await;
+    let serie = server.add_serie("Moon", None).await;
+    let chapter = server.add_pages(serie, 1, 5).await;
+    let report = async |chapter: i64, page: &str| {
+        let path = format!("/web/chapters/{chapter}/progress");
+        let answer = browser.post(&path, &[("page", page), ("seconds", "30")]).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    };
+    let page_read = async |chapter: i64| server.stored_read(chapter, user).await.map(|read| read.0);
+
+    // Never read: neither a read nor a history entry.
+    report(chapter, "0").await;
+    assert_eq!(page_read(chapter).await, None);
+    assert_eq!(history_seconds(&server, user, chapter).await, None);
+
+    // In progress and taken back there: the read goes, the history entry stays.
+    report(chapter, "2").await;
+    report(chapter, "0").await;
+    assert_eq!(page_read(chapter).await, None);
+    assert_eq!(history_seconds(&server, user, chapter).await, Some(30));
+
+    // Opening a chapter of one page finishes it.
+    let single = server.add_pages(serie, 2, 1).await;
+    report(single, "0").await;
+    assert_eq!(page_read(single).await, Some(0));
+    assert_eq!(history_seconds(&server, user, single).await, Some(30));
+}
+
+#[tokio::test]
 async fn without_the_permission_to_write_reads_the_reader_works_and_records_nothing() {
     let server = Server::with_web().await;
     let (browser, user) = reader(&server, "ada", "Adult").await;

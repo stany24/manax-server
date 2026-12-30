@@ -3,9 +3,9 @@ import { test } from 'node:test';
 
 import { ReadingClock } from '../../src/web/static/clock.js';
 
-function clock(visible = true) {
+function clock(visible = true, pages = 1) {
   const time = { now: 1000 };
-  return [time, new ReadingClock(() => time.now, visible)];
+  return [time, new ReadingClock(() => time.now, visible, pages)];
 }
 
 test('whole seconds are reported once and the rest is kept', () => {
@@ -55,4 +55,25 @@ test('shown or hidden twice counts once', () => {
   reading.hide();
   reading.hide();
   assert.equal(reading.report(0).seconds, 2);
+});
+
+test('the first page waits for a further one, its time included', () => {
+  const [time, reading] = clock(true, 5);
+  time.now += 5000;
+  assert.equal(reading.report(0), null);
+  time.now += 2000;
+  assert.deepEqual(reading.report(1), { page: 1, seconds: 7 });
+});
+
+test('the first page is reported when the chapter is left there', () => {
+  const [time, reading] = clock(true, 5);
+  assert.deepEqual(reading.report(3), { page: 3, seconds: 0 });
+  time.now += 2000;
+  assert.equal(reading.report(0), null, 'passing over it');
+  assert.deepEqual(reading.report(0, true), { page: 0, seconds: 2 });
+});
+
+test('a chapter of one page is reported while open', () => {
+  const [, reading] = clock(true, 1);
+  assert.deepEqual(reading.report(0), { page: 0, seconds: 0 });
 });

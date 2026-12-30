@@ -352,18 +352,20 @@ import { MODES, Pager } from './pager.js';
 
     // ---- progress --------------------------------------------------------------------------------------------
 
-    const clock = new ReadingClock(() => performance.now(), !document.hidden);
+    const clock = new ReadingClock(() => performance.now(), !document.hidden, count);
     let timer = 0;
 
     function schedule() {
       if (canReport && !timer && !dead) timer = setTimeout(() => send(false), REPORT_DELAY);
     }
 
-    function send(leaving) {
+    // `left`: the chapter is left, not merely `hidden` with its tab. Either way the report may outlive the page.
+    function send(left, hidden = false) {
+      const leaving = left || hidden;
       clearTimeout(timer);
       timer = 0;
       if (!canReport) return;
-      const report = clock.report(pager.reached);
+      const report = clock.report(pager.reached, left);
       if (!report) return;
       const body = 'page=' + report.page + '&seconds=' + report.seconds;
       const url = base + '/progress';
@@ -383,7 +385,7 @@ import { MODES, Pager } from './pager.js';
     function onVisibility() {
       if (document.hidden) {
         clock.hide();
-        send(true);
+        send(false, true);
       } else {
         clock.show();
       }

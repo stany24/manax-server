@@ -340,9 +340,18 @@ impl Syncer {
         };
         drop((serie, poster));
 
-        let mut present = HashSet::new();
+        // Deleted before anything is sent: a file may take the name of a folder, or a folder that of a file. What is
+        // deleted is kept for the retention, should the sends not follow.
+        let present: HashSet<&String> = found.iter().map(|(file, _)| file).collect();
+        for file in held
+            .iter()
+            .filter(|file| !present.contains(file) && !lost.contains(*file))
+        {
+            session.client.delete_file(&name_of(save_point, file)).await?;
+            self.state.backup.reached();
+            session.files.remove(&(save_point, file.clone()));
+        }
         for (file, version) in found {
-            present.insert(file.clone());
             let key = (save_point, file);
             if session.files.get(&key) == Some(&version) {
                 continue;
@@ -366,11 +375,6 @@ impl Syncer {
             session.client.send_file(file, content).await?;
             self.state.backup.reached();
             session.files.insert(key, version);
-        }
-        for file in held.difference(&present).filter(|file| !lost.contains(*file)) {
-            session.client.delete_file(&name_of(save_point, file)).await?;
-            self.state.backup.reached();
-            session.files.remove(&(save_point, file.clone()));
         }
         if lost.is_empty() {
             Ok(true)

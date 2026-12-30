@@ -15,7 +15,7 @@ use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 use tokio::runtime::Handle;
 
-use super::disk;
+use super::{disk, has_entries};
 use crate::backup::journal;
 use crate::error::{ApiError, ApiResult};
 use crate::files;
@@ -472,10 +472,6 @@ impl Mover {
         *switched = true;
         Ok(true)
     }
-}
-
-fn has_entries(folder: &Path) -> bool {
-    fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some())
 }
 
 /// The folders and files under `root`, relative to it. A link to a folder is refused: following it would move, then

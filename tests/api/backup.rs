@@ -337,6 +337,23 @@ async fn changes_and_deletions_are_copied() {
 }
 
 #[tokio::test]
+async fn a_file_is_deleted_before_what_takes_its_name_is_sent() {
+    let (server, stand_in, _, serie) = backed_up().await;
+    let path = server.save_point.join(format!("{serie}/extras"));
+    std::fs::write(&path, b"a file").unwrap();
+    Syncer::new(server.state.clone()).pass().await.unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("inside"), b"now a folder").unwrap();
+    // No send is answered.
+    stand_in.held.lock().unwrap().stall_after = Some(0);
+    let mut syncer = Syncer::new(server.state.clone());
+    let _ = tokio::time::timeout(Duration::from_secs(2), syncer.pass()).await;
+    let file = stand_in.file(Some(server.save_point_id), &format!("{serie}/extras"));
+    assert!(file.is_none());
+}
+
+#[tokio::test]
 async fn a_server_that_was_down_is_compared_in_full_once_back() {
     let (server, mut stand_in, token, serie) = backed_up().await;
     let mut syncer = Syncer::new(server.state.clone());

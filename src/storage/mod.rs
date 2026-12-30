@@ -8,8 +8,36 @@ pub mod serie_folders;
 
 use std::path::Path;
 
+use diesel::dsl::max;
+use diesel::prelude::*;
+
+use crate::files;
+use crate::schema::{save_points, series};
+
 pub use id_locks::IdLocks;
 pub use serie_folders::{SERIE_FOLDER_WAIT, SerieFolder, SerieFolders};
+
+/// The id for a new serie, whose folder is named by it: the next one with nothing in that folder on any save point. A
+/// restore brings back the files of series created after its snapshot, which must not become another's.
+pub fn free_serie_id(connection: &mut SqliteConnection) -> QueryResult<i64> {
+    let last: Option<i64> = series::table.select(max(series::id)).first(connection)?;
+    let paths: Vec<String> = save_points::table.select(save_points::path).load(connection)?;
+    let is_taken = |id| {
+        paths.iter().any(|path| {
+            let folder = files::serie_folder(path, id);
+            folder.is_file() || has_entries(&folder)
+        })
+    };
+    let mut id = last.unwrap_or(0) + 1;
+    while is_taken(id) {
+        id += 1;
+    }
+    Ok(id)
+}
+
+fn has_entries(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some())
+}
 
 /// The save point for a new serie, by id, among these `(id, path)`: the one on the disk with the most free space for
 /// each used byte. One whose folder is missing is only taken when all are. The caller leaves out a save point being

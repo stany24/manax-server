@@ -22,6 +22,8 @@ use super::Target;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 /// A send slower than this is given up, and resumed later.
 const SLOWEST_SEND: u64 = 100_000;
+/// Read from the disk at once: each read goes through a blocking thread, too dear for the 4 KiB of the default.
+const SEND_CHUNK: usize = 256 * 1024;
 /// Some 200 bytes a file held.
 const ANSWER_LIMIT: usize = 256 * 1024 * 1024;
 
@@ -151,7 +153,7 @@ impl Client {
         let mut content = tokio::fs::File::from_std(content);
         content.seek(SeekFrom::Start(offset)).await.map_err(Failure::local)?;
         let length = size - offset;
-        let body = Body::from_stream(ReaderStream::new(content.take(length)));
+        let body = Body::from_stream(ReaderStream::with_capacity(content.take(length), SEND_CHUNK));
         let connection = self.open().await?;
         let wait = ANSWER_TIMEOUT + Duration::from_secs(length / SLOWEST_SEND);
         self.send(connection, Method::PUT, &target, length, body, wait)

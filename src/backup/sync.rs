@@ -1,11 +1,12 @@
-//! The copy, one file at a time. Each tick sends the database when its last snapshot is an hour old, then what
-//! [`journal`] holds. A full compare, on every connection and every [`FULL_COMPARE`], notes everything there is here
-//! and there, so that it goes the same way.
+//! The copy, over two connections: one sends while the other waits for its file to be safe on the backup server's disk.
+//! Each tick sends the database when its last snapshot is an hour old, then what [`journal`] holds. A full compare, on
+//! every connection and every [`FULL_COMPARE`], notes everything there is here and there, so that it goes the same way.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{self, Seek as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -16,6 +17,7 @@ use manax_library::backup::{FileNameDto, SendFileDto, SendSnapshotDto};
 use manax_library::dto::backup::BackupError;
 use manax_library::logging::LogName;
 use sha2::{Digest, Sha256};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -89,7 +91,8 @@ type Held = BTreeMap<(i64, String), Version>;
 
 /// What is known of the backup server while it stays reachable.
 struct Session {
-    client: Client,
+    /// The first alone asks and sends what is not a file.
+    clients: [Client; 2],
     files: Held,
     last_snapshot: Option<DateTime<Utc>>,
     compared: Option<Instant>,
@@ -98,6 +101,63 @@ struct Session {
 pub struct Syncer {
     state: AppState,
     session: Option<Session>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the connections of a pass share.
+struct Work {
+    /// `(id, save point, path)`: no two are of the same folder.
+    entries: Mutex<std::vec::IntoIter<(i64, i64, String)>>,
+    files: Mutex<Held>,
+    sending: Contents,
+}
+
+/// The contents being sent, by hash: the backup server refuses a second send of one meanwhile.
+#[derive(Default)]
+struct Contents {
+    sending: Mutex<HashSet<String>>,
+    sent: Notify,
+}
+
+/// The only send of its content, until dropped.
+struct Sending<'a> {
+    contents: &'a Contents,
+    sha256: String,
+}
+
+impl Contents {
+    /// Waits for a send of the same content to end.
+    async fn claim(&self, sha256: &str) -> Sending<'_> {
+        loop {
+            // Made before looking, so that an end in between is not missed.
+            let sent = self.sent.notified();
+            if lock(&self.sending).insert(sha256.to_owned()) {
+                return Sending {
+                    contents: self,
+                    sha256: sha256.to_owned(),
+                };
+            }
+            sent.await;
+        }
+    }
+}
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        lock(&self.contents.sending).remove(&self.sha256);
+        self.contents.sent.notify_waiters();
+    }
+}
+
+/// The error told of two: a missing save point before any other, else the first.
+fn worst(first: Option<BackupError>, second: Option<BackupError>) -> Option<BackupError> {
+    match second {
+        Some(BackupError::SavePointMissing) => second,
+        _ => first.or(second),
+    }
 }
 
 fn id_of(save_point: Option<i64>) -> i64 {
@@ -146,7 +206,7 @@ impl Syncer {
     async fn copy(&mut self, target: &Target) -> Result<Option<BackupError>, Failure> {
         let mut session = match self.session.take() {
             Some(mut session) => {
-                session.client.received(PING).await?;
+                session.clients[0].received(PING).await?;
                 session
             }
             None => connect(target).await?,
@@ -170,8 +230,36 @@ impl Syncer {
         let pending = self.state.db.run(|connection| journal::pending(connection)).await;
         let pending = pending.map_err(Failure::local)?;
         let worked = !pending.is_empty();
-        for (id, save_point, path) in pending {
-            match self.entry(&mut session, save_point, &path).await {
+        let work = Work {
+            entries: Mutex::new(pending.into_iter()),
+            files: Mutex::new(std::mem::take(&mut session.files)),
+            sending: Contents::default(),
+        };
+        let [first, second] = &mut session.clients;
+        // A failure ending the pass drops the other's send, to be resumed.
+        let (first, second) = tokio::try_join!(self.work(first, &work), self.work(second, &work))?;
+        session.files = work.files.into_inner().unwrap_or_else(PoisonError::into_inner);
+        left = worst(left, worst(first, second));
+        let remaining = self
+            .state
+            .db
+            .run(|connection| journal::count(connection).map_err(DbError::from));
+        if left.is_none() && remaining.await.map_err(Failure::local)? == 0 {
+            self.state.backup.completed(worked);
+        }
+        self.session = Some(session);
+        Ok(left)
+    }
+
+    /// Copies entries over one connection until none is left. What kept some from being copied is the answer.
+    async fn work(&self, client: &mut Client, work: &Work) -> Result<Option<BackupError>, Failure> {
+        let mut left = None;
+        loop {
+            let next = lock(&work.entries).next();
+            let Some((id, save_point, path)) = next else {
+                return Ok(left);
+            };
+            match self.entry(client, work, save_point, &path).await {
                 Ok(true) => {
                     let done = self.state.db.run(move |connection| journal::done(connection, id)).await;
                     done.map_err(Failure::local)?;
@@ -187,15 +275,6 @@ impl Syncer {
                 }
             }
         }
-        let remaining = self
-            .state
-            .db
-            .run(|connection| journal::count(connection).map_err(DbError::from));
-        if left.is_none() && remaining.await.map_err(Failure::local)? == 0 {
-            self.state.backup.completed(worked);
-        }
-        self.session = Some(session);
-        Ok(left)
     }
 
     async fn snapshot(&self, session: &mut Session) -> Result<(), Failure> {
@@ -221,7 +300,7 @@ impl Syncer {
             sha256: read.sha256,
             offset: 0,
         };
-        let sent = session.client.send_snapshot(snapshot, read.content).await;
+        let sent = session.clients[0].send_snapshot(snapshot, read.content).await;
         remove(&path).map_err(Failure::local)?;
         sent?;
         self.state.backup.reached();
@@ -295,18 +374,20 @@ impl Syncer {
     }
 
     /// Makes the backup server hold what is at `path`. False when it is written to for now.
-    async fn entry(&self, session: &mut Session, save_point: i64, path: &str) -> Result<bool, Skip> {
+    async fn entry(&self, client: &mut Client, work: &Work, save_point: i64, path: &str) -> Result<bool, Skip> {
         let under = |held: &str| {
             held.strip_prefix(path)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
-        let held: HashSet<String> = session
-            .files
-            .keys()
-            .filter(|(id, held)| *id == save_point && under(held))
-            .map(|(_, held)| held.clone())
-            .collect();
-        let holds_save_point = session.files.keys().any(|(id, _)| *id == save_point);
+        let (held, holds_save_point) = {
+            let files = lock(&work.files);
+            let held: HashSet<String> = files
+                .keys()
+                .filter(|(id, held)| *id == save_point && under(held))
+                .map(|(_, held)| held.clone())
+                .collect();
+            (held, files.keys().any(|(id, _)| *id == save_point))
+        };
         let root = self.root(save_point, holds_save_point).await?;
 
         // Listed with the folder held, so that nothing is half written. It is not held while the files are sent: they
@@ -347,13 +428,13 @@ impl Syncer {
             .iter()
             .filter(|file| !present.contains(file) && !lost.contains(*file))
         {
-            session.client.delete_file(&name_of(save_point, file)).await?;
+            client.delete_file(&name_of(save_point, file)).await?;
             self.state.backup.reached();
-            session.files.remove(&(save_point, file.clone()));
+            lock(&work.files).remove(&(save_point, file.clone()));
         }
         for (file, version) in found {
             let key = (save_point, file);
-            if session.files.get(&key) == Some(&version) {
+            if lock(&work.files).get(&key) == Some(&version) {
                 continue;
             }
             let Some(root) = &root else { continue };
@@ -373,9 +454,12 @@ impl Syncer {
                 sha256: read.sha256,
                 offset: 0,
             };
-            session.client.send_file(file, read.content).await?;
+            {
+                let _sending = work.sending.claim(&file.sha256).await;
+                client.send_file(file, read.content).await?;
+            }
             self.state.backup.reached();
-            session.files.insert(key, read.version);
+            lock(&work.files).insert(key, read.version);
         }
         if lost.is_empty() {
             Ok(true)
@@ -483,7 +567,7 @@ async fn connect(target: &Target) -> Result<Session, Failure> {
         })
         .collect();
     Ok(Session {
-        client,
+        clients: [client, Client::new(target)?],
         files,
         last_snapshot: inventory.snapshots.first().map(|snapshot| snapshot.taken),
         compared: None,

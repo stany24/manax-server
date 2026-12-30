@@ -1,6 +1,6 @@
 //! The copy on the backup server, against a stand-in that holds everything in memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -50,6 +50,11 @@ struct Held {
     changed: HashMap<String, Option<DateTime<Utc>>>,
     /// Once this many files are received, the next send is never answered.
     stall_after: Option<usize>,
+    /// How long a file takes to be safe on the disk.
+    flush: Duration,
+    /// The hashes of the files being sent, and the most there were at once.
+    sending: HashSet<String>,
+    most_sending: usize,
 }
 
 type Shared = Arc<Mutex<Held>>;
@@ -122,7 +127,17 @@ fn router(held: Shared) -> Router {
                     if stalled {
                         std::future::pending::<()>().await;
                     }
+                    let flush = {
+                        let mut held = held.lock().unwrap();
+                        if !held.sending.insert(query.sha256.clone()) {
+                            return Err(StatusCode::CONFLICT);
+                        }
+                        held.most_sending = held.most_sending.max(held.sending.len());
+                        held.flush
+                    };
+                    tokio::time::sleep(flush).await;
                     let mut held = held.lock().unwrap();
+                    held.sending.remove(&query.sha256);
                     let content = append(&mut held, &query.sha256, query.size, query.offset, &body)?;
                     let file = HeldFileDto {
                         name: query.name(),
@@ -550,6 +565,33 @@ async fn an_interrupted_send_is_resumed() {
     stand_in.held.lock().unwrap().partial.insert(sha256, b"fa".to_vec());
     Syncer::new(server.state.clone()).pass().await.unwrap();
     assert_eq!(stand_in.file(None, "persons/4"), Some(b"face".to_vec()));
+}
+
+#[tokio::test]
+async fn two_files_are_sent_at_once_but_never_the_same_content() {
+    let (server, stand_in, token, serie) = backed_up().await;
+    let other = server.add_serie("Other", None).await;
+    for serie in [serie, other] {
+        let folder = server.save_point.join(serie.to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        for file in ["a", "b", "c"] {
+            std::fs::write(folder.join(file), b"the same").unwrap();
+        }
+        std::fs::write(folder.join("own"), serie.to_string()).unwrap();
+    }
+    stand_in.held.lock().unwrap().flush = Duration::from_millis(50);
+    Syncer::new(server.state.clone()).pass().await.unwrap();
+
+    for serie in [serie, other] {
+        for file in ["a", "b", "c", "own"] {
+            let held = stand_in.file(Some(server.save_point_id), &format!("{serie}/{file}"));
+            assert!(held.is_some(), "{serie}/{file}");
+        }
+    }
+    assert_eq!(stand_in.held.lock().unwrap().most_sending, 2);
+    let status = status(&server, &token).await;
+    assert_eq!(status["lastError"], Value::Null);
+    assert_eq!(status["pendingChanges"], 0);
 }
 
 #[tokio::test]

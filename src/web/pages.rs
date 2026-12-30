@@ -137,7 +137,10 @@ pub async fn home(
             return Ok(visit::part(&ReadingPart { lang, reading }));
         }
         Some("home-latest") => {
-            let latest = state.db.run(move |connection| latest(connection, &access, 1)).await?;
+            let latest = state
+                .db
+                .run(move |connection| latest(connection, &access, 1, 1))
+                .await?;
             return Ok(visit::part(&LatestPart { lang, latest }));
         }
         // More of the row of new chapters.
@@ -150,7 +153,7 @@ pub async fn home(
                 .max(1);
             let latest = state
                 .db
-                .run(move |connection| latest(connection, &access, page))
+                .run(move |connection| latest(connection, &access, page, 1))
                 .await?;
             return Ok(match latest {
                 Some(latest) => visit::part(&LatestCards { lang, latest }),
@@ -160,7 +163,8 @@ pub async fn home(
         _ => {}
     }
     let live = Live::of(&[Part::LibraryTabs, Part::Featured, Part::Cards, Part::ContinueReading]);
-    let refresh = visit.live;
+    let refresh = visit.live.is_some();
+    let pages = visit.pages(LATEST);
     let banners = access.banners();
     let (libraries, whole) = if allowed {
         state
@@ -170,7 +174,7 @@ pub async fn home(
                     Some(Whole {
                         featured: featured(connection, &access)?,
                         banners,
-                        latest: latest(connection, &access, 1)?,
+                        latest: latest(connection, &access, 1, pages)?,
                         reading: reading(connection, &access, lang)?,
                     })
                 } else {
@@ -207,16 +211,22 @@ fn reading(connection: &mut SqliteConnection, access: &Access, lang: Lang) -> Re
         .collect())
 }
 
-/// The page `page`, from 1, of the series that got a chapter last.
-fn latest(connection: &mut SqliteConnection, access: &Access, page: usize) -> Result<Option<Latest>, ApiError> {
+/// `pages` pages from `page`, itself from 1, of the series that got a chapter last.
+fn latest(
+    connection: &mut SqliteConnection,
+    access: &Access,
+    page: usize,
+    pages: usize,
+) -> Result<Option<Latest>, ApiError> {
     if !access.holds(Permission::ReadChapters) {
         return Ok(None);
     }
     let first = i64::try_from((page - 1).saturating_mul(LATEST)).unwrap_or(i64::MAX);
     // One more than shown tells whether there is a page after.
-    let mut ids = access.latest_series(connection, first, LATEST as i64 + 1)?;
-    let next = (ids.len() > LATEST).then(|| page + 1);
-    ids.truncate(LATEST);
+    let count = pages * LATEST;
+    let mut ids = access.latest_series(connection, first, count as i64 + 1)?;
+    let next = (ids.len() > count).then(|| page + pages);
+    ids.truncate(count);
     let cards = access.cards(connection, &ids)?;
     Ok(Some(Latest { cards, next }))
 }

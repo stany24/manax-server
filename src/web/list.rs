@@ -221,7 +221,7 @@ pub(super) struct Results<'a> {
     cards: &'a [Card],
     /// The address of the next page, when there is one.
     next: Option<String>,
-    /// The page of the cards: the id of its link to the next, which htmx names as the target.
+    /// The page the cards end on: the id of its link to the next, which htmx names as the target.
     page: usize,
     empty: bool,
     /// How many series the list has, and what narrows it, over its first page only.
@@ -251,25 +251,29 @@ pub(super) struct Found {
     /// Without the tags and persons that are gone.
     pub listing: Listing,
     cards: Vec<Card>,
+    /// The page the cards end on.
+    last: usize,
     total: usize,
     tags: Vec<Pick>,
     persons: Vec<Pick>,
 }
 
 impl Found {
-    /// The page the listing asks for, of the series of `category` when there is one.
+    /// `pages` pages from the one the listing asks for, of the series of `category` when there is one.
     pub fn load(
         connection: &mut SqliteConnection,
         access: &Access,
         mut listing: Listing,
         category: Option<i64>,
+        pages: usize,
     ) -> ApiResult<Self> {
         let known = listing.keep_known(connection, access)?;
         let first = i64::try_from((listing.page - 1).saturating_mul(PAGE_SIZE)).unwrap_or(i64::MAX);
-        let page = access.page(connection, listing.wanted(category, first, PAGE_SIZE as i64))?;
+        let page = access.page(connection, listing.wanted(category, first, (pages * PAGE_SIZE) as i64))?;
         Ok(Self {
             total: usize::try_from(page.total).unwrap_or(0),
             cards: access.cards(connection, &page.ids)?,
+            last: listing.page.saturating_add(pages - 1),
             tags: named(known.tags, &listing.tags),
             persons: named(known.persons, &listing.persons),
             listing,
@@ -293,8 +297,8 @@ impl Found {
         Results {
             lang,
             empty: self.cards.is_empty() && listing.page == 1,
-            next: (self.total > listing.page.saturating_mul(PAGE_SIZE)).then(|| listing.link(listing.page + 1)),
-            page: listing.page,
+            next: (self.total > self.last.saturating_mul(PAGE_SIZE)).then(|| listing.link(self.last + 1)),
+            page: self.last,
             cards: &self.cards,
             summary,
         }

@@ -966,6 +966,20 @@ async fn a_list_is_paged_and_each_page_comes_whole_or_as_a_fragment() {
     assert!(!text.contains("more-"), "the last page links to none");
     assert_eq!(more.header("vary"), "HX-Request, Accept-Language");
 
+    // `live.js` gets back as many cards as are on screen, and the link to those after them.
+    for (shown, given) in [("0", 24), ("24", 24), ("30", 30)] {
+        let live = browser
+            .get_with(
+                "/web/series",
+                &[("hx-request", "true"), ("hx-target", "content"), ("x-live", shown)],
+            )
+            .await
+            .text();
+        assert_eq!(titles(&live).len(), given, "{shown}");
+        assert_eq!(live.contains(r#"id="more-1""#), given == 24, "{shown}");
+        assert!(!live.contains("more-2"), "{shown}");
+    }
+
     // The form swaps the results alone, a link the content with its title, a restore the whole page.
     let results = browser
         .get_with(
@@ -1275,6 +1289,17 @@ async fn the_row_of_new_chapters_loads_the_series_a_page_at_a_time() {
     let second = part("latest-2", "/web?page=2").await;
     assert_eq!(titles(&second), ["Serie 00"]);
     assert!(!second.contains("hx-get"), "{second}");
+    // A refresh keeps the cards of both.
+    let live = browser
+        .get_with(
+            "/web",
+            &[("hx-request", "true"), ("hx-target", "content"), ("x-live", "25")],
+        )
+        .await
+        .text();
+    let row = live.split(r#"class="card-row""#).nth(1).unwrap();
+    let row = row.split("</section>").next().unwrap();
+    assert_eq!(titles(row).len(), 25, "{row}");
 
     let bare = Browser::new(&server);
     bare.sign_in("bare", PASSWORD).await;

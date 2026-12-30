@@ -11,7 +11,7 @@ use manax_library::dto::permission::Permission;
 use manax_library::dto::user::UserRole;
 
 use super::lang::Lang;
-use super::request::Ctx;
+use super::request::{Ctx, OnScreen};
 use super::session::WebUser;
 use super::{assets, live};
 use crate::access::Access;
@@ -23,14 +23,19 @@ pub struct Visit {
     pub newest_first: bool,
     /// The `id` of the element an htmx request swaps into, when it is one of the page's own parts.
     pub part: Option<String>,
-    /// Whether the page is asked for again by `live.js`.
-    pub live: bool,
+    /// Set when the page is asked for again by `live.js`.
+    pub live: Option<OnScreen>,
     pub user: WebUser,
     pub access: Access,
     ctx: Ctx,
 }
 
 impl Visit {
+    /// How many pages of `size` cards to answer at once: those on screen when `live.js` asks, else one.
+    pub fn pages(&self, size: usize) -> usize {
+        self.live.map_or(1, |shown| shown.pages(size))
+    }
+
     pub fn page<T: Template>(&self, title: &str, content: &T) -> Response {
         page_for(&self.ctx, Some((&self.user, &self.access)), title, content)
     }

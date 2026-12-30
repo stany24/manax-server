@@ -32,7 +32,8 @@ macOS). There is no mobile app; phones and tablets read through an OPDS app or t
 - An OPDS 1.2 catalog at `/opds/v1.2/catalog` for e-readers and reading apps on phones.
 - Optional features, off until the owner turns them on: ranks and a tier list, volumes, people and credits, related
   series, banners, user categories, age ratings, special chapters (the bonus scenes of a volume or a season, listed
-  among the numbered chapters), automatic and reported issues, metadata from AniList, MangaDex and MangaUpdates, and a
+  among the numbered chapters), automatic and reported issues, metadata from
+  [source plugins](https://git.stan-gouvernon.ch/Stany24/manax-sources) (AniList, MangaDex, MangaUpdates), and a
   read-only web UI at `/web`.
 - Copies to a [backup server](https://git.stan-gouvernon.ch/Stany24/manax-backup), with hourly snapshots.
 

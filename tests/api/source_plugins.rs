@@ -28,7 +28,7 @@ pub(crate) fn source_plugin(key: &str) -> Value {
 }
 
 #[tokio::test]
-async fn source_plugins_start_bundled_and_are_added_replaced_and_deleted() {
+async fn source_plugins_start_empty_and_are_added_replaced_and_deleted() {
     let server = Server::start().await;
     let owner = server.sign_in("owner", PASSWORD).await;
     let token = Some(owner.access_token.as_str());
@@ -39,8 +39,11 @@ async fn source_plugins_start_bundled_and_are_added_replaced_and_deleted() {
             .json();
         plugins
     };
-    let keys: Vec<String> = list().await.into_iter().map(|plugin| plugin.definition.key).collect();
-    assert_eq!(keys, ["anilist", "mangadex", "mangaupdates"]);
+    assert!(list().await.is_empty());
+    let answer = server
+        .call(Method::POST, "/api/source-plugins", token, Some(source_plugin("first")))
+        .await;
+    assert_eq!(answer.status, StatusCode::CREATED);
 
     let answer = server
         .call(
@@ -76,7 +79,7 @@ async fn source_plugins_start_bundled_and_are_added_replaced_and_deleted() {
     let plugin = list().await.into_iter().find(|plugin| plugin.id == id).unwrap();
     assert_eq!(plugin.definition.name, "Renamed");
     server
-        .call(Method::PUT, &path, token, Some(source_plugin("anilist")))
+        .call(Method::PUT, &path, token, Some(source_plugin("first")))
         .await
         .assert_refused(StatusCode::CONFLICT, ErrorCode::SourcePluginAlreadyExists);
     server
@@ -92,7 +95,8 @@ async fn source_plugins_start_bundled_and_are_added_replaced_and_deleted() {
         .call(Method::DELETE, &path, token, None)
         .await
         .assert_refused(StatusCode::NOT_FOUND, ErrorCode::SourcePluginDoesNotExist);
-    assert_eq!(list().await.len(), 3);
+    let keys: Vec<String> = list().await.into_iter().map(|plugin| plugin.definition.key).collect();
+    assert_eq!(keys, ["first"]);
 }
 
 #[tokio::test]

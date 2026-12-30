@@ -430,6 +430,27 @@ async fn deleting_a_chapter_checks_its_serie_for_missing_chapters_again() {
 }
 
 #[tokio::test]
+async fn a_serie_that_begins_at_chapter_0_misses_only_the_chapters_after_it() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    server.enable_issues(&token).await;
+    let serie = server.add_serie("Serie", None).await;
+    for number in [0, 1, 2] {
+        server.add_chapter(serie, number, &[("1.png", png(10, 10))]).await;
+    }
+    let third = server.add_chapter(serie, 3, &[("1.png", png(10, 10))]).await;
+    let fourth = server.add_chapter(serie, 4, &[("1.png", png(10, 10))]).await;
+
+    // Without chapter 3 it holds 0, 1, 2 and 4: as many chapters as its highest number, yet one is missing.
+    for (chapter, problems) in [(third, &[3, 4][..]), (fourth, &[4])] {
+        let uri = format!("/api/chapters/{chapter}");
+        let answer = server.call(Method::DELETE, &uri, Some(&token), None).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        assert_eq!(server.serie_problems(&token, serie, problems).await, problems);
+    }
+}
+
+#[tokio::test]
 async fn an_upload_tells_the_readers_of_issues_what_changed() {
     let server = Server::start().await;
     let token = server.sign_in("owner", PASSWORD).await.access_token;

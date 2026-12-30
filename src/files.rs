@@ -323,6 +323,12 @@ impl Staged {
         Ok(staged)
     }
 
+    /// [`commit`](Self::commit) under a name in the same folder that was not known when it was written. Blocking.
+    pub fn commit_as(mut self, path: &Path) -> io::Result<()> {
+        path.clone_into(&mut self.path);
+        self.commit()
+    }
+
     /// Moves it over the file. Blocking.
     pub fn commit(mut self) -> io::Result<()> {
         std::fs::rename(&self.temporary, &self.path)?;

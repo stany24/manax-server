@@ -19,6 +19,7 @@ use crate::schema::{save_points, series};
 use crate::visibility::{Visibility, visible_series};
 
 /// The paths of a serie's files. Only for reading them: it may move meanwhile.
+#[derive(Clone)]
 pub struct SerieLocation {
     save_point: String,
     serie_id: i64,
@@ -116,6 +117,12 @@ impl HeldSerie {
         bytes: Bytes,
     ) -> io::Result<files::Staged> {
         let path = self.chapter(file, format);
+        tokio::task::spawn_blocking(move || files::Staged::write(&path, &bytes, false)).await?
+    }
+
+    /// The file of a special chapter to come, which its id will name: see [`files::Staged::commit_as`].
+    pub async fn stage_new_special(&self, bytes: Bytes) -> io::Result<files::Staged> {
+        let path = self.folder().join("special-new");
         tokio::task::spawn_blocking(move || files::Staged::write(&path, &bytes, false)).await?
     }
 

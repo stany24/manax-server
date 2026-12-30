@@ -11,9 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use diesel::connection::SimpleConnection;
-use manax_library::ErrorCode;
 use manax_library::api::{ApiError, ManaxApi};
-use manax_library::dto::chapter::{FIRST_SPECIAL_ID, NewSpecialChapterDto};
+use manax_library::dto::chapter::NewSpecialChapterDto;
 use manax_library::dto::feature::{Feature, FeatureType};
 
 use crate::program::{Folder, PATIENCE, Program, archive, chapter, picture, save_point, serie, until};
@@ -199,18 +198,10 @@ impl Uploader {
         if let Some((number, wanted)) = asked {
             let before = self.answered.get(&number).copied().flatten();
             if let Some((id, _)) = held.get(&number) {
-                match api.chapter_archive(*id).await {
-                    Ok(served) => {
-                        let mut versions = [before, wanted].into_iter().flatten();
-                        let whole = versions.any(|pages| served == archive(pages, 20_000));
-                        assert!(whole, "a part of chapter {number} is served");
-                    }
-                    // A new chapter's row is stored just before its file is moved in place.
-                    Err(error) => {
-                        assert_eq!(error.code(), Some(ErrorCode::ChapterFileDoesNotExist));
-                        assert!(before.is_none(), "chapter {number} lost its file");
-                    }
-                }
+                let served = api.chapter_archive(*id).await.expect("a chapter without its file");
+                let mut versions = [before, wanted].into_iter().flatten();
+                let whole = versions.any(|pages| served == archive(pages, 20_000));
+                assert!(whole, "a part of chapter {number} is served");
                 api.replace_chapter(&chapter(self.serie, number), archive(AGAIN, 20_000))
                     .await
                     .unwrap();
@@ -329,7 +320,6 @@ async fn a_save_point_half_deleted_keeps_its_series() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "app bug: the row of a special chapter is stored before its file is written, and stays without it"]
 async fn a_special_chapter_half_written_is_not_there() {
     let folder = Folder::new();
     let program = Program::start(&folder.data).await;
@@ -339,7 +329,7 @@ async fn a_special_chapter_half_written_is_not_there() {
         value: true,
     };
     api.set_features(&[feature]).await.unwrap();
-    let temporary = folder.serie(serie).join(format!("special-{FIRST_SPECIAL_ID}.cbz.tmp"));
+    let temporary = folder.serie(serie).join("special-new.tmp");
     pipe(&temporary);
     let bonus = NewSpecialChapterDto {
         serie_id: serie,

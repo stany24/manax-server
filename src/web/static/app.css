@@ -52,6 +52,8 @@
   --bar: 56px;
   /* Where what sticks to the top stops: under the navigation when it is a bar. */
   --top: 0px;
+  /* What the system keeps for itself at the bottom of the screen. */
+  --safe-bottom: env(safe-area-inset-bottom);
 
   --text-caption: 0.625rem;
   --text-badge: 0.6875rem;
@@ -61,6 +63,15 @@
   --text-section: 1.125rem;
   --text-title: 2.125rem;
   --heading: "Space Grotesk", "Inter", system-ui, sans-serif;
+}
+
+/* Firefox for Android reports the height of the system's buttons while its address bar is shown, though they do not
+   cover the page: an empty strip under the bottom bar. To remove once these are fixed, the rule matching Gecko alone:
+   https://bugzilla.mozilla.org/show_bug.cgi?id=2073972 and https://bugzilla.mozilla.org/show_bug.cgi?id=2057232 */
+@supports (-moz-appearance: none) {
+  :root {
+    --safe-bottom: 0px;
+  }
 }
 
 :root[data-theme="light"] {
@@ -2325,7 +2336,7 @@ a.tag-card:hover {
 .reader-next {
   display: flex;
   height: 48px;
-  margin: 24px auto calc(24px + env(safe-area-inset-bottom));
+  margin: 24px auto calc(24px + var(--safe-bottom));
 }
 
 .reader-page.failed {
@@ -2341,7 +2352,7 @@ a.tag-card:hover {
   }
 
   .reader-controls {
-    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    padding: 8px 10px calc(8px + var(--safe-bottom));
     border-top: 1px solid var(--border);
     border-bottom: 0;
   }
@@ -2499,7 +2510,7 @@ a.tag-card:hover {
 
 @media (max-width: 50rem), (pointer: coarse) {
   :root {
-    --bottom-bar: calc(56px + env(safe-area-inset-bottom));
+    --bottom-bar: calc(56px + var(--safe-bottom));
     /* What the focus moves to stops over the bar. */
     scroll-padding-bottom: var(--bottom-bar);
   }
@@ -2519,7 +2530,7 @@ a.tag-card:hover {
     z-index: 5;
     display: flex;
     height: var(--bottom-bar);
-    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    padding: 0 env(safe-area-inset-right) var(--safe-bottom) env(safe-area-inset-left);
     background: var(--sidebar);
     border-top: 1px solid var(--border);
   }

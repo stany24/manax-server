@@ -75,3 +75,22 @@ journey('a swipe to the right turns the page and stays in the reader', { phone: 
   await page.swipe('[data-stage]', [0.2, 0.5], [0.8, 0.5]);
   await page.reads('[data-position]', ['3 / 5']);
 });
+
+journey('the bottom bar and the reader keep clear of the gesture line', { phone: true }, async ({ server, page }) => {
+  const serie = await server.addSerie('Alpha');
+  await server.addChapter(serie, 1, 5);
+  await page.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34 } });
+  await signIn(page);
+  await fits(page, 'Home');
+  assert.deepEqual(
+    await page.evaluate(() => {
+      const bar = document.querySelector('.bottom-bar');
+      return [bar.getBoundingClientRect().height, getComputedStyle(bar).paddingBottom];
+    }),
+    [90, '34px'],
+  );
+  await page.goto(`/web/series/${serie}`);
+  await page.click('.actions .primary', { text: 'Start' });
+  await page.until(() => document.querySelector('.reader-controls'));
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.reader-controls')).paddingBottom), '42px');
+});

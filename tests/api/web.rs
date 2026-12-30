@@ -469,6 +469,9 @@ async fn the_stylesheet_and_htmx_are_served_under_a_versioned_path_for_good() {
         assert_eq!(answer.header("x-content-type-options"), "nosniff");
         assert!(!answer.body.is_empty());
     }
+    // One variable holds the bottom inset, which one browser gets wrong: what reads it elsewhere would miss the fix.
+    let style = browser.get(&css).await.text();
+    assert_eq!(style.matches("env(safe-area-inset-bottom)").count(), 1);
     // The stylesheet names the fonts beside itself; the icon and the theme's script are files too.
     let base = css.trim_end_matches("app.css");
     for (name, kind) in [

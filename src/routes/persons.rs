@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use diesel::dsl::max;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::permission::Permission;
@@ -115,6 +116,7 @@ async fn create(
     if !wanted.is_valid() {
         return Err(ApiError::bad_request(ErrorCode::InvalidPersonData));
     }
+    let config = state.config.clone();
     state
         .change(
             move |connection| {
@@ -127,8 +129,15 @@ async fn create(
                     if names_taken(connection, names, None)? {
                         return Err(ApiError::conflict(ErrorCode::PersonAlreadyExists));
                     }
+                    // A poster may be there for an id no person has: a restore brings back those set after its snapshot.
+                    let last: Option<i64> = persons::table.select(max(persons::id)).first(connection)?;
+                    let mut id = last.unwrap_or(0) + 1;
+                    while DataFile::PersonPoster(id).path(&config.data_dir).exists() {
+                        id += 1;
+                    }
                     diesel::insert_into(persons::table)
                         .values((
+                            persons::id.eq(id),
                             persons::first_name.eq(&wanted.first_name),
                             persons::last_name.eq(&wanted.last_name),
                             persons::pseudonym.eq(&wanted.pseudonym),

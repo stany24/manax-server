@@ -865,3 +865,26 @@ async fn series_are_listed_by_the_chapter_they_got_last() {
     assert_eq!(latest(&owner, "?count=1").await, [(first, 2)]);
     assert_eq!(latest(&kid, "").await, [(first, 2), (second, 7)]);
 }
+
+#[tokio::test]
+async fn a_new_serie_does_not_get_a_folder_left_by_another() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let first = server.add_serie("First", None).await;
+    // As a restore brings back those of series created after its snapshot. An empty one gives nothing away.
+    let folder = |id: i64| server.save_point.join(id.to_string());
+    std::fs::create_dir(folder(first + 1)).unwrap();
+    std::fs::write(folder(first + 1).join("poster"), b"left").unwrap();
+    std::fs::create_dir(folder(first + 2)).unwrap();
+    let created: i64 = server
+        .call(
+            Method::POST,
+            "/api/series",
+            Some(&token),
+            Some(json!({ "title": "New" })),
+        )
+        .await
+        .json();
+    assert_eq!(created, first + 2);
+    assert_eq!(std::fs::read(folder(first + 1).join("poster")).unwrap(), b"left");
+}

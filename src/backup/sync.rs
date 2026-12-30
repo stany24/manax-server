@@ -214,14 +214,14 @@ impl Syncer {
             })
             .await
             .map_err(Failure::local)?;
-        let (content, version, sha256) = read(path.clone()).await.map_err(Failure::local)?;
+        let read = read(path.clone()).await.map_err(Failure::local)?;
         let snapshot = SendSnapshotDto {
             taken,
-            size: version.size,
-            sha256,
+            size: read.version.size,
+            sha256: read.sha256,
             offset: 0,
         };
-        let sent = session.client.send_snapshot(snapshot, content).await;
+        let sent = session.client.send_snapshot(snapshot, read.content).await;
         remove(&path).map_err(Failure::local)?;
         sent?;
         self.state.backup.reached();
@@ -340,16 +340,25 @@ impl Syncer {
         };
         drop((serie, poster));
 
-        let mut present = HashSet::new();
+        // Deleted before anything is sent: a file may take the name of a folder, or a folder that of a file. What is
+        // deleted is kept for the retention, should the sends not follow.
+        let present: HashSet<&String> = found.iter().map(|(file, _)| file).collect();
+        for file in held
+            .iter()
+            .filter(|file| !present.contains(file) && !lost.contains(*file))
+        {
+            session.client.delete_file(&name_of(save_point, file)).await?;
+            self.state.backup.reached();
+            session.files.remove(&(save_point, file.clone()));
+        }
         for (file, version) in found {
-            present.insert(file.clone());
             let key = (save_point, file);
             if session.files.get(&key) == Some(&version) {
                 continue;
             }
             let Some(root) = &root else { continue };
             // Gone since it was listed: its removal is noted anew.
-            let (content, version, sha256) = match read(root.join(&key.1)).await {
+            let read = match read(root.join(&key.1)).await {
                 Ok(read) => read,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(Failure::local(error).into()),
@@ -358,19 +367,15 @@ impl Syncer {
             let file = SendFileDto {
                 save_point: name.save_point,
                 path: name.path,
-                size: version.size,
-                modified: version.modified,
-                sha256,
+                size: read.version.size,
+                modified: read.version.modified,
+                changed: read.changed,
+                sha256: read.sha256,
                 offset: 0,
             };
-            session.client.send_file(file, content).await?;
+            session.client.send_file(file, read.content).await?;
             self.state.backup.reached();
-            session.files.insert(key, version);
-        }
-        for file in held.difference(&present).filter(|file| !lost.contains(*file)) {
-            session.client.delete_file(&name_of(save_point, file)).await?;
-            self.state.backup.reached();
-            session.files.remove(&(save_point, file.clone()));
+            session.files.insert(key, read.version);
         }
         if lost.is_empty() {
             Ok(true)
@@ -530,11 +535,32 @@ fn version(metadata: &std::fs::Metadata) -> io::Result<Version> {
     })
 }
 
-/// The file opened, with its version and hash: what is then sent is what was hashed, whatever replaces it meanwhile.
-async fn read(path: PathBuf) -> io::Result<(File, Version, String)> {
+/// When the content was last written or the file last renamed, by the system's own clock: nothing sets it, unlike the
+/// modified date.
+#[cfg(unix)]
+fn changed(metadata: &std::fs::Metadata) -> Option<DateTime<Utc>> {
+    use std::os::unix::fs::MetadataExt;
+
+    DateTime::from_timestamp(metadata.ctime(), metadata.ctime_nsec().try_into().ok()?)
+}
+
+#[cfg(not(unix))]
+fn changed(_metadata: &std::fs::Metadata) -> Option<DateTime<Utc>> {
+    None
+}
+
+/// A file opened: what is then sent is what was hashed, whatever replaces it meanwhile.
+struct ReadFile {
+    content: File,
+    version: Version,
+    changed: Option<DateTime<Utc>>,
+    sha256: String,
+}
+
+async fn read(path: PathBuf) -> io::Result<ReadFile> {
     tokio::task::spawn_blocking(move || {
         let mut file = File::open(path)?;
-        let version = version(&file.metadata()?)?;
+        let metadata = file.metadata()?;
         let mut hash = Sha256::new();
         let mut buffer = vec![0; 64 * 1024];
         loop {
@@ -545,7 +571,12 @@ async fn read(path: PathBuf) -> io::Result<(File, Version, String)> {
             hash.update(&buffer[..read]);
         }
         file.rewind()?;
-        Ok((file, version, hex(&hash.finalize())))
+        Ok(ReadFile {
+            content: file,
+            version: version(&metadata)?,
+            changed: changed(&metadata),
+            sha256: hex(&hash.finalize()),
+        })
     })
     .await
     .map_err(io::Error::other)?

@@ -552,3 +552,14 @@ async fn person_events_cut_credits_per_reader() {
     let deleted = vec![format!("PersonDeleted {person}")];
     assert_eq!(step(&mut kid, &mut adult).await, (deleted.clone(), deleted));
 }
+
+#[tokio::test]
+async fn a_new_person_does_not_get_a_poster_left_by_another() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    let first = server.create_person(&token, "One").await;
+    // As a restore brings back those set after its snapshot.
+    std::fs::create_dir_all(server.dir.path().join("persons")).unwrap();
+    std::fs::write(server.dir.path().join(format!("persons/{}", first + 1)), b"left").unwrap();
+    assert_eq!(server.create_person(&token, "Two").await, first + 2);
+}

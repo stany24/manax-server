@@ -34,7 +34,7 @@ use crate::logging::sanitize;
 use crate::schema::{chapters, series, special_chapters};
 use crate::state::AppState;
 use crate::storage::serie_files::{HeldSerie, SerieLocation};
-use crate::storage::{SERIE_FOLDER_WAIT, SerieFolder};
+use crate::storage::{SERIE_FOLDER_WAIT, SerieFolder, free_serie_id};
 use crate::visibility::{Visibility, visible_serie_ids, visible_series};
 
 /// Holds the folder of the serie (503 `ServerBusy` while another does), then runs the change [to its end](AppState::to_the_end).
@@ -59,17 +59,20 @@ pub(crate) async fn create(state: &AppState, caller: &Caller, title: String, sav
                     let title = title.clone();
                     move |connection| -> ApiResult<i64> {
                         let now = Utc::now();
-                        let inserted = diesel::insert_into(series::table)
-                            .values((
-                                series::save_point_id.eq(save_point),
-                                series::title.eq(&title),
-                                series::description.eq(""),
-                                series::status.eq(Status::Ongoing as i32),
-                                series::creation.eq(now),
-                                series::last_modification.eq(now),
-                            ))
-                            .returning(series::id)
-                            .get_result(connection);
+                        let inserted = connection.immediate_transaction(|connection| {
+                            diesel::insert_into(series::table)
+                                .values((
+                                    series::id.eq(free_serie_id(connection)?),
+                                    series::save_point_id.eq(save_point),
+                                    series::title.eq(&title),
+                                    series::description.eq(""),
+                                    series::status.eq(Status::Ongoing as i32),
+                                    series::creation.eq(now),
+                                    series::last_modification.eq(now),
+                                ))
+                                .returning(series::id)
+                                .get_result(connection)
+                        });
                         match inserted {
                             Ok(id) => Ok(id),
                             // Its save point was deleted since it was chosen.

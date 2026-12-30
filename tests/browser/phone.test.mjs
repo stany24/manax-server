@@ -62,10 +62,8 @@ journey('a phone has its bar at the bottom and a reader for fingers', { phone: t
   await page.reads('[data-position]', ['1 / 3']);
 });
 
-// Shows a bug: Chromium takes a swipe to the right for its own gesture, Back, as nothing on the stage of the paged
-// modes tells it not to (`touch-action`).
-const goesBack = { phone: true, todo: 'a swipe to the right also goes back in the history' };
-journey('a swipe to the right turns the page and stays in the reader', goesBack, async ({ server, page }) => {
+// Chromium takes a swipe to the right for its own gesture, Back, unless told not to (`touch-action`).
+journey('a swipe to the right turns the page and stays in the reader', { phone: true }, async ({ server, page }) => {
   const serie = await server.addSerie('Alpha');
   const chapter = await server.addChapter(serie, 1, 5);
   await signIn(page, `/web/series/${serie}`);

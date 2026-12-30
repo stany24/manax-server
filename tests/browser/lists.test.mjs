@@ -7,10 +7,6 @@ const titles = '.grid .card-title';
 const named = (from, to) =>
   Array.from({ length: to - from + 1 }, (_, index) => `Serie ${String(from + index).padStart(2, '0')}`);
 
-// Shows a bug, harmless on screen: series_results.html always sends the count of the tags chosen, which filters.html only
-// has a place for when there are tags.
-const NO_TAGS = /htmx:oobErrorNoTarget, #tag-count$/;
-
 async function addSeries(server, names) {
   const ids = [];
   for (const name of names) ids.push(await server.addSerie(name));
@@ -59,7 +55,6 @@ journey('a long list comes as it is scrolled, stays as long, is searched and sor
   await page.reads('.filters summary[title="Order"] [data-shown]', ['Descending']);
   assert.equal(await page.evaluate(() => document.querySelector('.filters [name="q"]').value), 'Serie 3');
   assert.ok(await page.isMarked(), 'the page is loaded once');
-  page.allow(NO_TAGS);
 });
 
 journey('series selected are marked as read and put in a new category', async ({ server, page }) => {
@@ -113,12 +108,9 @@ journey('series selected are marked as read and put in a new category', async ({
   await page.click('.grid [data-serie]', { text: 'Serie 25' });
   await page.at(`/web/series/${ids[24]}`, '.hero');
   assert.ok(await page.isMarked(), 'the page is loaded once');
-  page.allow(NO_TAGS);
 });
 
-// Shows a bug: `refresh` of select.js asks for the page from the body, whose `hx-push-url` adds the same address again.
-const twice = { todo: 'the list is in the history once more after each action' };
-journey('an action on the series selected leaves the history as it was', twice, async ({ server, page }) => {
+journey('an action on the series selected leaves the history as it was', async ({ server, page }) => {
   const serie = await server.addSerie('Alpha');
   await server.addChapter(serie, 1, 1);
   await signIn(page);

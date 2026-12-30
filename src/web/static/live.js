@@ -157,6 +157,12 @@
       detail.shouldSwap = false;
       return;
     }
+    // A menu or a dialog was opened while it was on its way: asked for again once it is closed.
+    if (typing()) {
+      wanted = true;
+      detail.shouldSwap = false;
+      return;
+    }
     // An import sends events without end, most of them about series a filtered list does not show: it is left alone.
     if (detail.serverResponse === last && !pictures) {
       detail.shouldSwap = false;

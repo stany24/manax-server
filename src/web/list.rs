@@ -292,7 +292,8 @@ impl Found {
             clear: listing.unfiltered().link(1),
             total: self.total as u64,
             chosen_tags: self.chosen_tags(),
-            swapped,
+            // Without tags the form has no button to tell.
+            swapped: swapped && !self.tags.is_empty(),
         });
         Results {
             lang,

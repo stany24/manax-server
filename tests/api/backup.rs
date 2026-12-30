@@ -11,6 +11,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
+use chrono::{DateTime, TimeDelta, Utc};
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use manax_library::ErrorCode;
@@ -45,6 +46,8 @@ struct Held {
     retention: u32,
     /// The files received, in order.
     received: Vec<String>,
+    /// When each was put in place, as last told.
+    changed: HashMap<String, Option<DateTime<Utc>>>,
     /// Once this many files are received, the next send is never answered.
     stall_after: Option<usize>,
 }
@@ -127,6 +130,7 @@ fn router(held: Shared) -> Router {
                         modified: query.modified,
                         sha256: query.sha256,
                     };
+                    held.changed.insert(query.path.clone(), query.changed);
                     held.received.push(query.path);
                     held.files.insert(file.name.clone(), (file, content));
                     Ok::<_, StatusCode>(StatusCode::NO_CONTENT)
@@ -298,6 +302,33 @@ async fn the_first_copy_holds_the_database_the_data_and_the_save_points() {
     assert_eq!(status["pendingChanges"], 0);
     assert_eq!(status["lastError"], Value::Null);
     assert!(status["lastCompleteCopy"].is_string());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_with_a_date_of_its_own_still_tells_when_it_came() {
+    let (server, stand_in, _token, serie) = backed_up().await;
+    let folder = server.save_point.join(serie.to_string());
+    let path = folder.join("notes");
+    std::fs::write(&path, b"copied with its date").unwrap();
+    let old: DateTime<Utc> = "2001-09-09T01:46:40Z".parse().unwrap();
+    let before = Utc::now() - TimeDelta::seconds(5);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old.into())
+        .unwrap();
+    Syncer::new(server.state.clone()).pass().await.unwrap();
+
+    let held = stand_in.held.lock().unwrap();
+    let name = FileNameDto {
+        save_point: Some(server.save_point_id),
+        path: format!("{serie}/notes"),
+    };
+    assert_eq!(held.files[&name].0.modified, old);
+    let changed = held.changed[&name.path].unwrap();
+    assert!(changed >= before && changed <= Utc::now(), "{changed}");
 }
 
 #[tokio::test]

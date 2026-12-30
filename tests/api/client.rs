@@ -295,7 +295,7 @@ async fn reads() {
     };
     api.mark_as_read(&read).await.unwrap();
     assert_eq!(api.serie_reads(serie).await.unwrap()[0].chapter_id, chapter);
-    assert_eq!(api.continue_reading(5).await.unwrap()[0].chapter.id, chapter);
+    assert_eq!(api.continue_reading(5, None).await.unwrap()[0].chapter.id, chapter);
     assert_eq!(api.my_progress().await.unwrap()[0].chapters, 1);
     assert_eq!(api.my_stats().await.unwrap().chapters_total, 1);
     api.server_stats().await.unwrap();

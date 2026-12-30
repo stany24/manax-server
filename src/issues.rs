@@ -280,11 +280,12 @@ pub async fn serie_changed(state: &AppState, serie_id: i64) {
                 .select(chapters::number)
                 .load(connection)?;
             // Chapters are numbered from one, so a serie missing none has as many chapters as its highest number.
-            // One without chapters misses none.
-            let missing = numbers
-                .iter()
+            // One without chapters misses none. A chapter 0 is a prologue: it is not counted, nor missed when absent.
+            let counted = numbers.iter().filter(|number| **number >= 1);
+            let missing = counted
+                .clone()
                 .max()
-                .is_some_and(|highest| *highest != numbers.len() as i64);
+                .is_some_and(|highest| *highest != counted.count() as i64);
             let length = description.chars().count() as u64;
             let (min, max) = (
                 u64::from(settings.min_description_length),

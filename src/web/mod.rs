@@ -88,6 +88,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/stats", get(stats::page))
         .route("/web/settings", get(settings::page))
         .route("/web/settings/chapter-order", post(settings::chapter_order))
+        .route("/web/settings/max-age-rating", post(settings::max_age_rating))
         .route("/web/login", get(login::page).post(login::submit))
         .route("/web/logout", post(login::sign_out))
         .route("/web/language", post(language::choose))

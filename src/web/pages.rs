@@ -113,7 +113,7 @@ pub async fn home(
     RawQuery(query): RawQuery,
     visit: Visit,
 ) -> Result<Response, WebError> {
-    let (lang, access) = (visit.lang, visit.access.clone());
+    let (lang, access) = (visit.lang, visit.home_access());
     let allowed = access.holds(Permission::ReadSeries);
     match visit.part.as_deref() {
         // A section of a user who may see no series any more is gone.

@@ -1675,6 +1675,120 @@ async fn pages_are_rate_limited_and_the_reader_is_told_when_to_come_back() {
 }
 
 #[tokio::test]
+async fn the_home_page_leaves_out_the_series_rated_above_the_maximum_of_the_browser() {
+    let server = Server::with_web().await;
+    let mut permissions = READER_PERMISSIONS.to_vec();
+    permissions.extend([
+        Permission::ReadAgeRatings,
+        Permission::ReadMyCategories,
+        Permission::WriteMyCategories,
+    ]);
+    let ada = server.add_user("ada", PASSWORD, "Adult", &permissions).await;
+    let kim = server.add_user("kim", PASSWORD, "Teen", &permissions).await;
+    let token = server.sign_in("ada", PASSWORD).await.access_token;
+    let category: i64 = server
+        .call(
+            Method::POST,
+            "/api/me/categories",
+            Some(&token),
+            Some(json!({ "name": "Mine" })),
+        )
+        .await
+        .json();
+    let mut series = Vec::new();
+    for (title, rating) in [
+        ("Plain Moon", None),
+        ("Kids Moon", Some("Everyone")),
+        ("Teen Moon", Some("Teen")),
+        ("Grown Moon", Some("Adult")),
+    ] {
+        let serie = server.add_serie(title, rating).await;
+        let chapter = server.add_pages(serie, 1, 3).await;
+        add_read(&server, ada, chapter, 0).await;
+        add_read(&server, kim, chapter, 0).await;
+        let added = server
+            .call(
+                Method::PUT,
+                &format!("/api/me/categories/{category}/series/{serie}"),
+                Some(&token),
+                None,
+            )
+            .await;
+        assert!(added.status.is_success(), "{}", added.status);
+        series.push(serie);
+    }
+    let library = server.add_library("Adult").await;
+    let browser = Browser::new(&server);
+    browser.sign_in("ada", PASSWORD).await;
+    let teen = ("cookie", "manax_web_max_age_rating=12");
+    let part = async |target: &str| {
+        browser
+            .get_with("/web", &[("hx-request", "true"), ("hx-target", target), teen])
+            .await
+            .text()
+    };
+    let assert_narrowed = |page: &str| {
+        for title in ["Plain Moon", "Kids Moon", "Teen Moon"] {
+            assert!(page.contains(title), "{title}: {page}");
+        }
+        assert!(!page.contains("Grown Moon"), "{page}");
+    };
+
+    for section in ["home-featured", "home-latest", "home-reading"] {
+        assert_narrowed(&part(section).await);
+    }
+    for path in ["/web/series", "/web/series?q=Moon"] {
+        assert_narrowed(&browser.get_with(path, &[teen]).await.text());
+    }
+    let ids: Vec<i64> = browser.get_with("/web/series/ids", &[teen]).await.json();
+    assert_eq!(ids.len(), 3);
+    assert!(!ids.contains(&series[3]));
+    // The tab of a library stays, whatever its rating.
+    let home = browser.get_with("/web", &[teen]).await.text();
+    assert!(home.contains(&format!("library={library}")), "{home}");
+    // The categories are not filtered.
+    let categories = browser.get_with("/web/categories", &[teen]).await.text();
+    assert!(categories.contains("Grown Moon"), "{categories}");
+    let ids: Vec<i64> = browser.get_with("/web/categories/ids", &[teen]).await.json();
+    assert_eq!(ids.len(), 4);
+
+    // The limit of the account holds over a higher maximum, and its ratings alone are offered.
+    let limited = Browser::new(&server);
+    limited.sign_in("kim", PASSWORD).await;
+    let grown = ("cookie", "manax_web_max_age_rating=18");
+    assert_narrowed(&limited.get_with("/web/series", &[grown]).await.text());
+    let settings = limited.get("/web/settings").await.text();
+    assert!(settings.contains(r#"value="" checked"#), "{settings}");
+    assert!(
+        settings.contains(r#"value="12""#) && !settings.contains(r#"value="18""#),
+        "{settings}"
+    );
+    let settings = browser.get_with("/web/settings", &[teen]).await.text();
+    assert!(settings.contains(r#"value="12" checked"#), "{settings}");
+
+    let chosen = browser.post("/web/settings/max-age-rating", &[("max", "12")]).await;
+    assert_eq!(
+        (chosen.status, chosen.header("location").as_str()),
+        (StatusCode::SEE_OTHER, "/web/settings")
+    );
+    let cookie = chosen.header("set-cookie");
+    assert!(cookie.starts_with("manax_web_max_age_rating=12; "), "{cookie}");
+    let unknown = browser.post("/web/settings/max-age-rating", &[("max", "teen")]).await;
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+
+    // Without the permission to read the ratings there is no setting, and a maximum kept does nothing.
+    let (bare, _) = reader(&server, "bare", "Adult").await;
+    let shown = bare.get_with("/web/series", &[teen]).await.text();
+    assert!(shown.contains("Grown Moon"), "{shown}");
+    assert!(!bare.get("/web/settings").await.text().contains("max-age-rating"));
+    // Nor with the feature off.
+    set_feature(&server, FeatureType::AgeRating, false);
+    let shown = browser.get_with("/web/series", &[teen]).await.text();
+    assert!(shown.contains("Grown Moon"), "{shown}");
+    assert!(!browser.get("/web/settings").await.text().contains("max-age-rating"));
+}
+
+#[tokio::test]
 async fn progress_is_recorded_as_the_api_records_it() {
     let server = Server::with_web().await;
     let (browser, user) = writer(&server, "ada", "Adult").await;

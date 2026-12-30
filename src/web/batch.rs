@@ -174,7 +174,11 @@ pub async fn category_ids(
 }
 
 async fn ids_of(state: &AppState, visit: Visit, listing: Listing) -> Result<Json<Vec<i64>>, WebError> {
-    let access = visit.access;
+    // The list of series is part of the home page, that of a category is not.
+    let access = match listing.place {
+        Place::Series => visit.home_access(),
+        Place::Categories => visit.access,
+    };
     access.require(Permission::ReadSeries)?;
     let ids = state
         .db

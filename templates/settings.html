@@ -22,7 +22,14 @@
     <button type="submit" name="order" value="oldest"{% if !newest_first %} aria-current="true"{% endif %}>{{ lang.t("Oldest first") }}</button>
   </form>
 </section>
-<section class="card">
+{% if let Some(dropdown) = max_age_rating %}<section class="card">
+  <h2>{{ lang.t("Maximum age rating") }}</h2>
+  <p class="muted">{{ lang.t("Series rated above it are left out of the home page of this browser.") }}</p>
+  <form method="post" action="/web/settings/max-age-rating" hx-boost="false" data-submit-on-pick>
+    {{ dropdown|safe }}
+  </form>
+</section>
+{% endif %}<section class="card">
   <h2>{{ lang.t("Libraries") }}</h2>
   <label class="check"><input type="checkbox" checked autocomplete="off" data-setting="sharedFilters">{{ lang.t("Same search, filters and order for all libraries") }}</label>
 </section>

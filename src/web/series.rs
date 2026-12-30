@@ -68,7 +68,7 @@ struct ListPage<'a> {
 /// `GET /web/series`: the series the caller may see, searched, filtered and sorted. A whole page, the content of it,
 /// the results alone (the form swapping them) or the cards of one more page (the end of the list coming into view).
 pub async fn list(State(state): State<AppState>, visit: Visit, RawQuery(raw): RawQuery) -> Result<Response, WebError> {
-    let (lang, access) = (visit.lang, visit.access.clone());
+    let (lang, access) = (visit.lang, visit.home_access());
     access.require(Permission::ReadSeries)?;
     let listing = Listing::parse(Place::Series, raw.as_deref());
     let alone = ListPart::of(&visit);

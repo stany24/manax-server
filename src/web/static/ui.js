@@ -433,6 +433,8 @@
       dropdown.open = false;
       dropdown.querySelector('summary').focus();
       dropdown.dispatchEvent(new CustomEvent('dropdown:picked'));
+      // A form of that one choice is sent by making it.
+      dropdown.closest('form[data-submit-on-pick]')?.requestSubmit();
     });
   }
 

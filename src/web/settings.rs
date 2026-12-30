@@ -4,16 +4,21 @@
 
 use askama::Template;
 use axum::Form;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
+use manax_library::dto::permission::Permission;
 use serde::Deserialize;
 
+use super::dropdown::{Choice, Dropdown};
 use super::lang::Lang;
 use super::language::choice;
 use super::login::redirect;
-use super::request::{CHAPTER_ORDER_COOKIE, Ctx, OLDEST_FIRST};
+use super::request::{CHAPTER_ORDER_COOKIE, Ctx, MAX_AGE_RATING_COOKIE, OLDEST_FIRST};
 use super::visit::Visit;
 use super::{WebError, assets};
+use crate::error::ApiError;
+use crate::state::AppState;
 
 /// The accents offered, the first by default: those of the client's `theme.rs`.
 const ACCENTS: [&str; 8] = [
@@ -26,20 +31,65 @@ struct Settings {
     lang: Lang,
     accents: [&'static str; 8],
     newest_first: bool,
+    /// The maximum age rating of the home page; none for a user who may not read the age ratings.
+    max_age_rating: Option<Dropdown>,
     /// The cover of the sample.
     cover: &'static str,
 }
 
 /// `GET /web/settings`: open to every signed-in user.
-pub async fn page(visit: Visit) -> Response {
-    let lang = visit.lang;
+pub async fn page(State(state): State<AppState>, visit: Visit) -> Result<Response, WebError> {
+    let (lang, access) = (visit.lang, visit.access.clone());
+    let ratings = if access.holds(Permission::ReadAgeRatings) {
+        let ratings = state
+            .db
+            .run(move |connection| Ok::<_, ApiError>(access.age_rating_limits(connection)?))
+            .await?;
+        Some(ratings)
+    } else {
+        None
+    };
     let page = Settings {
         lang,
         accents: ACCENTS,
         newest_first: visit.newest_first,
+        max_age_rating: ratings.map(|ratings| age_choice(lang, ratings, visit.max_age_rating)),
         cover: &assets::urls().icon,
     };
-    visit.page(lang.t("UI settings"), &page)
+    Ok(visit.page(lang.t("UI settings"), &page))
+}
+
+/// "No limit", then each rating. Checked is the highest one within the maximum chosen, which leaves out the same
+/// series; a maximum below them all, its rating deleted, is offered as its value.
+fn age_choice(lang: Lang, ratings: Vec<(i64, String)>, chosen: Option<i64>) -> Dropdown {
+    let reached = chosen.and_then(|max| ratings.iter().rposition(|(value, _)| *value <= max));
+    let mut choices = vec![Choice::new("", lang.t("No limit"), chosen.is_none())];
+    if let (Some(max), None) = (chosen, reached) {
+        choices.push(Choice::named(max, max.to_string(), true));
+    }
+    choices.extend(
+        ratings
+            .into_iter()
+            .enumerate()
+            .map(|(index, (value, name))| Choice::named(value, name, reached == Some(index))),
+    );
+    Dropdown::new(lang.t("Maximum age rating"), "max", choices)
+}
+
+#[derive(Deserialize)]
+pub struct MaxAgeRatingForm {
+    /// Empty for no limit.
+    max: String,
+}
+
+/// `POST /web/settings/max-age-rating`: remembers the maximum age rating of the home page, then shows the settings
+/// again; 400 for what is neither empty nor a number.
+pub async fn max_age_rating(ctx: Ctx, Form(form): Form<MaxAgeRatingForm>) -> Result<Response, WebError> {
+    if !form.max.is_empty() && form.max.parse::<u32>().is_err() {
+        return Err(WebError(StatusCode::BAD_REQUEST));
+    }
+    let cookie = choice(&ctx, MAX_AGE_RATING_COOKIE, &form.max);
+    Ok(redirect("/web/settings", Some(cookie)))
 }
 
 #[derive(Deserialize)]

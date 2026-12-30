@@ -21,6 +21,8 @@ pub struct Visit {
     pub lang: Lang,
     /// Whether the last chapter of a serie comes first.
     pub newest_first: bool,
+    /// The maximum age rating chosen for the home page.
+    pub max_age_rating: Option<i64>,
     /// The `id` of the element an htmx request swaps into, when it is one of the page's own parts.
     pub part: Option<String>,
     /// Set when the page is asked for again by `live.js`.
@@ -34,6 +36,11 @@ impl Visit {
     /// How many pages of `size` cards to answer at once: those on screen when `live.js` asks, else one.
     pub fn pages(&self, size: usize) -> usize {
         self.live.map_or(1, |shown| shown.pages(size))
+    }
+
+    /// What the home page and its lists of series show: see [`Access::on_home`].
+    pub fn home_access(&self) -> Access {
+        self.access.clone().on_home(self.max_age_rating)
     }
 
     pub fn page<T: Template>(&self, title: &str, content: &T) -> Response {
@@ -53,6 +60,7 @@ impl FromRequestParts<AppState> for Visit {
         Ok(Self {
             lang: ctx.lang,
             newest_first: ctx.newest_first,
+            max_age_rating: ctx.max_age_rating,
             part: ctx.target.clone().filter(|_| ctx.fragment),
             live: ctx.live,
             access: user.access(state),

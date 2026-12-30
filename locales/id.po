@@ -484,3 +484,12 @@ msgstr "Sudah ada kategori dengan nama ini."
 
 msgid "Special"
 msgstr "Spesial"
+
+msgid "Maximum age rating"
+msgstr "Batas usia maksimum"
+
+msgid "No limit"
+msgstr "Tanpa batas"
+
+msgid "Series rated above it are left out of the home page of this browser."
+msgstr "Seri dengan batas usia di atasnya tidak ditampilkan di beranda peramban ini."

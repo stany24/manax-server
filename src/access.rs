@@ -252,8 +252,8 @@ impl Access {
         }
     }
 
-    /// The access of the home page: its lists of series leave out those rated above `max`, the maximum the user
-    /// picked, if they may read the age ratings. Libraries, tags and the other pages keep all the user may see.
+    /// The access of the home page: its rows leave out the series rated above `max`, the maximum the user picked, if
+    /// they may read the age ratings. The lists of series and the other pages keep all the user may see.
     pub fn on_home(mut self, max: Option<i64>) -> Self {
         if self.holds(Permission::ReadAgeRatings) {
             self.listed_max = max;

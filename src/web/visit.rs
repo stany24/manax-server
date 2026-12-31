@@ -38,7 +38,7 @@ impl Visit {
         self.live.map_or(1, |shown| shown.pages(size))
     }
 
-    /// What the home page and its lists of series show: see [`Access::on_home`].
+    /// What the home page shows: see [`Access::on_home`].
     pub fn home_access(&self) -> Access {
         self.access.clone().on_home(self.max_age_rating)
     }

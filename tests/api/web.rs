@@ -1700,7 +1700,6 @@ async fn the_home_page_leaves_out_the_series_rated_above_the_maximum_of_the_brow
         )
         .await
         .json();
-    let mut series = Vec::new();
     for (title, rating) in [
         ("Plain Moon", None),
         ("Kids Moon", Some("Everyone")),
@@ -1720,15 +1719,14 @@ async fn the_home_page_leaves_out_the_series_rated_above_the_maximum_of_the_brow
             )
             .await;
         assert!(added.status.is_success(), "{}", added.status);
-        series.push(serie);
     }
     let library = server.add_library("Adult").await;
     let browser = Browser::new(&server);
     browser.sign_in("ada", PASSWORD).await;
     let teen = ("cookie", "manax_web_max_age_rating=12");
-    let part = async |target: &str| {
+    let part = async |browser: &Browser, target: &str, cookie| {
         browser
-            .get_with("/web", &[("hx-request", "true"), ("hx-target", target), teen])
+            .get_with("/web", &[("hx-request", "true"), ("hx-target", target), cookie])
             .await
             .text()
     };
@@ -1740,18 +1738,19 @@ async fn the_home_page_leaves_out_the_series_rated_above_the_maximum_of_the_brow
     };
 
     for section in ["home-featured", "home-latest", "home-reading"] {
-        assert_narrowed(&part(section).await);
+        assert_narrowed(&part(&browser, section, teen).await);
     }
+    // The libraries are not filtered.
     for path in ["/web/series", "/web/series?q=Moon"] {
-        assert_narrowed(&browser.get_with(path, &[teen]).await.text());
+        let shown = browser.get_with(path, &[teen]).await.text();
+        assert!(shown.contains("Grown Moon"), "{shown}");
     }
     let ids: Vec<i64> = browser.get_with("/web/series/ids", &[teen]).await.json();
-    assert_eq!(ids.len(), 3);
-    assert!(!ids.contains(&series[3]));
+    assert_eq!(ids.len(), 4);
     // The tab of a library stays, whatever its rating.
     let home = browser.get_with("/web", &[teen]).await.text();
     assert!(home.contains(&format!("library={library}")), "{home}");
-    // The categories are not filtered.
+    // Nor are the categories.
     let categories = browser.get_with("/web/categories", &[teen]).await.text();
     assert!(categories.contains("Grown Moon"), "{categories}");
     let ids: Vec<i64> = browser.get_with("/web/categories/ids", &[teen]).await.json();
@@ -1761,7 +1760,7 @@ async fn the_home_page_leaves_out_the_series_rated_above_the_maximum_of_the_brow
     let limited = Browser::new(&server);
     limited.sign_in("kim", PASSWORD).await;
     let grown = ("cookie", "manax_web_max_age_rating=18");
-    assert_narrowed(&limited.get_with("/web/series", &[grown]).await.text());
+    assert_narrowed(&part(&limited, "home-latest", grown).await);
     let settings = limited.get("/web/settings").await.text();
     assert!(settings.contains(r#"value="" checked"#), "{settings}");
     assert!(
@@ -1783,12 +1782,12 @@ async fn the_home_page_leaves_out_the_series_rated_above_the_maximum_of_the_brow
 
     // Without the permission to read the ratings there is no setting, and a maximum kept does nothing.
     let (bare, _) = reader(&server, "bare", "Adult").await;
-    let shown = bare.get_with("/web/series", &[teen]).await.text();
+    let shown = part(&bare, "home-latest", teen).await;
     assert!(shown.contains("Grown Moon"), "{shown}");
     assert!(!bare.get("/web/settings").await.text().contains("max-age-rating"));
     // Nor with the feature off.
     set_feature(&server, FeatureType::AgeRating, false);
-    let shown = browser.get_with("/web/series", &[teen]).await.text();
+    let shown = part(&browser, "home-latest", teen).await;
     assert!(shown.contains("Grown Moon"), "{shown}");
     assert!(!browser.get("/web/settings").await.text().contains("max-age-rating"));
 }

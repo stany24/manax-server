@@ -60,7 +60,7 @@ and its notes) and `latest`. Put this in a `compose.yaml`:
 ```yaml
 services:
   manax-server:
-    image: git.stan-gouvernon.ch/stany24/manax-server:0.5.0
+    image: git.stan-gouvernon.ch/stany24/manax-server:0.5.1
     ports:
       - "5246:5246"
     stop_grace_period: 40s
@@ -93,7 +93,7 @@ To build the image yourself instead: it builds against the shared library, so cl
 at the same release tag. The `compose.yaml` of this repository builds it:
 
 ```sh
-VERSION=v0.5.0
+VERSION=v0.5.1
 git clone --branch $VERSION https://git.stan-gouvernon.ch/Stany24/manax-library.git
 git clone --branch $VERSION https://git.stan-gouvernon.ch/Stany24/manax-server.git
 cd manax-server
@@ -201,9 +201,9 @@ paths and addresses. Error messages are written as they are and may still hold s
 Without a backup server, stop the server, then copy the data folder (the `manax-data` volume) and every save point.
 Copying `manax.db` while the server runs can give a broken copy.
 
-To upgrade, back up first, then set the image's tag in `compose.yaml` to the new release (`0.5.0`, for example) and
+To upgrade, back up first, then set the image's tag in `compose.yaml` to the new release (`0.5.1`, for example) and
 run `docker compose up -d` again. If you build the image yourself, check out the new release tag in both repositories
-(`git fetch --tags && git checkout v0.5.0`) and run `docker compose up -d --build` again. Each release's notes are on
+(`git fetch --tags && git checkout v0.5.1`) and run `docker compose up -d --build` again. Each release's notes are on
 the [releases](https://git.stan-gouvernon.ch/Stany24/manax-server/releases) page. The database is migrated on start.
 Use the client of the same release: the four repositories are released together under the same version, and nothing
 checks that client and server match.

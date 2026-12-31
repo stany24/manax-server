@@ -3,7 +3,6 @@
 //! upload or an edit; a change of the settings checks every chapter or serie from what the database holds, without
 //! opening any file. A check that changes an issue tells the readers of issues, through [`check`] alone.
 
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -164,7 +163,8 @@ pub async fn chapter_stored(state: &AppState, chapter_id: i64, min_page_width: u
     .await;
 }
 
-/// Stores the width of the poster of a serie, read from the header of its file, and raises or clears its issues.
+/// Stores the width of the poster of a serie, read from the header of its file, and raises or clears its issues. An
+/// upload that is no image is refused, so a file that cannot be read was damaged on the disk: the poster is missing.
 /// Blocking.
 fn check_poster(
     connection: &mut SqliteConnection,
@@ -173,10 +173,10 @@ fn check_poster(
     path: &Path,
     min: u32,
 ) -> QueryResult<()> {
-    let (missing, width) = match std::fs::read(path) {
-        Ok(bytes) => (false, imagesize::blob_size(&bytes).ok().map(|size| size.width as i64)),
-        Err(error) => (error.kind() == ErrorKind::NotFound, None),
-    };
+    let width = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| imagesize::blob_size(&bytes).ok())
+        .map(|size| size.width as i64);
     connection.immediate_transaction(|connection| {
         let updated = diesel::update(series::table.find(serie_id))
             .set(series::poster_width.eq(width))
@@ -185,8 +185,7 @@ fn check_poster(
             return Ok(());
         }
         for (problem, raised) in [
-            (IssueSerieAutomaticType::PosterMissing, missing),
-            (IssueSerieAutomaticType::PosterCouldNotOpen, !missing && width.is_none()),
+            (IssueSerieAutomaticType::PosterMissing, width.is_none()),
             (
                 IssueSerieAutomaticType::PosterTooSmall,
                 width.is_some_and(|width| width < i64::from(min)),

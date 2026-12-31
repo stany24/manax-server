@@ -585,7 +585,7 @@ async fn a_poster_raises_and_clears_its_issues() {
     assert_eq!(put(lowered).await.status, StatusCode::OK);
     assert_eq!(server.serie_problems(&token, serie, &[]).await, Vec::<i64>::new());
 
-    // A file that is no image: PosterCouldNotOpen is 0.
+    // A file damaged on the disk is no poster: PosterMissing is 1.
     std::fs::write(
         server.save_point.join(serie.to_string()).join("poster"),
         b"not an image",
@@ -597,7 +597,7 @@ async fn a_poster_raises_and_clears_its_issues() {
         ..lowered
     };
     assert_eq!(put(again).await.status, StatusCode::OK);
-    assert_eq!(server.serie_problems(&token, serie, &[0]).await, [0]);
+    assert_eq!(server.serie_problems(&token, serie, &[1]).await, [1]);
 }
 
 #[tokio::test]

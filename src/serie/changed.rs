@@ -18,7 +18,11 @@ pub enum SerieChange {
         persons: Vec<i64>,
     },
     /// Its chapters were added, replaced, renamed or removed.
-    Chapters(i64),
+    Chapters {
+        id: i64,
+        /// The number of the numbered chapter added or removed; none when its numbers stay the same.
+        number: Option<i64>,
+    },
     Deleted(i64),
 }
 
@@ -28,18 +32,18 @@ pub enum SerieChange {
 pub async fn serie_changed(state: &AppState, change: SerieChange) {
     match change {
         SerieChange::Created(id) => {
-            issues::serie_changed(state, id).await;
+            issues::serie_changed(state, id, None).await;
             state.hub.serie_created(id);
         }
         SerieChange::Updated { id, linked, persons } => {
-            issues::serie_changed(state, id).await;
+            issues::serie_changed(state, id, None).await;
             state.hub.series_updated([id].into_iter().chain(linked).collect());
             for person in persons {
                 state.hub.person_updated(person);
             }
         }
-        SerieChange::Chapters(id) => {
-            issues::serie_changed(state, id).await;
+        SerieChange::Chapters { id, number } => {
+            issues::serie_changed(state, id, number).await;
             state.hub.series_updated(vec![id]);
         }
         SerieChange::Deleted(id) => state.hub.notify(

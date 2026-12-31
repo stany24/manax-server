@@ -231,7 +231,14 @@ pub(crate) async fn add_chapter(
             readers(serie_id, Permission::ReadChapters),
             Notification::ChapterAdded(added),
         );
-        serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+        serie_changed(
+            &state,
+            SerieChange::Chapters {
+                id: serie_id,
+                number: Some(i64::from(number)),
+            },
+        )
+        .await;
         Ok(())
     })
     .await
@@ -292,7 +299,14 @@ pub(crate) async fn replace_chapter(
             readers(serie_id, Permission::ReadChapters),
             Notification::ChapterUpdated(replaced),
         );
-        serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+        serie_changed(
+            &state,
+            SerieChange::Chapters {
+                id: serie_id,
+                number: None,
+            },
+        )
+        .await;
         Ok(())
     })
     .await
@@ -339,7 +353,14 @@ pub(crate) async fn set_chapter_titles(
             );
         }
         for serie_id in series {
-            serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+            serie_changed(
+                &state,
+                SerieChange::Chapters {
+                    id: serie_id,
+                    number: None,
+                },
+            )
+            .await;
         }
     };
     state.change(work, follow).await
@@ -395,7 +416,11 @@ pub(crate) async fn delete_chapter(state: &AppState, caller: &Caller, id: i64) -
             Audience::Permission(Permission::ReadChapters),
             Notification::ChapterRemoved(id),
         );
-        serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+        let number = match file {
+            ChapterFile::Numbered(number) => Some(number),
+            ChapterFile::Special(_) => None,
+        };
+        serie_changed(&state, SerieChange::Chapters { id: serie_id, number }).await;
         Ok(())
     })
     .await
@@ -485,7 +510,14 @@ pub(crate) async fn add_special(
             readers(serie_id, Permission::ReadChapters),
             Notification::ChapterAdded(added),
         );
-        serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+        serie_changed(
+            &state,
+            SerieChange::Chapters {
+                id: serie_id,
+                number: None,
+            },
+        )
+        .await;
         Ok(())
     })
     .await
@@ -534,7 +566,14 @@ pub(crate) async fn replace_special(state: &AppState, caller: &Caller, id: i64, 
             readers(serie_id, Permission::ReadChapters),
             Notification::ChapterUpdated(replaced),
         );
-        serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+        serie_changed(
+            &state,
+            SerieChange::Chapters {
+                id: serie_id,
+                number: None,
+            },
+        )
+        .await;
         Ok(())
     })
     .await
@@ -581,7 +620,14 @@ pub(crate) async fn update_special(
             readers(serie_id, Permission::ReadChapters),
             Notification::ChapterUpdated(updated),
         );
-        serie_changed(&state, SerieChange::Chapters(serie_id)).await;
+        serie_changed(
+            &state,
+            SerieChange::Chapters {
+                id: serie_id,
+                number: None,
+            },
+        )
+        .await;
     };
     state.change(work, follow).await
 }

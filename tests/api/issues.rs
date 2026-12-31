@@ -430,6 +430,48 @@ async fn deleting_a_chapter_checks_its_serie_for_missing_chapters_again() {
 }
 
 #[tokio::test]
+async fn a_missing_chapter_issue_names_the_chapters_and_follows_them() {
+    let server = Server::start().await;
+    let token = server.sign_in("owner", PASSWORD).await.access_token;
+    server.enable_issues(&token).await;
+    let serie = server.add_serie("Serie", None).await;
+    std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
+    let owner_id = owner_of(&server, "owner").await;
+    let address = server.listen().await;
+    let mut socket = connect(address, &token).await;
+
+    // Whether the readers are told, and the ranges missing, after each upload.
+    let steps = [
+        (1, false, json!(null)),
+        (5, true, json!([{"first": 2, "last": 4}])),
+        (3, true, json!([{"first": 2, "last": 2}, {"first": 4, "last": 4}])),
+        // The next one: the same are missing.
+        (6, false, json!([{"first": 2, "last": 2}, {"first": 4, "last": 4}])),
+    ];
+    let changed = serde_json::to_value(Notification::AutomaticSerieIssuesChanged(
+        IssueSerieAutomaticType::MissingChapter,
+    ))
+    .unwrap();
+    for (number, told, missing) in steps {
+        let fields = [("serieId", serie.to_string()), ("number", number.to_string())];
+        let added = post_chapter(&server, "/api/chapters", &token, &fields, 1).await;
+        assert_eq!(added.status, StatusCode::CREATED);
+        server
+            .hub
+            .notify(Audience::User(owner_id), Notification::PersonDeleted(0));
+        let pushed = events(&mut socket).await;
+        assert_eq!(pushed.contains(&changed), told, "chapter {number}");
+
+        let issues = server.issues(&token, "series/automatic").await;
+        let issue = issues.iter().find(|issue| issue["problem"] == 3);
+        let found = issue.map_or(json!(null), |issue| issue["missingChapters"].clone());
+        assert_eq!(found, missing, "chapter {number}");
+        let others = issues.iter().filter(|issue| issue["problem"] != 3);
+        assert!(others.into_iter().all(|issue| issue.get("missingChapters").is_none()));
+    }
+}
+
+#[tokio::test]
 async fn a_serie_that_begins_at_chapter_0_misses_only_the_chapters_after_it() {
     let server = Server::start().await;
     let token = server.sign_in("owner", PASSWORD).await.access_token;

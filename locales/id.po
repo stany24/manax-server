@@ -493,3 +493,45 @@ msgstr "Tanpa batas"
 
 msgid "Series rated above it are left out of the home page of this browser."
 msgstr "Seri dengan batas usia di atasnya tidak ditampilkan di beranda peramban ini."
+
+msgid "Appearance"
+msgstr "Tampilan"
+
+msgid "Account"
+msgstr "Akun"
+
+msgid "Change password"
+msgstr "Ubah kata sandi"
+
+msgid "Current password"
+msgstr "Kata sandi saat ini"
+
+msgid "New password"
+msgstr "Kata sandi baru"
+
+msgid "At least {} characters"
+msgstr "Minimal {} karakter"
+
+msgid "A lowercase letter"
+msgstr "Satu huruf kecil"
+
+msgid "An uppercase letter"
+msgstr "Satu huruf besar"
+
+msgid "A digit or a symbol"
+msgstr "Satu angka atau simbol"
+
+msgid "Confirm the new password"
+msgstr "Konfirmasi kata sandi baru"
+
+msgid "The passwords do not match."
+msgstr "Kata sandi tidak cocok."
+
+msgid "Password changed."
+msgstr "Kata sandi diubah."
+
+msgid "The new password does not meet the rules."
+msgstr "Kata sandi baru tidak memenuhi aturan."
+
+msgid "Wrong current password."
+msgstr "Kata sandi saat ini salah."

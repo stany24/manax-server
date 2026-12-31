@@ -3019,6 +3019,81 @@ async fn the_settings_page_is_open_to_every_signed_in_user() {
     assert!(!text.contains("style=\""));
 }
 
+#[tokio::test]
+async fn the_account_tab_changes_the_password_and_keeps_this_browser_signed_in() {
+    const NEW: &str = "Another-horse-2";
+    const TAB: &str = "/web/settings?tab=account";
+    let server = Server::with_web().await;
+    let browser = signed_in_with(&server, PASSWORD).await;
+    let other = signed_in_with(&server, PASSWORD).await;
+
+    let settings = browser.get("/web/settings").await.text();
+    assert!(settings.contains(&format!(r#"href="{TAB}""#)), "{settings}");
+    let tab = browser.get(TAB).await;
+    assert_eq!(tab.status, StatusCode::OK);
+    let text = tab.text();
+    assert!(text.contains("data-password-form") && !text.contains("data-appearance"));
+    assert!(!text.contains("Password changed."));
+
+    let change = async |current: &str, password: &str, confirmation: &str| {
+        let fields = [
+            ("current", current),
+            ("password", password),
+            ("confirmation", confirmation),
+        ];
+        browser.post(TAB, &fields).await
+    };
+    let before = browser.cookie();
+    for (fields, status, message) in [
+        (
+            (PASSWORD, NEW, "Another-horse-3"),
+            StatusCode::BAD_REQUEST,
+            r#"<p class="error" role="alert">The passwords do not match."#,
+        ),
+        (
+            (PASSWORD, "short", "short"),
+            StatusCode::BAD_REQUEST,
+            "The new password does not meet the rules.",
+        ),
+        (("wrong", NEW, NEW), StatusCode::UNAUTHORIZED, "Wrong current password."),
+    ] {
+        let refused = change(fields.0, fields.1, fields.2).await;
+        assert_eq!(refused.status, status, "{message}");
+        assert!(is_page(&refused));
+        assert!(refused.text().contains(message), "{}", refused.text());
+    }
+    assert_eq!(browser.cookie(), before);
+    assert_eq!(other.get("/web").await.status, StatusCode::OK, "nothing changed yet");
+
+    let changed = change(PASSWORD, NEW, NEW).await;
+    assert_eq!(changed.status, StatusCode::SEE_OTHER, "{}", changed.text());
+    assert_ne!(browser.cookie(), before);
+    let after = browser.get(&changed.header("location")).await;
+    assert_eq!(after.status, StatusCode::OK);
+    assert!(after.text().contains("Password changed."));
+    assert_ended(&other).await;
+    signed_in_with(&server, NEW).await;
+}
+
+#[tokio::test]
+async fn guessing_the_current_password_on_the_account_tab_is_locked_out() {
+    let server = Server::with_web().await;
+    let browser = signed_in_with(&server, PASSWORD).await;
+    let fields = [
+        ("current", "wrong"),
+        ("password", "Another-horse-2"),
+        ("confirmation", "Another-horse-2"),
+    ];
+    for _ in 0..6 {
+        let refused = browser.post("/web/settings?tab=account", &fields).await;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    }
+    let locked = browser.post("/web/settings?tab=account", &fields).await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(!locked.header("retry-after").is_empty());
+    assert!(locked.text().contains("Too many attempts. Try again later."));
+}
+
 /// The user read the chapter last this many minutes ago.
 async fn add_history(server: &Server, user: i64, chapter: i64, minutes_ago: i64) {
     server

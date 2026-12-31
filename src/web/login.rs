@@ -1,5 +1,7 @@
 //! Sign-in and sign-out. Signing in is the API's ([`sign_in`]), and opens a web session instead of a pair of tokens.
 
+use std::time::Duration;
+
 use axum::Form;
 use axum::extract::{Query, State};
 use axum::http::header::{LOCATION, SET_COOKIE};
@@ -106,7 +108,7 @@ pub async fn submit(
         Ok(None) => return Ok(form(&ctx, StatusCode::FORBIDDEN, &next, None, true)),
         Err(error) => return refusal(&ctx, &next, error),
     };
-    let cookie = cookie(&opened.token, opened.lifetime.num_seconds(), ctx.secure);
+    let cookie = session_cookie(&opened, ctx.secure);
     Ok(redirect(if next.is_empty() { "/web" } else { &next }, Some(cookie)))
 }
 
@@ -117,14 +119,19 @@ fn refusal(ctx: &Ctx, next: &str, error: ApiError) -> Result<Response, WebError>
         StatusCode::TOO_MANY_REQUESTS => Problem::LockedOut,
         _ => return Err(error.into()),
     };
-    let mut response = form(ctx, error.status, next, Some(message), false);
-    if let Some(wait) = error.retry_after {
+    let response = form(ctx, error.status, next, Some(message), false);
+    Ok(with_retry_after(response, error.retry_after))
+}
+
+/// Tells how long a lockout still lasts, in whole seconds.
+pub fn with_retry_after(mut response: Response, wait: Option<Duration>) -> Response {
+    if let Some(wait) = wait {
         let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
         response
             .headers_mut()
             .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(seconds));
     }
-    Ok(response)
+    response
 }
 
 /// Ends this session only, as the API's sign-out does, and leaves the sign-in page.
@@ -155,6 +162,11 @@ pub async fn sign_out(
         )
         .await?;
     Ok(redirect("/web/login", Some(cookie("", 0, ctx.secure))))
+}
+
+/// The cookie of a session just opened.
+pub fn session_cookie(opened: &WebSignIn, secure: bool) -> String {
+    cookie(&opened.token, opened.lifetime.num_seconds(), secure)
 }
 
 /// The cookie of a session: only `/web` sees it, no script does, and another site's link opening a page of this one

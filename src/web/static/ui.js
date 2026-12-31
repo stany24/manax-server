@@ -214,6 +214,36 @@
     }
   });
 
+  // ---- changing the password ---------------------------------------------------------------------------------
+
+  // What the new password still lacks, by the rule of the library's `password.rs`, which the server checks again. The
+  // button does not wait for the current one: a browser that fills it in tells no script until the page is used.
+  function showPasswordRules() {
+    const form = document.querySelector('[data-password-form]');
+    if (!form) return;
+    const { password, confirmation } = form.elements;
+    const characters = [...password.value];
+    const met = {
+      length: characters.length >= Number(form.dataset.minLength),
+      lowercase: /[a-z]/.test(password.value),
+      uppercase: /[A-Z]/.test(password.value),
+      'digit-or-special': characters.some((c) => /[0-9]/.test(c) || form.dataset.special.includes(c)),
+    };
+    for (const rule of form.querySelectorAll('[data-rule]')) rule.classList.toggle('met', met[rule.dataset.rule]);
+    const same = password.value === confirmation.value;
+    form.querySelector('[data-mismatch]').hidden = same || confirmation.value === '';
+    form.querySelector('[type="submit"]').disabled = !same || Object.values(met).includes(false);
+  }
+
+  document.addEventListener('input', (event) => {
+    if (event.target.closest('[data-password-form]')) showPasswordRules();
+  });
+
+  // Sent once: a second request would come with the session the first one ended.
+  document.addEventListener('submit', (event) => {
+    if (event.target.matches('[data-password-form]')) event.target.querySelector('[type="submit"]').disabled = true;
+  });
+
   // ---- navigation --------------------------------------------------------------------------------------------
 
   // A page htmx swapped in tells the entry it is under; one loaded whole has it marked already.
@@ -509,6 +539,7 @@
   function scan() {
     markSection();
     fillSettings();
+    showPasswordRules();
     showLocalTimes();
     watchEnd();
     watchRow();

@@ -496,3 +496,45 @@ msgstr "Aucune limite"
 
 msgid "Series rated above it are left out of the home page of this browser."
 msgstr "Les séries classées au-delà n'apparaissent pas sur la page d'accueil de ce navigateur."
+
+msgid "Appearance"
+msgstr "Apparence"
+
+msgid "Account"
+msgstr "Compte"
+
+msgid "Change password"
+msgstr "Changer le mot de passe"
+
+msgid "Current password"
+msgstr "Mot de passe actuel"
+
+msgid "New password"
+msgstr "Nouveau mot de passe"
+
+msgid "At least {} characters"
+msgstr "Au moins {} caractères"
+
+msgid "A lowercase letter"
+msgstr "Une minuscule"
+
+msgid "An uppercase letter"
+msgstr "Une majuscule"
+
+msgid "A digit or a symbol"
+msgstr "Un chiffre ou un symbole"
+
+msgid "Confirm the new password"
+msgstr "Confirmez le nouveau mot de passe"
+
+msgid "The passwords do not match."
+msgstr "Les mots de passe ne correspondent pas."
+
+msgid "Password changed."
+msgstr "Mot de passe modifié."
+
+msgid "The new password does not meet the rules."
+msgstr "Le nouveau mot de passe ne respecte pas les règles."
+
+msgid "Wrong current password."
+msgstr "Mot de passe actuel incorrect."

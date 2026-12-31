@@ -1,0 +1,28 @@
+<header class="page-header"><h1>{{ lang.t("UI settings") }}</h1></header>
+{% let tabs_label = lang.t("UI settings") %}{% include "tabs.html" %}
+<div class="page settings">
+<section class="card password-card">
+  <h2>{{ lang.t("Change password") }}</h2>
+  {# The checklist and the button follow what is typed, by `ui.js`; the server checks it all again. #}
+  <form method="post" action="/web/settings?tab=account" hx-boost="false" data-password-form data-min-length="{{ min_length }}" data-special="{{ special }}">
+    {# Tells a password manager whose password it is. #}
+    <input type="text" name="username" value="{{ username }}" autocomplete="username" readonly hidden>
+    <label for="current-password">{{ lang.t("Current password") }}</label>
+    <input id="current-password" name="current" type="password" autocomplete="current-password" required>
+    <label for="new-password">{{ lang.t("New password") }}</label>
+    <input id="new-password" name="password" type="password" autocomplete="new-password" aria-describedby="password-rules" required>
+    <ul id="password-rules" class="password-rules">
+      <li data-rule="length">{{ at_least }}</li>
+      <li data-rule="lowercase">{{ lang.t("A lowercase letter") }}</li>
+      <li data-rule="uppercase">{{ lang.t("An uppercase letter") }}</li>
+      <li data-rule="digit-or-special">{{ lang.t("A digit or a symbol") }}</li>
+    </ul>
+    <label for="confirm-password">{{ lang.t("Confirm the new password") }}</label>
+    <input id="confirm-password" name="confirmation" type="password" autocomplete="new-password" required>
+    <p class="error" role="alert" data-mismatch hidden>{{ lang.t("The passwords do not match.") }}</p>
+    {% if let Some(message) = error %}<p class="error" role="alert">{{ message }}</p>{% endif %}
+    {% if changed %}<p class="success" role="status">{{ lang.t("Password changed.") }}</p>{% endif %}
+    <button class="button primary" type="submit">{{ lang.t("Change password") }}</button>
+  </form>
+</section>
+</div>

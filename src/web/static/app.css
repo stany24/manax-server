@@ -2147,6 +2147,56 @@ a.tag-card:hover {
   border-radius: var(--radius-small);
 }
 
+.password-card {
+  max-width: 560px;
+}
+
+.password-card form {
+  display: grid;
+  gap: 8px;
+}
+
+.password-card .button {
+  justify-self: start;
+}
+
+.password-card .button:disabled {
+  background: var(--field);
+}
+
+.password-rules {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+}
+
+.password-rules li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Hollow, then filled once met. */
+.password-rules li::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+
+.password-rules .met {
+  color: var(--success);
+}
+
+.password-rules .met::before {
+  background: currentColor;
+}
+
 .accents {
   display: flex;
   flex-wrap: wrap;
@@ -2225,6 +2275,10 @@ a.tag-card:hover {
 
 .error {
   color: var(--danger);
+}
+
+.success {
+  color: var(--success);
 }
 
 /* ---- the reader: over the whole window, as in the client ---- */

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { journey, signIn } from './support/journey.mjs';
+import { PASSWORD } from './support/server.mjs';
 
 /// Layout and content, once each, with the entry of the navigation marked: not a fragment alone, nor a page in a page.
 async function isWhole(page, entry) {
@@ -106,4 +107,24 @@ journey('what goes wrong in a page is seen by the journeys', async ({ page }) =>
   ];
   for (const pattern of expected) await page.reported(pattern);
   page.allow(...expected);
+});
+
+journey('the account tab tells what a new password lacks, then changes it', async ({ page }) => {
+  const isOff = () => page.evaluate(() => document.querySelector('[data-password-form] button').disabled);
+  await signIn(page, '/web/settings');
+  await page.click('.tabs a', { text: 'Account' });
+  await page.at('/web/settings', '[data-password-form]');
+  await page.type('#current-password', PASSWORD);
+  await page.type('#new-password', 'another');
+  await page.reads('.password-rules .met', ['A lowercase letter']);
+  await page.type('#new-password', '-Horse-2');
+  await page.type('#confirm-password', 'another');
+  await page.until(() => !document.querySelector('[data-mismatch]').hidden);
+  assert.equal(await isOff(), true);
+  await page.type('#confirm-password', '-Horse-2');
+  await page.until(() => document.querySelector('[data-mismatch]').hidden);
+  assert.equal(await isOff(), false);
+  await page.click('[data-password-form] button');
+  await page.at('/web/settings', '.success');
+  await page.reads('.success', ['Password changed.']);
 });

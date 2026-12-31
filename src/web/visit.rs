@@ -43,6 +43,11 @@ impl Visit {
         self.access.clone().on_home(self.max_age_rating)
     }
 
+    /// Whether the browser came over HTTPS, for the cookie of its session.
+    pub fn is_secure(&self) -> bool {
+        self.ctx.secure
+    }
+
     pub fn page<T: Template>(&self, title: &str, content: &T) -> Response {
         page_for(&self.ctx, Some((&self.user, &self.access)), title, content)
     }

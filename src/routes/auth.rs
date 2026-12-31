@@ -12,7 +12,7 @@ use manax_library::logging::LogName;
 use manax_library::password as rule;
 
 use crate::address::ClientAddress;
-use crate::auth::guess::{Guess, Way};
+use crate::auth::change_password::change_password as change_password_of;
 use crate::auth::lockout::AttemptKind;
 use crate::auth::permissions;
 use crate::auth::sign_in::{is_unclaimed, sign_in};
@@ -351,57 +351,15 @@ async fn change_password(
     caller: Caller,
     Json(request): Json<UserPasswordChangeDto>,
 ) -> ApiResult<Json<UserLoginResultDto>> {
-    let origin = address.to_string();
-    let user_id = caller.user_id();
-    let (user, guess) = state
-        .db
-        .run(move |connection| -> ApiResult<(User, Guess)> {
-            let user = users::table
-                .find(user_id)
-                .select(User::as_select())
-                .first(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::unauthorized(ErrorCode::TokenRequired))?;
-            let target = Some(user.target());
-            let guess = Guess::begin(connection, Way::PasswordChange, &user.username, &origin, target)?;
-            Ok((user, guess))
-        })
-        .await?;
-    let right = guess.verify(&state.passwords, request.current_password).await?;
-    state
-        .db
-        .run(move |connection| right.settle(connection).map_err(ApiError::from))
-        .await?;
-    if !rule::is_valid(&request.new_password, &limits::current_rules(&state)) {
-        return Err(ApiError::bad_request(ErrorCode::InvalidPassword));
-    }
-    let hash = state.passwords.hash(request.new_password).await?;
-
-    let tokens = state.tokens.clone();
-    state
-        .change(
-            move |connection| -> ApiResult<(TokenPair, User)> {
-                let pair = connection.immediate_transaction(|connection| -> ApiResult<TokenPair> {
-                    user.still_current(connection)?;
-                    diesel::update(users::table.find(user.id))
-                        .set(users::password_hash.eq(&hash))
-                        .execute(connection)?;
-                    tokens.sign_out_user(connection, user.id)?;
-                    Ok(tokens.sign_in(connection, user.id)?)
-                })?;
-                Ok((pair, user))
-            },
-            async move |state, (tokens, user)| {
-                state.hub.disconnect_user(user.id);
-                tracing::info!(
-                    "User {} changed their password from {}",
-                    LogName::user(user.id, sanitize(&user.username)),
-                    LogName::address(address.to_string())
-                );
-                Json(result(tokens, user.into_dto()))
-            },
-        )
-        .await
+    let (tokens, user) = change_password_of(
+        &state,
+        caller.user_id(),
+        request.current_password,
+        request.new_password,
+        address.to_string(),
+    )
+    .await?;
+    Ok(Json(result(tokens, user.into_dto())))
 }
 
 fn result(tokens: TokenPair, user: UserDto) -> UserLoginResultDto {

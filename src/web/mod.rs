@@ -8,6 +8,7 @@
 //! layout, or leaves bare where an image or a script asked). It reads the request once ([`Ctx`]) and the session at
 //! most once ([`Session`]), for the handler and the refusal alike. A page handler takes a [`visit::Visit`].
 
+mod account;
 mod assets;
 mod batch;
 mod categories;
@@ -86,7 +87,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/web/categories/ids", get(batch::category_ids))
         .route("/web/ranks", get(ranks::page))
         .route("/web/stats", get(stats::page))
-        .route("/web/settings", get(settings::page))
+        .route("/web/settings", get(settings::page).post(account::change))
         .route("/web/settings/chapter-order", post(settings::chapter_order))
         .route("/web/settings/max-age-rating", post(settings::max_age_rating))
         .route("/web/login", get(login::page).post(login::submit))

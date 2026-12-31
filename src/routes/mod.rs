@@ -7,7 +7,7 @@ mod filesystem;
 pub(crate) mod history;
 pub(crate) mod issues;
 mod libraries;
-mod limits;
+pub(crate) mod limits;
 pub(crate) mod notifications;
 mod opds;
 pub mod openapi;

@@ -496,3 +496,45 @@ msgstr "Sem limite"
 
 msgid "Series rated above it are left out of the home page of this browser."
 msgstr "Séries com classificação acima dela não aparecem na página inicial deste navegador."
+
+msgid "Appearance"
+msgstr "Aparência"
+
+msgid "Account"
+msgstr "Conta"
+
+msgid "Change password"
+msgstr "Alterar senha"
+
+msgid "Current password"
+msgstr "Senha atual"
+
+msgid "New password"
+msgstr "Nova senha"
+
+msgid "At least {} characters"
+msgstr "Pelo menos {} caracteres"
+
+msgid "A lowercase letter"
+msgstr "Uma letra minúscula"
+
+msgid "An uppercase letter"
+msgstr "Uma letra maiúscula"
+
+msgid "A digit or a symbol"
+msgstr "Um dígito ou símbolo"
+
+msgid "Confirm the new password"
+msgstr "Confirme a nova senha"
+
+msgid "The passwords do not match."
+msgstr "As senhas não coincidem."
+
+msgid "Password changed."
+msgstr "Senha alterada."
+
+msgid "The new password does not meet the rules."
+msgstr "A nova senha não atende às regras."
+
+msgid "Wrong current password."
+msgstr "Senha atual incorreta."

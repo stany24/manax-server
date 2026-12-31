@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Integer, TimestamptzSqlite};
-use manax_library::dto::issue::{IssueChapterAutomaticType, IssueSerieAutomaticType};
+use manax_library::dto::issue::{ChapterRangeDto, IssueChapterAutomaticType, IssueSerieAutomaticType};
 use manax_library::dto::permission::Permission;
 use manax_library::dto::setting::SettingsDataDto;
 use manax_library::notification::Notification;
@@ -262,8 +262,28 @@ pub async fn settings_changed(state: &AppState, old: SettingsDataDto, new: Setti
     .await;
 }
 
-/// Checks what a serie holds: its missing chapters and its description.
-pub async fn serie_changed(state: &AppState, serie_id: i64) {
+/// The chapters missing among those of these numbers. Chapters are numbered from one, so those up to the highest number
+/// are missing when they are not there; one without chapters misses none. A chapter 0 is a prologue: it is not counted,
+/// nor missed when absent.
+pub fn missing_chapters(mut numbers: Vec<i64>) -> Vec<ChapterRangeDto> {
+    numbers.sort_unstable();
+    let mut missing = Vec::new();
+    let mut expected = 1;
+    for number in numbers.into_iter().filter(|number| *number >= 1) {
+        if number > expected {
+            missing.push(ChapterRangeDto {
+                first: expected as u32,
+                last: (number - 1) as u32,
+            });
+        }
+        expected = number + 1;
+    }
+    missing
+}
+
+/// Checks what a serie holds: its missing chapters and its description. `number` is the one of the chapter just added
+/// or removed, if any: the readers of issues are told when it changed which chapters are missing, the issue staying.
+pub async fn serie_changed(state: &AppState, serie_id: i64, number: Option<i64>) {
     let settings = state.settings.current();
     check(state, format!("serie {serie_id}"), move |connection, changes| {
         connection.immediate_transaction(|connection| {
@@ -279,20 +299,24 @@ pub async fn serie_changed(state: &AppState, serie_id: i64) {
                 .filter(chapters::serie_id.eq(serie_id))
                 .select(chapters::number)
                 .load(connection)?;
-            // Chapters are numbered from one, so a serie missing none has as many chapters as its highest number.
-            // One without chapters misses none. A chapter 0 is a prologue: it is not counted, nor missed when absent.
-            let counted = numbers.iter().filter(|number| **number >= 1);
-            let missing = counted
-                .clone()
-                .max()
-                .is_some_and(|highest| *highest != counted.count() as i64);
+            let missing = missing_chapters(numbers.clone());
+            if let Some(number) = number {
+                let mut before = numbers;
+                match before.iter().position(|held| *held == number) {
+                    Some(added) => drop(before.swap_remove(added)),
+                    None => before.push(number),
+                }
+                if missing_chapters(before) != missing {
+                    changes.note(Problem::Serie(IssueSerieAutomaticType::MissingChapter));
+                }
+            }
             let length = description.chars().count() as u64;
             let (min, max) = (
                 u64::from(settings.min_description_length),
                 u64::from(settings.max_description_length),
             );
             for (problem, raised) in [
-                (IssueSerieAutomaticType::MissingChapter, missing),
+                (IssueSerieAutomaticType::MissingChapter, !missing.is_empty()),
                 (IssueSerieAutomaticType::DescriptionTooLong, length > max),
                 (IssueSerieAutomaticType::DescriptionTooShort, length < min),
             ] {
@@ -302,4 +326,25 @@ pub async fn serie_changed(state: &AppState, serie_id: i64) {
         })
     })
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing_chapters;
+
+    fn missing(numbers: &[i64]) -> Vec<(u32, u32)> {
+        let ranges = missing_chapters(numbers.to_vec());
+        ranges.into_iter().map(|range| (range.first, range.last)).collect()
+    }
+
+    #[test]
+    fn the_chapters_missing_are_those_between_the_first_and_the_highest() {
+        assert_eq!(missing(&[]), []);
+        assert_eq!(missing(&[0]), []);
+        assert_eq!(missing(&[2, 1, 0, 3]), []);
+        assert_eq!(missing(&[2]), [(1, 1)]);
+        assert_eq!(missing(&[10, 1, 2, 3, 5, 6]), [(4, 4), (7, 9)]);
+        // A chapter numbered by its date.
+        assert_eq!(missing(&[1, 20_230_101]), [(2, 20_230_100)]);
+    }
 }

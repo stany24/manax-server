@@ -2,6 +2,8 @@
 //! feature) and those users reported (`ReportedIssues`), on chapters and on series. Issues on content hidden from the
 //! caller are neither listed, reported nor closed. Types of reported problems are seeded ([db.rs](../db.rs)).
 
+use std::collections::HashMap;
+
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
@@ -13,7 +15,7 @@ use manax_library::ErrorCode;
 use manax_library::dto::feature::FeatureType;
 use manax_library::dto::issue::{
     IssueChapterAutomaticDto, IssueChapterReportedCreateDto, IssueChapterReportedDto, IssueReportedTypeDto,
-    IssueSerieAutomaticDto, IssueSerieReportedCreateDto, IssueSerieReportedDto,
+    IssueSerieAutomaticDto, IssueSerieAutomaticType, IssueSerieReportedCreateDto, IssueSerieReportedDto,
 };
 use manax_library::dto::permission::Permission;
 use manax_library::notification::Notification;
@@ -22,6 +24,7 @@ use crate::auth::Caller;
 use crate::db::Connection;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::{Audience, Rated};
+use crate::issues::missing_chapters;
 use crate::schema::{
     automatic_chapter_issues, automatic_serie_issues, chapters, reported_chapter_issue_types, reported_chapter_issues,
     reported_serie_issue_types, reported_serie_issues,
@@ -114,7 +117,7 @@ async fn automatic_chapters(
     path = "/api/issues/series/automatic",
     operation_id = "issues_automatic_series",
     tag = "issues",
-    description = "The problems the server found in the series the caller may see, by serie.",
+    description = "The problems the server found in the series the caller may see, by serie. A missing chapter comes with the ranges of the numbers missing.",
     responses((status = 200, body = Vec<IssueSerieAutomaticDto>)),
     security(("bearer" = [])),
 )]
@@ -124,10 +127,11 @@ async fn automatic_series(
 ) -> ApiResult<Json<Vec<IssueSerieAutomaticDto>>> {
     read_access(&caller, &state, FeatureType::AutomaticIssues)?;
     let visibility = caller.visibility;
-    let rows: Vec<(DateTime<Utc>, i64, i32)> = state
+    type Rows = Vec<(DateTime<Utc>, i64, i32)>;
+    let (rows, mut numbers): (Rows, HashMap<i64, Vec<i64>>) = state
         .db
         .run(move |connection| -> ApiResult<_> {
-            Ok(automatic_serie_issues::table
+            let rows = automatic_serie_issues::table
                 .filter(automatic_serie_issues::serie_id.eq_any(visible_serie_ids(visibility)))
                 .order((automatic_serie_issues::serie_id, automatic_serie_issues::problem))
                 .select((
@@ -135,16 +139,37 @@ async fn automatic_series(
                     automatic_serie_issues::serie_id,
                     automatic_serie_issues::problem,
                 ))
-                .load(connection)?)
+                .load(connection)?;
+            let incomplete = automatic_serie_issues::table
+                .filter(automatic_serie_issues::problem.eq(IssueSerieAutomaticType::MissingChapter as i32))
+                .filter(automatic_serie_issues::serie_id.eq_any(visible_serie_ids(visibility)))
+                .select(automatic_serie_issues::serie_id);
+            let held: Vec<(i64, i64)> = chapters::table
+                .filter(chapters::serie_id.eq_any(incomplete))
+                .select((chapters::serie_id, chapters::number))
+                .load(connection)?;
+            let mut numbers: HashMap<i64, Vec<i64>> = HashMap::new();
+            for (serie_id, number) in held {
+                numbers.entry(serie_id).or_default().push(number);
+            }
+            Ok((rows, numbers))
         })
         .await?;
     let issues = rows
         .into_iter()
         .filter_map(|(created_at, serie_id, problem)| {
+            let problem = problem.try_into().ok()?;
+            let missing_chapters = match problem {
+                IssueSerieAutomaticType::MissingChapter => {
+                    missing_chapters(numbers.remove(&serie_id).unwrap_or_default())
+                }
+                _ => Vec::new(),
+            };
             Some(IssueSerieAutomaticDto {
                 created_at,
                 serie_id,
-                problem: problem.try_into().ok()?,
+                problem,
+                missing_chapters,
             })
         })
         .collect();

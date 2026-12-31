@@ -1358,33 +1358,57 @@ a.poster-card:focus-visible .cover {
 
 /* ---- a serie ---- */
 
+/* Behind everything down to the description. */
 .banner {
-  height: 180px;
+  position: relative;
+  grid-row: 1;
+  grid-column: 1 / -1;
+  margin: 0 calc(-1 * var(--hero-side));
   overflow: hidden;
   background: var(--accent-soft);
   border-bottom: 1px solid var(--border);
 }
 
+/* Dims the banner, more where the text is. */
+.banner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--background) 30%, transparent) 0,
+    color-mix(in srgb, var(--background) 80%, transparent) var(--banner-top),
+    color-mix(in srgb, var(--background) 90%, transparent) 100%
+  );
+}
+
 .banner img {
-  display: block;
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
 .hero {
+  --hero-side: 36px;
+  /* The height of the banner over the title, growing with the page (the window less the navigation). */
+  --banner-top: clamp(180px, 13vw - 29px, 260px);
   display: grid;
   grid-template-columns: 170px minmax(0, 1fr);
   column-gap: 28px;
-  padding: 0 36px 8px;
+  padding: 0 var(--hero-side) 8px;
 }
 
 .hero-poster {
   /* Over the banner. */
   position: relative;
+  grid-row: 1;
+  grid-column: 1;
   width: 170px;
   height: 255px;
-  margin-top: -110px;
+  margin-top: calc(var(--banner-top) - 110px);
+  margin-bottom: 18px;
   object-fit: cover;
   border-radius: var(--radius-large);
   background: var(--control);
@@ -1392,10 +1416,15 @@ a.poster-card:focus-visible .cover {
 }
 
 .hero-body {
+  /* Over the banner. */
+  position: relative;
+  grid-row: 1;
+  grid-column: 2;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding-top: 8px;
+  padding-top: calc(var(--banner-top) + 8px);
+  padding-bottom: 18px;
 }
 
 .hero h1 {
@@ -2493,20 +2522,17 @@ a.tag-card:hover {
     max-height: 20px;
   }
 
-  .banner {
-    height: 100px;
-  }
-
   .hero {
+    --hero-side: 12px;
+    --banner-top: 100px;
     grid-template-columns: 100px minmax(0, 1fr);
     column-gap: 12px;
-    padding: 0 12px 8px;
   }
 
   .hero-poster {
     width: 100px;
     height: 150px;
-    margin-top: -60px;
+    margin-top: calc(var(--banner-top) - 60px);
   }
 
   .tabs.small,

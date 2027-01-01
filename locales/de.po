@@ -226,11 +226,23 @@ msgstr "Noch keine Kategorien."
 msgid "No series in this category."
 msgstr "Keine Serien in dieser Kategorie."
 
-msgid "Ranks"
-msgstr "Ränge"
+msgid "Tier list"
+msgstr "Rangliste"
 
-msgid "You have not ranked any series yet."
-msgstr "Sie haben noch keine Serie eingeordnet."
+msgid "Unranked"
+msgstr "Ohne Rang"
+
+msgid "Drag a poster to another rank to change it."
+msgstr "Ziehen Sie ein Poster in einen anderen Rang, um ihn zu ändern."
+
+msgid "Hold a poster to change its rank."
+msgstr "Halten Sie ein Poster gedrückt, um seinen Rang zu ändern."
+
+msgid "Rate"
+msgstr "Einordnen"
+
+msgid "Rate this serie"
+msgstr "Diese Serie einordnen"
 
 msgid "Your rank"
 msgstr "Ihr Rang"

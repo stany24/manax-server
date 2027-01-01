@@ -1,15 +1,23 @@
-<header class="page-header"><h1>{{ lang.t("Ranks") }}</h1></header>
+<header class="page-header"><h1>{{ lang.t("Tier list") }}</h1></header>
 {% include "live.html" %}
-<div class="page tiers">
-{% if groups.is_empty() %}
-<p class="muted">{{ lang.t("You have not ranked any series yet.") }}</p>
+<div class="page tiers" data-tiers{% if !ranks.is_empty() %} data-can-rank{% endif %}>
+{% if !ranks.is_empty() %}
+<p class="muted tiers-hint"><span class="for-mouse">{{ lang.t("Drag a poster to another rank to change it.") }}</span><span class="for-touch">{{ lang.t("Hold a poster to change its rank.") }}</span></p>
+<p class="tiers-message" role="status" data-rank-message></p>
+{% include "rank_dialog.html" %}
 {% endif %}
-{% for group in groups %}
-<section class="tier">
-  <h2>{{ group.name }}</h2>
-  <div class="tier-series">
-    {% for card in group.series %}<a class="tier-card" href="/web/series/{{ card.id }}" title="{{ card.title }}"><img src="/web/series/{{ card.id }}/poster" alt="" loading="lazy" width="64" height="96"><span class="card-title">{{ card.title }}</span></a>{% endfor %}
+<div class="tier-board">
+  <div class="tier-rows" data-tier-scroll>
+    {% for tier in list.tiers %}
+    <section class="tier" data-tier="{{ tier.id }}">
+      <h2>{{ tier.name }}</h2>
+      {% let cards = &tier.series %}{% include "tier_series.html" %}
+    </section>
+    {% endfor %}
   </div>
-</section>
-{% endfor %}
+  <section class="tier unranked" data-tier="">
+    <h2>{{ lang.t("Unranked") }}</h2>
+    <div class="tier-pool" data-tier-scroll>{% let cards = &list.unranked %}{% include "tier_series.html" %}</div>
+  </section>
+</div>
 </div>

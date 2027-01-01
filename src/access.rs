@@ -28,6 +28,7 @@ use manax_library::dto::user_category::UserCategoryDto;
 
 use crate::auth::Caller;
 use crate::categories::categories_of;
+use crate::db::lowercase;
 use crate::error::ApiResult;
 use crate::features::Features;
 use crate::ranking::{my_ranks_of, scale};
@@ -41,7 +42,7 @@ use crate::serie::{self, find_chapter, latest_series};
 use crate::serie::{load_persons, load_series, person_name};
 use crate::state::AppState;
 use crate::stats::self_stats_of;
-use crate::visibility::{ReadContext, Visibility, visible_libraries, visible_serie_ids, visible_tags};
+use crate::visibility::{ReadContext, Visibility, visible_libraries, visible_serie_ids, visible_series, visible_tags};
 
 #[derive(Clone)]
 pub struct Access {
@@ -57,6 +58,29 @@ pub struct Access {
 pub struct Cover {
     pub id: i64,
     pub title: String,
+}
+
+/// Every serie the user may see, by the rank they gave it.
+#[derive(Default)]
+pub struct TierList {
+    /// The whole scale, best rank first.
+    pub tiers: Vec<Tier>,
+    pub unranked: Vec<Placed>,
+}
+
+/// A rank and the series given it, by title.
+pub struct Tier {
+    pub id: i64,
+    pub name: String,
+    pub series: Vec<Placed>,
+}
+
+/// A serie of the tier list.
+pub struct Placed {
+    pub id: i64,
+    pub title: String,
+    /// Where it is among all the series by title, whatever their rank.
+    pub place: usize,
 }
 
 /// A serie in a grid, with how far the user is in it as the client marks its covers: nothing for a serie not started.
@@ -975,30 +999,43 @@ impl Access {
         Ok(ranks)
     }
 
-    /// The series the user ranked, under the name of each rank, the best first; a rank given to none is left out.
-    pub fn ranked(&self, connection: &mut SqliteConnection) -> QueryResult<Vec<(String, Vec<Cover>)>> {
+    /// The series under the ranks the user gave them; none without `ReadSeries`, no rank without `ReadRanks`.
+    pub fn tier_list(&self, connection: &mut SqliteConnection) -> QueryResult<TierList> {
         if !self.holds(Permission::ReadRanks) {
-            return Ok(Vec::new());
+            return Ok(TierList::default());
         }
-        let mut given: HashMap<i64, Vec<i64>> = HashMap::new();
-        for rank in my_ranks_of(connection, self.user_id(), self.visibility())? {
-            given.entry(rank.rank_id).or_default().push(rank.serie_id);
-        }
-        let mut ranked = Vec::new();
-        for rank in scale(connection)?.into_iter().rev() {
-            let Some(ids) = given.remove(&rank.id) else {
-                continue;
-            };
-            let series = self.covers(connection, &ids)?;
-            if !series.is_empty() {
-                ranked.push((rank.name, series));
+        let mut tiers: Vec<Tier> = scale(connection)?
+            .into_iter()
+            .rev()
+            .map(|rank| Tier {
+                id: rank.id,
+                name: rank.name,
+                series: Vec::new(),
+            })
+            .collect();
+        let mut unranked = Vec::new();
+        if self.holds(Permission::ReadSeries) {
+            let given: HashMap<i64, i64> = my_ranks_of(connection, self.user_id(), self.visibility())?
+                .into_iter()
+                .map(|rank| (rank.serie_id, rank.rank_id))
+                .collect();
+            // Every serie at once: no more of each is read than shown.
+            let titles: Vec<(i64, String)> = visible_series(self.visibility())
+                .order((lowercase(series::title).asc(), series::id))
+                .select((series::id, series::title))
+                .load(connection)?;
+            for (place, (id, title)) in titles.into_iter().enumerate() {
+                let rank = given.get(&id);
+                let tier = tiers.iter_mut().find(|tier| Some(&tier.id) == rank);
+                tier.map_or(&mut unranked, |tier| &mut tier.series)
+                    .push(Placed { id, title, place });
             }
         }
-        Ok(ranked)
+        Ok(TierList { tiers, unranked })
     }
 
-    /// The name of the rank the user gave the serie.
-    pub fn rank_of(&self, connection: &mut SqliteConnection, serie: &SerieDto) -> QueryResult<Option<String>> {
+    /// The rank the user gave the serie: its id and name.
+    pub fn rank_of(&self, connection: &mut SqliteConnection, serie: &SerieDto) -> QueryResult<Option<(i64, String)>> {
         if !self.holds(Permission::ReadRanks) {
             return Ok(None);
         }
@@ -1006,7 +1043,7 @@ impl Access {
             .inner_join(ranks::table)
             .filter(user_ranks::user_id.eq(self.user_id()))
             .filter(user_ranks::serie_id.eq(serie.id))
-            .select(ranks::name)
+            .select((ranks::id, ranks::name))
             .first(connection)
             .optional()
     }

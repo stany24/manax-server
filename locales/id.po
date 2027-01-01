@@ -225,11 +225,23 @@ msgstr "Belum ada kategori."
 msgid "No series in this category."
 msgstr "Tidak ada seri di kategori ini."
 
-msgid "Ranks"
-msgstr "Peringkat"
+msgid "Tier list"
+msgstr "Daftar tingkatan"
 
-msgid "You have not ranked any series yet."
-msgstr "Anda belum memeringkat seri apa pun."
+msgid "Unranked"
+msgstr "Tanpa peringkat"
+
+msgid "Drag a poster to another rank to change it."
+msgstr "Seret poster ke peringkat lain untuk mengubahnya."
+
+msgid "Hold a poster to change its rank."
+msgstr "Tahan poster untuk mengubah peringkatnya."
+
+msgid "Rate"
+msgstr "Beri peringkat"
+
+msgid "Rate this serie"
+msgstr "Beri peringkat seri ini"
 
 msgid "Your rank"
 msgstr "Peringkat Anda"

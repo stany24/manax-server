@@ -2782,8 +2782,23 @@ async fn the_categories_page_is_refused_as_the_api_is() {
     );
 }
 
+/// The rows of the tier list: the name of each and the titles of its series.
+fn tiers(page: &str) -> Vec<(String, Vec<String>)> {
+    page.split("data-tier=\"")
+        .skip(1)
+        .map(|row| {
+            let row = row.split("</section>").next().unwrap();
+            let name = row.split("<h2>").nth(1).unwrap().split("</h2>").next().unwrap();
+            (
+                name.to_owned(),
+                titles(row).iter().map(|title| title.to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn the_ranks_page_lists_the_series_by_rank_and_the_serie_page_shows_the_rank() {
+async fn the_tier_list_puts_every_serie_under_its_rank_and_the_serie_page_shows_the_rank() {
     let server = Server::with_web().await;
     set_feature(&server, FeatureType::Ranks, true);
     let (browser, user) = own(&server, "kid", "Everyone", &OWN_PERMISSIONS).await;
@@ -2802,20 +2817,22 @@ async fn the_ranks_page_lists_the_series_by_rank_and_the_serie_page_shows_the_ra
     let page = browser.get("/web/ranks").await;
     assert_eq!(page.status, StatusCode::OK);
     let text = page.text();
-    let names: Vec<&str> = text
-        .split("<h2>")
-        .skip(1)
-        .map(|part| part.split("</h2>").next().unwrap())
+    let tiers = tiers(&text);
+    let names: Vec<&str> = tiers.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names.first(), Some(&"SSS"), "highest value first, empty ones too");
+    assert_eq!(names.last(), Some(&"Unranked"));
+    let filled: Vec<(&str, Vec<&str>)> = tiers
+        .iter()
+        .filter(|(_, series)| !series.is_empty())
+        .map(|(name, series)| (name.as_str(), series.iter().map(String::as_str).collect()))
         .collect();
-    assert_eq!(names, ["S", "A"], "highest value first, no empty rank: {text}");
-    let top_part = text
-        .split("<h2>S</h2>")
-        .nth(1)
-        .unwrap()
-        .split("</section>")
-        .next()
-        .unwrap();
-    assert_eq!(titles(top_part), ["Beta"], "not the hidden serie, not another user's");
+    assert_eq!(
+        filled,
+        [("S", vec!["Beta"]), ("A", vec!["Alpha"]), ("Unranked", vec!["Gamma"])],
+        "not the hidden serie, not another user's rank"
+    );
+    assert!(!text.contains("data-can-rank"), "read only without the permission");
+    assert!(!text.contains("data-rank-dialog"));
     assert!(text.contains(r#"data-live="series images ranks""#));
 
     let ranked = browser.get(&format!("/web/series/{a}")).await.text();
@@ -2846,17 +2863,41 @@ async fn the_ranks_page_lists_the_series_by_rank_and_the_serie_page_shows_the_ra
             .text()
             .contains("Your rank")
     );
+}
 
-    // None given yet.
+#[tokio::test]
+async fn a_serie_is_rated_from_its_page_and_the_tier_list() {
+    let server = Server::with_web().await;
     set_feature(&server, FeatureType::Ranks, true);
-    let (empty, _) = own(&server, "empty", "Adult", &OWN_PERMISSIONS).await;
+    let permissions = [&OWN_PERMISSIONS[..], &[Permission::SetMyRank]].concat();
+    let (browser, user) = own(&server, "kid", "Everyone", &permissions).await;
+    let serie = server.add_serie("Alpha", Some("Everyone")).await;
+    let path = format!("/web/series/{serie}");
+
+    let page = browser.get(&path).await.text();
     assert!(
-        empty
-            .get("/web/ranks")
-            .await
-            .text()
-            .contains("You have not ranked any series yet.")
+        page.contains(&format!(r#"data-rate="{serie}" data-rank="">"#)),
+        "{page}"
     );
+    assert!(page.contains("</svg>Rate</button>"));
+    let dialog = page.split("data-rank-dialog").nth(1).unwrap();
+    assert!(
+        dialog.find("<span>SSS</span>") < dialog.find("<span>S</span>"),
+        "best first"
+    );
+
+    let best = rank(&server, "S").await;
+    give_rank(&server, user, serie, best).await;
+    let page = browser.get(&path).await.text();
+    assert!(
+        page.contains(&format!(
+            r#"data-rate="{serie}" data-rank="{best}" aria-label="Your rank: S""#
+        )),
+        "{page}"
+    );
+
+    let list = browser.get("/web/ranks").await.text();
+    assert!(list.contains("data-can-rank") && list.contains("data-rank-dialog"));
 }
 
 /// A title is part of the serie, wherever a page names it: `ReadSeries`, as `api/series/{id}`.
@@ -3556,11 +3597,15 @@ async fn selected_series_are_marked_categorized_and_ranked() {
         .post("/web/series/batch/rank", &[("serie", &serie), ("rank", &best)])
         .await;
     assert_eq!(answer.json::<Value>(), json!({"failed": 0}));
-    assert!(browser.get("/web/ranks").await.text().contains("First"));
+    let under_best = async || {
+        let rows = tiers(&browser.get("/web/ranks").await.text());
+        rows.into_iter().find(|(name, _)| name == "S").unwrap().1
+    };
+    assert_eq!(under_best().await, ["First"]);
     browser
         .post("/web/series/batch/rank", &[("serie", &serie), ("rank", "")])
         .await;
-    assert!(!browser.get("/web/ranks").await.text().contains("First"));
+    assert!(under_best().await.is_empty());
 }
 
 #[tokio::test]

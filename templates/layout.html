@@ -13,6 +13,7 @@
 <script src="{{ urls.live }}" defer></script>
 <script src="{{ urls.lists }}" type="module"></script>
 <script src="{{ urls.select }}" type="module"></script>
+<script src="{{ urls.ranks }}" type="module"></script>
 {# Not deferred: the theme chosen is set before anything is drawn. #}
 <script src="{{ urls.ui }}"></script>
 </head>
@@ -29,7 +30,7 @@
     {% if who.persons %}<a href="/web/persons" data-section="persons"{% if section == "persons" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg><span>{{ lang.t("People") }}</span></a>{% endif %}
     {% if who.categories %}<a href="/web/categories" data-section="categories"{% if section == "categories" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span>{{ lang.t("Categories") }}</span></a>{% endif %}
     {% if who.ranks || who.stats %}<p class="nav-heading">{{ lang.t("Manage") }}</p>{% endif %}
-    {% if who.ranks %}<a href="/web/ranks" data-section="ranks"{% if section == "ranks" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg><span>{{ lang.t("Ranks") }}</span></a>{% endif %}
+    {% if who.ranks %}<a href="/web/ranks" data-section="ranks"{% if section == "ranks" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg><span>{{ lang.t("Tier list") }}</span></a>{% endif %}
     {% if who.stats %}<a href="/web/stats" data-section="stats"{% if section == "stats" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-bars"/></svg><span>{{ lang.t("Statistics") }}</span></a>{% endif %}
     <p class="nav-heading">{{ lang.t("Settings") }}</p>
     <a href="/web/settings" data-section="settings"{% if section == "settings" %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span>{{ lang.t("UI settings") }}</span></a>

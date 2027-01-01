@@ -9,6 +9,7 @@
   </div>
 </dialog>
 {% endif %}
+{% if !ranks.is_empty() %}{% include "rank_dialog.html" %}{% endif %}
 <article class="hero">
   <div class="banner">{% if banner %}<img src="/web/series/{{ id }}/banner" alt="">{% endif %}</div>
   <img class="hero-poster" src="/web/series/{{ id }}/poster" alt="" width="200" height="300">
@@ -30,10 +31,11 @@
     {% endif %}
     <p class="actions">
       {% if let Some(list) = chapters %}{% if let Some(next) = list.next %}<a class="button primary" href="/web/chapters/{{ next.id }}"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>{% if next.started %}{{ lang.t("Continue") }}{% else %}{{ lang.t("Start") }}{% endif %} · {{ lang.chapter(lang.t("Ch."), *next.number, next.title.as_deref()) }}</a>{% endif %}{% endif %}
-      {% if let Some(rank) = rank %}<a class="button" href="/web/ranks" aria-label="{{ lang.t("Your rank") }}: {{ rank }}" title="{{ lang.t("Your rank") }}"><svg class="icon" aria-hidden="true"><use href="#i-star-filled"/></svg>{{ rank }}</a>{% endif %}
+      {% if !ranks.is_empty() %}<button type="button" class="button" data-rate="{{ id }}" data-rank="{% if let Some(rank) = rank %}{{ rank.0 }}{% endif %}"{% if let Some(rank) = rank %} aria-label="{{ lang.t("Your rank") }}: {{ rank.1 }}" title="{{ lang.t("Your rank") }}"{% endif %}><svg class="icon" aria-hidden="true"><use href="#{% if rank.is_some() %}i-star-filled{% else %}i-star{% endif %}"/></svg>{% if let Some(rank) = rank %}{{ rank.1 }}{% else %}{{ lang.t("Rate") }}{% endif %}</button>{% else if let Some(rank) = rank %}<a class="button" href="/web/ranks" aria-label="{{ lang.t("Your rank") }}: {{ rank.1 }}" title="{{ lang.t("Your rank") }}"><svg class="icon" aria-hidden="true"><use href="#i-star-filled"/></svg>{{ rank.1 }}</a>{% endif %}
       {% if categories.is_some() %}<button type="button" class="button" data-serie-categories-open><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>{{ lang.t("Categories") }}</button>{% endif %}
     </p>
     {% if categories.is_some() %}<p class="muted" role="status" data-serie-categories-message></p>{% endif %}
+    {% if !ranks.is_empty() %}<p class="muted" role="status" data-rank-message></p>{% endif %}
   </div>
   {% if !description.is_empty() %}<p class="description">{{ description }}</p>{% endif %}
 </article>

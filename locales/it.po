@@ -226,11 +226,23 @@ msgstr "Ancora nessuna categoria."
 msgid "No series in this category."
 msgstr "Nessuna serie in questa categoria."
 
-msgid "Ranks"
-msgstr "Fasce"
+msgid "Tier list"
+msgstr "Classifica a fasce"
 
-msgid "You have not ranked any series yet."
-msgstr "Ancora nessuna serie classificata."
+msgid "Unranked"
+msgstr "Senza fascia"
+
+msgid "Drag a poster to another rank to change it."
+msgstr "Trascinare un poster in un'altra fascia per cambiarla."
+
+msgid "Hold a poster to change its rank."
+msgstr "Tenere premuto un poster per cambiarne la fascia."
+
+msgid "Rate"
+msgstr "Classifica"
+
+msgid "Rate this serie"
+msgstr "Classifica questa serie"
 
 msgid "Your rank"
 msgstr "La propria fascia"

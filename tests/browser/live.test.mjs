@@ -38,7 +38,7 @@ journey('what changes on the server shows on the page open, in place', async ({ 
   // The navigation is not in the content: a feature turned on loads the page again.
   await page.reads('.sidebar a[data-section="ranks"]', []);
   await server.turnOn('ranks');
-  await page.reads('.sidebar a[data-section="ranks"]', ['Ranks']);
+  await page.reads('.sidebar a[data-section="ranks"]', ['Tier list']);
   assert.ok(!(await page.isMarked()));
   // The cover that was not there yet.
   page.allow(new RegExp(`status of 404 .*/web/series/${beta}/poster$`));

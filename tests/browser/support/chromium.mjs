@@ -378,6 +378,33 @@ class Page {
     await this.#touch('touchEnd', []);
   }
 
+  /// The mouse takes the element with this text to `to`, or does not let go yet.
+  async drag(selector, text, to, { release = true } = {}) {
+    // Found first: what is scrolled to reach it does not move the element taken.
+    await this.#reach(to, null, [0.5, 0.5]);
+    const start = await this.#reach(selector, text, [0.5, 0.5]);
+    const end = await this.evaluate((to) => {
+      const box = document.querySelector(to).getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    }, to);
+    const mouse = (type, point, buttons) =>
+      this.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', buttons, clickCount: 1 });
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...start });
+    await mouse('mousePressed', start, 1);
+    for (const part of [0.1, 0.5, 1]) {
+      const point = { x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part };
+      await mouse('mouseMoved', point, 1);
+    }
+    if (release) await mouse('mouseReleased', end, 0);
+  }
+
+  /// A finger held on the element with this text until `shown` is there.
+  async hold(selector, text, shown) {
+    await this.#touch('touchStart', [await this.#reach(selector, text, [0.5, 0.5])]);
+    await this.until((shown) => !!document.querySelector(shown), shown);
+    await this.#touch('touchEnd', []);
+  }
+
   wheel(deltaY) {
     const middle = { x: DESKTOP.width / 2, y: DESKTOP.height / 2 };
     return this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...middle, deltaX: 0, deltaY });

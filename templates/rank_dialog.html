@@ -1,0 +1,10 @@
+<dialog data-rank-dialog aria-labelledby="rank-dialog-title" data-error="{{ lang.t("Something went wrong.") }}">
+  <h2 id="rank-dialog-title">{{ lang.t("Rate this serie") }}</h2>
+  <p class="muted" data-rank-serie hidden></p>
+  {% for rank in ranks %}<label class="choice"><input type="radio" name="given-rank" value="{{ rank.0 }}"><span>{{ rank.1 }}</span></label>{% endfor %}
+  <label class="choice" data-no-rank hidden><input type="radio" name="given-rank" value=""><span>{{ lang.t("No rank") }}</span></label>
+  <div class="dialog-actions">
+    <button type="button" class="button" data-rank-close>{{ lang.t("Cancel") }}</button>
+    <button type="button" class="button primary" data-rank-apply>{{ lang.t("Rate") }}</button>
+  </div>
+</dialog>

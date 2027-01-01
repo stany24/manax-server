@@ -226,11 +226,23 @@ msgstr "Todavía no hay categorías."
 msgid "No series in this category."
 msgstr "No hay series en esta categoría."
 
-msgid "Ranks"
-msgstr "Rangos"
+msgid "Tier list"
+msgstr "Clasificación por rangos"
 
-msgid "You have not ranked any series yet."
-msgstr "Todavía no ha clasificado ninguna serie."
+msgid "Unranked"
+msgstr "Sin rango"
+
+msgid "Drag a poster to another rank to change it."
+msgstr "Arrastre un póster a otro rango para cambiarlo."
+
+msgid "Hold a poster to change its rank."
+msgstr "Mantenga pulsado un póster para cambiar su rango."
+
+msgid "Rate"
+msgstr "Clasificar"
+
+msgid "Rate this serie"
+msgstr "Clasificar esta serie"
 
 msgid "Your rank"
 msgstr "Su rango"

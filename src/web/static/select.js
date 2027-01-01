@@ -2,6 +2,7 @@
 // selecting, Escape ends. What is decided without the page is `selection.js`. No library, no inline script: the pages'
 // CSP allows these files only. The categories dialog of a serie's page is here too: it sends to the same route.
 import { Selection, nextMark, scope } from './selection.js';
+import { post, refresh } from './send.js';
 
 (() => {
   const selection = new Selection();
@@ -52,30 +53,6 @@ import { Selection, nextMark, scope } from './selection.js';
   function failed() {
     message = bar()?.dataset.error ?? '';
     draw();
-  }
-
-  // The page's content, fetched again from the address on screen: covers and marks follow what was done. Asked from
-  // `#live`, which adds no entry to the history.
-  function refresh() {
-    window.htmx?.ajax('GET', location.pathname + location.search, {
-      source: '#live',
-      target: '#content',
-      swap: 'innerHTML show:window:top',
-    });
-  }
-
-  // What the server did not change, or why it refused: texts of `root`.
-  async function post(path, body, root) {
-    try {
-      const response = await fetch(path, { method: 'POST', body });
-      // The one conflict: the name of a new category.
-      if (response.status === 409) return { done: false, message: root?.dataset.taken ?? '' };
-      if (!response.ok || response.redirected) throw new Error(String(response.status));
-      const outcome = await response.json();
-      return { done: true, message: outcome.failed > 0 ? `${root?.dataset.failed ?? ''} ${outcome.failed}` : '' };
-    } catch {
-      return { done: false, message: root?.dataset.error ?? '' };
-    }
   }
 
   async function send(path, fields) {

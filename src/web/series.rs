@@ -294,8 +294,10 @@ struct SeriePage {
     credits: Vec<Credit>,
     related: Vec<Related>,
     similar: Vec<Related>,
-    /// The name of the rank the user gave the serie.
-    rank: Option<String>,
+    /// The rank the user gave the serie: its id and name.
+    rank: Option<(i64, String)>,
+    /// The ranks the user may give, best first; empty when they may give none.
+    ranks: Vec<(i64, String)>,
     /// The user's categories and whether the serie is in each; none when they may not change them.
     categories: Option<Vec<(i64, String, bool)>>,
     chapters: Option<ChapterList>,
@@ -389,6 +391,11 @@ pub async fn serie(
                 related,
                 similar,
                 rank: access.rank_of(connection, &serie)?,
+                ranks: access
+                    .ranks_to_give(connection)?
+                    .into_iter()
+                    .map(|rank| (rank.id, rank.name))
+                    .collect(),
                 categories: access.own_categories(connection)?.map(|categories| {
                     categories
                         .into_iter()

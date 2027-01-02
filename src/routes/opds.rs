@@ -31,6 +31,7 @@ const MAX_PAGE: i64 = 100_000;
 const PAGE_TYPE: &str = "image/jpeg";
 /// What a filter takes at most of each kind: far more than any user picks.
 const MAX_VALUES: usize = 100;
+/// In characters. The rest of a longer query is ignored: some titles are longer, and their start still finds them.
 const MAX_QUERY_LENGTH: usize = 200;
 
 pub fn routes() -> Router<AppState> {
@@ -572,7 +573,13 @@ impl Filter {
         let min_chapters = bound(params, "minChapters")?;
         let max_chapters = bound(params, "maxChapters")?;
         let search = Search {
-            query: params.first("q").unwrap_or("").to_owned(),
+            query: params
+                .first("q")
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(MAX_QUERY_LENGTH)
+                .collect(),
             included_libraries: numbers(params, "library")?,
             excluded_libraries: numbers(params, "excludeLibrary")?,
             included_statuses: statuses(params, "status")?,
@@ -603,7 +610,7 @@ impl Filter {
             search.excluded_age_ratings.len(),
             search.included_read_statuses.len(),
         ];
-        if search.query.trim().chars().count() > MAX_QUERY_LENGTH || counts.iter().any(|count| *count > MAX_VALUES) {
+        if counts.iter().any(|count| *count > MAX_VALUES) {
             return Err(invalid());
         }
         Ok(Self {

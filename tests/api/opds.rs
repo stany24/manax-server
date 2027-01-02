@@ -641,7 +641,6 @@ async fn search_and_filters_narrow_the_series_and_keep_to_the_next_pages() {
         "/opds/v1.2/series?person=1",
         "/opds/v1.2/series?person=1:x",
         "/opds/v1.2/series?status=Nope",
-        &format!("/opds/v1.2/search?q={}", "a".repeat(201)),
         &format!("/opds/v1.2/series?{}", "tag=1&".repeat(101)),
     ] {
         server
@@ -649,6 +648,21 @@ async fn search_and_filters_narrow_the_series_and_keep_to_the_next_pages() {
             .await
             .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
     }
+}
+
+/// Some light novel titles pass the 200 characters a query keeps.
+#[tokio::test]
+async fn a_serie_is_found_by_the_whole_of_a_long_title() {
+    let server = Server::start().await;
+    server.sign_in("owner", PASSWORD).await;
+    let title = "Sorcerer".repeat(30);
+    server.add_serie(&title, None).await;
+    server.add_serie("Slime", None).await;
+
+    let found = server
+        .feed(&format!("/opds/v1.2/series?q={title}"), "owner", ATOM_ACQUISITION)
+        .await;
+    assert_eq!(found.titles(), [title.as_str()]);
 }
 
 /// As the search of the API: a filter on what the caller may not read is ignored, and the feed does not repeat it.

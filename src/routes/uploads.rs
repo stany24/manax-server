@@ -281,6 +281,7 @@ async fn replace_special(
     caller.require(Permission::UploadChapter)?;
     state.features.require(FeatureType::SpecialChapters)?;
     let (_, archive) = read_archive(form).await?;
+    tracing::info!("{} replacing special chapter {id}", caller.log_name());
     content::replace_special(&state, &caller, id, archive).await?;
     Ok(StatusCode::OK)
 }

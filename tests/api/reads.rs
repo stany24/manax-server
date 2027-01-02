@@ -10,6 +10,7 @@ use manax_server::schema::reads;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::chapter_uploads::{chapter_with_pages, post_chapter};
 use crate::common::{Answer, PASSWORD, Server, png};
 use crate::push::{connect, events};
 
@@ -317,6 +318,48 @@ async fn read_events_reach_the_reader_only() {
     );
     assert_eq!(received[0]["payload"]["date"], json!("2020-01-01T00:00:00Z"));
     assert_eq!(events(&mut other_socket).await, Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn the_reads_of_a_replaced_chapter_follow_its_pages() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await;
+    let token = &owner.access_token;
+    let me = owner.user.id;
+    let other = server
+        .add_user("other", PASSWORD, "Adult", &[Permission::ReadChapterRead])
+        .await;
+    let serie = server.add_serie("One", None).await;
+    std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
+    let fields = [("SerieId", serie.to_string()), ("Number", "1".to_owned())];
+    let added = post_chapter(&server, "/api/chapters", token, &fields, 4).await;
+    assert_eq!(added.status, StatusCode::CREATED);
+    let (chapter, _) = chapter_with_pages(&server, serie, 4).await;
+    server.add_read_at(chapter, me, 3, "2020-01-01T00:00:00Z").await;
+    server.add_read_at(chapter, other, 1, "2020-01-02T00:00:00Z").await;
+    let dates = [
+        server.stored_read(chapter, me).await.unwrap().1,
+        server.stored_read(chapter, other).await.unwrap().1,
+    ];
+    let mut socket = connect(server.listen().await, token).await;
+
+    // Finished by the owner, half read by the other: longer, shorter, then as long.
+    for (pages, finished, half) in [(6, 5, 2), (2, 1, 0), (2, 1, 0)] {
+        let replaced = post_chapter(&server, "/api/chapters/replacements", token, &fields, pages).await;
+        assert_eq!(replaced.status, StatusCode::OK);
+        assert_eq!(server.stored_read(chapter, me).await, Some((finished, dates[0])));
+        assert_eq!(server.stored_read(chapter, other).await, Some((half, dates[1])));
+    }
+
+    // Each user hears of their own read, when it moved.
+    server.hub.notify(Audience::User(me), Notification::PersonDeleted(0));
+    let received: Vec<Value> = events(&mut socket)
+        .await
+        .into_iter()
+        .filter(|event| event["type"] == "ReadCreated")
+        .map(|event| json!([event["payload"]["userId"], event["payload"]["page"]]))
+        .collect();
+    assert_eq!(received, [json!([me, 5]), json!([me, 1])]);
 }
 
 #[tokio::test]

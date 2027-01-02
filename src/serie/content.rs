@@ -31,6 +31,7 @@ use crate::hub::{Audience, Rated};
 use crate::images::{self, CheckedChapter};
 use crate::issues;
 use crate::logging::sanitize;
+use crate::reads;
 use crate::schema::{chapters, series, special_chapters};
 use crate::state::AppState;
 use crate::storage::serie_files::{HeldSerie, SerieLocation};
@@ -271,12 +272,13 @@ pub(crate) async fn replace_chapter(
             .await?;
         let file = ChapterFile::Numbered(i64::from(number));
         let staged = stage(&serie, file, settings.archive_format, archive).await?;
-        let replaced = state
+        let (replaced, moved) = state
             .db
-            .run(move |connection| -> ApiResult<ChapterDto> {
+            .run(move |connection| -> ApiResult<_> {
                 let now = Utc::now();
                 // The file goes in place last, the row being undone if it cannot: the previous one survives until then.
-                connection.immediate_transaction(|connection| -> ApiResult<ChapterDto> {
+                connection.immediate_transaction(|connection| -> ApiResult<_> {
+                    let before = stored(connection, chapter_id)?.number_of_pages;
                     diesel::update(chapters::table.find(chapter_id))
                         .set((
                             chapters::title.eq(chapter.title),
@@ -287,8 +289,9 @@ pub(crate) async fn replace_chapter(
                         ))
                         .execute(connection)?;
                     let replaced = stored(connection, chapter_id)?;
+                    let moved = reads::move_to_replacement(connection, chapter_id, before, replaced.number_of_pages)?;
                     staged.commit().map_err(|error| unstored(serie_id, file, error))?;
-                    Ok(replaced)
+                    Ok((replaced, moved))
                 })
             })
             .await?;
@@ -299,6 +302,7 @@ pub(crate) async fn replace_chapter(
             readers(serie_id, Permission::ReadChapters),
             Notification::ChapterUpdated(replaced),
         );
+        reads::announce_moved(&state, moved);
         serie_changed(
             &state,
             SerieChange::Chapters {
@@ -539,11 +543,12 @@ pub(crate) async fn replace_special(state: &AppState, caller: &Caller, id: i64, 
             .await?;
         let file = ChapterFile::Special(id);
         let staged = stage(&serie, file, format, archive).await?;
-        let replaced = state
+        let (replaced, moved) = state
             .db
-            .run(move |connection| -> ApiResult<ChapterDto> {
+            .run(move |connection| -> ApiResult<_> {
                 // The file goes in place last, as for a numbered chapter.
-                connection.immediate_transaction(|connection| -> ApiResult<ChapterDto> {
+                connection.immediate_transaction(|connection| -> ApiResult<_> {
+                    let before = stored(connection, id)?.number_of_pages;
                     diesel::update(special_chapters::table.find(id))
                         .set((
                             special_chapters::number_of_pages.eq(pages),
@@ -552,8 +557,9 @@ pub(crate) async fn replace_special(state: &AppState, caller: &Caller, id: i64, 
                         ))
                         .execute(connection)?;
                     let replaced = stored(connection, id)?;
+                    let moved = reads::move_to_replacement(connection, id, before, replaced.number_of_pages)?;
                     staged.commit().map_err(|error| unstored(serie_id, file, error))?;
-                    Ok(replaced)
+                    Ok((replaced, moved))
                 })
             })
             .await?;
@@ -566,6 +572,7 @@ pub(crate) async fn replace_special(state: &AppState, caller: &Caller, id: i64, 
             readers(serie_id, Permission::ReadChapters),
             Notification::ChapterUpdated(replaced),
         );
+        reads::announce_moved(&state, moved);
         serie_changed(
             &state,
             SerieChange::Chapters {

@@ -146,6 +146,55 @@ fn pages_reached(connection: &mut SqliteConnection, user_id: i64, series: &[i64]
     Ok(found.into_iter().map(|(id, page)| (id, unsigned(page))).collect())
 }
 
+/// Moves every user's read of a chapter whose file was replaced, `before` and `now` being its numbers of pages. The dates
+/// and the history stay: nobody read anything. Returns the reads moved, for [`announce_moved`]. In the transaction of the
+/// caller.
+pub(crate) fn move_to_replacement(
+    connection: &mut SqliteConnection,
+    chapter_id: i64,
+    before: u32,
+    now: u32,
+) -> ApiResult<Vec<ReadDto>> {
+    if before == now {
+        return Ok(Vec::new());
+    }
+    let reads: Vec<(i64, i64, DateTime<Utc>)> = every_read::table
+        .filter(every_read::chapter_id.eq(chapter_id))
+        .select((every_read::user_id, every_read::page, every_read::date))
+        .order(every_read::user_id)
+        .load(connection)?;
+    let mut moved = Vec::new();
+    for (user_id, page, date) in reads {
+        let page = unsigned(page);
+        let target = page_in_replacement(page, before, now);
+        if target != page {
+            moved.push(store(connection, user_id, chapter_id, target, date)?);
+        }
+    }
+    Ok(moved)
+}
+
+/// Tells each user of their read moved by [`move_to_replacement`].
+pub(crate) fn announce_moved(state: &AppState, moved: Vec<ReadDto>) {
+    for read in moved {
+        state
+            .hub
+            .notify(Audience::User(read.user_id), Notification::ReadCreated(read));
+    }
+}
+
+/// Where a read at `page` (from 0) of a chapter of `before` pages goes in its replacement of `now` pages. A finished one
+/// stays finished. Another keeps its share of the chapter, rounded down so that no page is skipped, and stays unfinished,
+/// unless the replacement has a single page.
+fn page_in_replacement(page: u32, before: u32, now: u32) -> u32 {
+    if is_finished(page, before) {
+        return last_page(now);
+    }
+    // Counted from 1, as the user sees it. Below `now`, as the page is below `before`.
+    let reached = (u64::from(page) + 1) * u64::from(now) / u64::from(before);
+    (reached as u32).clamp(1, last_page(now).max(1)) - 1
+}
+
 /// Replaces the page reached before, unless the chapter was already finished. A date later than now is now. Without
 /// `mark` it also enters the history, with its `seconds`, finished chapter or not. 403 without `WriteChapterRead`.
 pub(crate) async fn record(state: &AppState, caller: &Caller, create: ReadCreateDto) -> ApiResult<()> {
@@ -468,4 +517,33 @@ pub(crate) fn progress_of(
         .collect();
     items.sort_by_key(|item| item.serie_id);
     Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_keeps_its_share_of_a_replaced_chapter() {
+        // Finished, whatever the sizes.
+        assert_eq!(page_in_replacement(19, 20, 22), 21);
+        assert_eq!(page_in_replacement(4, 5, 40), 39);
+        assert_eq!(page_in_replacement(19, 20, 12), 11);
+        assert_eq!(page_in_replacement(0, 1, 3), 2);
+        // Partly read: pages 15 of 20, 9 of 12 and 22 of 30.
+        assert_eq!(page_in_replacement(14, 20, 12), 8);
+        assert_eq!(page_in_replacement(14, 20, 30), 21);
+        // Never before the first page, nor finished by the replacement.
+        assert_eq!(page_in_replacement(0, 20, 3), 0);
+        assert_eq!(page_in_replacement(18, 20, 200), 189);
+        for before in 2..30 {
+            for now in 2..30 {
+                for page in 0..before - 1 {
+                    assert!(!is_finished(page_in_replacement(page, before, now), now));
+                }
+            }
+        }
+        // A single page is finished by any read.
+        assert_eq!(page_in_replacement(7, 20, 1), 0);
+    }
 }

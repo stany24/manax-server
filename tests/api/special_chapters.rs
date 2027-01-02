@@ -197,11 +197,27 @@ async fn special_chapters_are_moved_renamed_replaced_and_deleted() {
         .await
         .assert_refused(StatusCode::NOT_FOUND, ErrorCode::ChapterDoesNotExist);
 
+    serie.finish(bonus).await;
     let path = format!("/api/chapters/specials/{bonus}/replacement");
     let replaced = post_chapter(&serie.server, &path, &serie.token, &[], 5).await;
     assert_eq!(replaced.status, StatusCode::OK);
     let chapter = serie.chapter(bonus).await;
     assert_eq!((chapter.number_of_pages, chapter.title.as_deref()), (5, Some("Moved")));
+    // Finished before, it still is.
+    let user = serie.user;
+    let page = serie
+        .server
+        .db
+        .run(move |c| {
+            special_reads::table
+                .find((bonus, user))
+                .select(special_reads::page)
+                .first::<i64>(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+    assert_eq!(page, 4);
 
     assert!(serie.file(bonus).is_file());
     let path = format!("/api/chapters/{bonus}");

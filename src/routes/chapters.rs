@@ -18,10 +18,9 @@ use crate::error::{ApiError, ApiResult};
 use crate::files::{self, PageError};
 use crate::rate_limit::PagesPermit;
 use crate::schema::every_chapter;
-use crate::serie::{Chapter, MAX_LOOKUP, content, find_chapter};
+use crate::serie::{Chapter, MAX_LOOKUP, content, existing_chapter};
 use crate::state::AppState;
 use crate::storage::serie_files;
-use crate::visibility::visible_serie_ids;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -47,13 +46,12 @@ pub fn routes() -> Router<AppState> {
 )]
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadChapters)?;
-    let (visibility, specials) = (caller.visibility, state.features.specials());
+    let sight = caller.sight(&state.features);
     let ids = state
         .db
         .run(move |connection| -> ApiResult<Vec<i64>> {
-            Ok(every_chapter::table
-                .filter(every_chapter::special.le(specials))
-                .filter(every_chapter::serie_id.eq_any(visible_serie_ids(visibility)))
+            Ok(sight
+                .chapters()
                 .order(every_chapter::id)
                 .select(every_chapter::id)
                 .load(connection)?)
@@ -74,13 +72,10 @@ async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<V
 )]
 async fn one(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<ChapterDto>> {
     caller.require(Permission::ReadChapters)?;
-    let (visibility, specials) = (caller.visibility, state.features.specials());
+    let sight = caller.sight(&state.features);
     let chapter = state
         .db
-        .run(move |connection| -> ApiResult<Chapter> {
-            find_chapter(connection, visibility, specials, id)?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
-        })
+        .run(move |connection| existing_chapter(connection, sight, id))
         .await?;
     Ok(Json(chapter.into_dto()))
 }
@@ -105,14 +100,13 @@ async fn lookup(
     if ids.len() > MAX_LOOKUP {
         return Err(ApiError::bad_request(ErrorCode::TooManyChaptersRequested));
     }
-    let (visibility, specials) = (caller.visibility, state.features.specials());
+    let sight = caller.sight(&state.features);
     let chapters: Vec<Chapter> = state
         .db
         .run(move |connection| {
-            every_chapter::table
+            sight
+                .chapters()
                 .filter(every_chapter::id.eq_any(ids))
-                .filter(every_chapter::special.le(specials))
-                .filter(every_chapter::serie_id.eq_any(visible_serie_ids(visibility)))
                 .select(Chapter::as_select())
                 .load(connection)
                 .map_err(ApiError::from)
@@ -147,14 +141,13 @@ async fn set_titles(
 }
 
 async fn chapter_file(state: &AppState, caller: &Caller, id: i64) -> ApiResult<PathBuf> {
-    let (visibility, specials) = (caller.visibility, state.features.specials());
+    let sight = caller.sight(&state.features);
     let (serie, file) = state
         .db
         .run(move |connection| -> ApiResult<_> {
-            let chapter = find_chapter(connection, visibility, specials, id)?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
+            let chapter = existing_chapter(connection, sight, id)?;
             Ok((
-                serie_files::locate(connection, visibility, chapter.serie_id)?,
+                serie_files::locate(connection, sight.series(), chapter.serie_id)?,
                 chapter.file(),
             ))
         })

@@ -42,14 +42,16 @@ use crate::serie::{self, find_chapter, latest_series};
 use crate::serie::{load_persons, load_series, person_name};
 use crate::state::AppState;
 use crate::stats::self_stats_of;
-use crate::visibility::{ReadContext, Visibility, visible_libraries, visible_serie_ids, visible_series, visible_tags};
+use crate::visibility::{
+    ReadContext, Sight, Visibility, visible_libraries, visible_serie_ids, visible_series, visible_tags,
+};
 
 #[derive(Clone)]
 pub struct Access {
     caller: Caller,
     features: Arc<Features>,
-    /// Whether special chapters are shown and counted.
-    specials: bool,
+    /// The chapters shown and counted.
+    sight: Sight,
     /// The maximum age rating of the series listed, on the home page: not part of what the user may see.
     listed_max: Option<i64>,
 }
@@ -269,9 +271,9 @@ type ListedQuery = IntoBoxed<'static, Select<every_chapter::table, ListedColumns
 impl Access {
     pub fn of(caller: Caller, state: &AppState) -> Self {
         Self {
+            sight: caller.sight(&state.features),
             caller,
             features: state.features.clone(),
-            specials: state.features.specials(),
             listed_max: None,
         }
     }
@@ -286,8 +288,8 @@ impl Access {
     }
 
     /// The series the lists show.
-    fn listed(&self) -> Visibility {
-        self.visibility().at_most(self.listed_max)
+    fn listed(&self) -> Sight {
+        self.sight.at_most(self.listed_max)
     }
 
     fn user_id(&self) -> i64 {
@@ -295,7 +297,7 @@ impl Access {
     }
 
     fn visibility(&self) -> Visibility {
-        self.caller.visibility
+        self.sight.series()
     }
 
     /// Whether the user holds the permission and its features are on.
@@ -319,7 +321,7 @@ impl Access {
             return Ok(Vec::new());
         }
         let context = ReadContext {
-            specials: self.specials,
+            sight: self.sight,
             ..self.caller.read_context(&self.features)
         };
         let mut found: HashMap<i64, SerieDto> = load_series(connection, &context, ids)?
@@ -344,7 +346,7 @@ impl Access {
     /// The cards of these series, in the order of the ids, marked with the progress of the user when they may see it.
     pub fn cards(&self, connection: &mut SqliteConnection, ids: &[i64]) -> ApiResult<Vec<Card>> {
         let progress: HashMap<i64, SerieProgressDto> = if self.reads_progress() {
-            progress_of(connection, self.visibility(), self.specials, self.user_id(), Some(ids))?
+            progress_of(connection, self.sight, self.user_id(), Some(ids))?
                 .into_iter()
                 .map(|progress| (progress.serie_id, progress))
                 .collect()
@@ -410,7 +412,7 @@ impl Access {
             return Ok(Vec::new());
         }
         self.keep_allowed(&mut search, &mut RoleCredits::default());
-        search::matching(connection, self.visibility(), self.specials, &search, self.user_id())
+        search::matching(connection, self.sight, &search, self.user_id())
     }
 
     /// A page of a list of series, filtered only on what the user may read.
@@ -422,7 +424,7 @@ impl Access {
             });
         }
         self.keep_allowed(&mut wanted.search, &mut wanted.credits);
-        search::page(connection, self.listed(), self.specials, self.user_id(), &wanted)
+        search::page(connection, self.listed(), self.user_id(), &wanted)
     }
 
     /// The series that got a chapter last, the newest first, from the place `first` (from 0); none without
@@ -431,7 +433,7 @@ impl Access {
         if !self.holds(Permission::ReadSeries) || !self.holds(Permission::ReadChapters) {
             return Ok(Vec::new());
         }
-        latest_series(connection, self.listed(), first, count)
+        latest_series(connection, self.listed().series(), first, count)
     }
 
     /// Where the user left off, latest first, each with the title of its serie.
@@ -443,7 +445,7 @@ impl Access {
         if !self.reads_progress() {
             return Ok(Vec::new());
         }
-        let items = continue_reading_of(connection, self.listed(), self.specials, self.user_id(), count)?;
+        let items = continue_reading_of(connection, self.listed(), self.user_id(), count)?;
         let ids: Vec<i64> = items.iter().map(|item| item.chapter.serie_id).collect();
         let titles = self.titles(connection, &ids)?;
         Ok(items
@@ -466,14 +468,7 @@ impl Access {
         if !self.reads_progress() {
             return Ok(Vec::new());
         }
-        let entries = history_of(
-            connection,
-            self.user_id(),
-            self.visibility(),
-            self.specials,
-            count,
-            before,
-        )?;
+        let entries = history_of(connection, self.user_id(), self.sight, count, before)?;
         let ids: Vec<i64> = entries.iter().map(|entry| entry.chapter.serie_id).collect();
         let titles = self.titles(connection, &ids)?;
         Ok(entries
@@ -525,10 +520,10 @@ impl Access {
             return Ok(None);
         }
         let shows_reads = self.holds(Permission::ReadChapterRead);
-        let found: Vec<serie::Chapter> = every_chapter::table
+        let found: Vec<serie::Chapter> = self
+            .sight
+            .chapters()
             .filter(every_chapter::serie_id.eq(serie_id))
-            .filter(every_chapter::special.le(self.specials))
-            .filter(every_chapter::serie_id.eq_any(visible_serie_ids(self.visibility())))
             .order((every_chapter::place, every_chapter::position))
             .select(serie::Chapter::as_select())
             .load(connection)?;
@@ -609,7 +604,7 @@ impl Access {
 
     /// The chapters of the serie this one is in; `None` when there is no such chapter for the user.
     pub fn chapters_beside(&self, connection: &mut SqliteConnection, id: i64) -> QueryResult<Option<Chapters>> {
-        let serie_id = find_chapter(connection, self.visibility(), self.specials, id)?.map(|chapter| chapter.serie_id);
+        let serie_id = find_chapter(connection, self.sight, id)?.map(|chapter| chapter.serie_id);
         match serie_id {
             Some(serie_id) => self.chapters(connection, serie_id),
             None => Ok(None),
@@ -621,7 +616,7 @@ impl Access {
         if !self.holds(Permission::ReadChapters) {
             return Ok(None);
         }
-        let Some(found) = find_chapter(connection, self.visibility(), self.specials, id)? else {
+        let Some(found) = find_chapter(connection, self.sight, id)? else {
             return Ok(None);
         };
         let found = found.into_dto();
@@ -634,9 +629,10 @@ impl Access {
         } else {
             None
         };
-        let order: Vec<i64> = every_chapter::table
+        let order: Vec<i64> = self
+            .sight
+            .chapters()
             .filter(every_chapter::serie_id.eq(found.serie_id))
-            .filter(every_chapter::special.le(self.specials))
             .order((every_chapter::place, every_chapter::position))
             .select(every_chapter::id)
             .load(connection)?;
@@ -688,9 +684,8 @@ impl Access {
     }
 
     fn visible_chapters(&self) -> ListedQuery {
-        every_chapter::table
-            .filter(every_chapter::special.le(self.specials))
-            .filter(every_chapter::serie_id.eq_any(visible_serie_ids(self.visibility())))
+        self.sight
+            .chapters()
             .select((
                 every_chapter::id,
                 every_chapter::serie_id,
@@ -970,7 +965,7 @@ impl Access {
         if !self.holds(Permission::ReadSelfStats) {
             return Ok(None);
         }
-        self_stats_of(connection, self.user_id(), self.visibility(), self.specials).map(Some)
+        self_stats_of(connection, self.user_id(), self.sight).map(Some)
     }
 
     /// The user's categories in their order, each with the series they may see.
@@ -1163,8 +1158,8 @@ mod tests {
                     },
                     visibility: Visibility::UpTo(12),
                 },
+                sight: Sight::new(Visibility::UpTo(12), &self.features),
                 features: self.features.clone(),
-                specials: self.features.specials(),
                 listed_max: None,
             }
         }
@@ -1176,9 +1171,8 @@ mod tests {
             let serie = self
                 .run(|connection| {
                     let context = crate::visibility::ReadContext {
-                        visibility: Visibility::Everything,
+                        sight: Sight::EVERYTHING,
                         credits: true,
-                        specials: true,
                     };
                     Ok(load_series(connection, &context, &[1])?.remove(0))
                 })

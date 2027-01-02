@@ -9,7 +9,6 @@ use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use manax_library::ErrorCode;
 use manax_library::dto::batch::{BatchResultDto, MAX_BATCH_SERIES, SeriesReadDto};
-use manax_library::dto::chapter::ChapterPlace;
 use manax_library::dto::permission::Permission;
 use manax_library::dto::read::{
     ChapterProgress, ContinueReadingDto, ReadCreateDto, ReadDto, SerieProgressDto, is_finished, last_page,
@@ -22,9 +21,9 @@ use crate::batch;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::schema::{every_chapter, every_read, users};
-use crate::serie::{count_chapters, load_chapters, place_of};
+use crate::serie::{count_chapters, existing_chapter, load_chapters, place_of};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_serie_ids};
+use crate::visibility::Sight;
 
 /// Runs `$body` with `$table` the table of the chapter `$id` names: `$numbered`, or `$special` for a special chapter.
 macro_rules! by_kind {
@@ -44,48 +43,14 @@ mod history;
 pub(crate) use history::{history_of, unlist, unlist_all};
 
 /// What a caller who may change their reads sees, and who they are.
-fn writer(caller: &Caller) -> ApiResult<(Visibility, i64)> {
+fn writer(state: &AppState, caller: &Caller) -> ApiResult<(Sight, i64)> {
     caller.require(Permission::WriteChapterRead)?;
-    Ok((caller.visibility, caller.user_id()))
+    Ok((caller.sight(&state.features), caller.user_id()))
 }
 
 /// A stored page or count of pages, as the library's finished-chapter rule takes it. Neither is negative.
 pub(crate) fn unsigned(column: i64) -> u32 {
     u32::try_from(column).unwrap_or(0)
-}
-
-/// A chapter as its reads need it.
-struct Found {
-    serie_id: i64,
-    place: ChapterPlace,
-    pages: u32,
-}
-
-/// The chapter, when the caller may see it: a special one only with `specials`.
-fn visible_chapter(
-    connection: &mut SqliteConnection,
-    visibility: Visibility,
-    specials: bool,
-    id: i64,
-) -> ApiResult<Found> {
-    let (serie_id, place, position, pages): (i64, Option<i64>, Option<i64>, i64) = every_chapter::table
-        .filter(every_chapter::id.eq(id))
-        .filter(every_chapter::special.le(specials))
-        .filter(every_chapter::serie_id.eq_any(visible_serie_ids(visibility)))
-        .select((
-            every_chapter::serie_id,
-            every_chapter::place,
-            every_chapter::position,
-            every_chapter::number_of_pages,
-        ))
-        .first(connection)
-        .optional()?
-        .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))?;
-    Ok(Found {
-        serie_id,
-        place: place_of(place, position),
-        pages: unsigned(pages),
-    })
 }
 
 fn store(
@@ -198,15 +163,15 @@ fn page_in_replacement(page: u32, before: u32, now: u32) -> u32 {
 /// Replaces the page reached before, unless the chapter was already finished. A date later than now is now. Without
 /// `mark` it also enters the history, with its `seconds`, finished chapter or not. 403 without `WriteChapterRead`.
 pub(crate) async fn record(state: &AppState, caller: &Caller, create: ReadCreateDto) -> ApiResult<()> {
-    let (visibility, user_id) = writer(caller)?;
-    save(state, visibility, user_id, create, Source::Api).await
+    let (sight, user_id) = writer(state, caller)?;
+    save(state, sight, user_id, create, Source::Api).await
 }
 
 /// [`record`] for a report of the web reader, which sends the first page of a chapter it does not finish only when the
 /// chapter is left there: nothing is recorded then, no history either, and the read the chapter had is removed.
 pub(crate) async fn record_from_reader(state: &AppState, caller: &Caller, create: ReadCreateDto) -> ApiResult<()> {
-    let (visibility, user_id) = writer(caller)?;
-    save(state, visibility, user_id, create, Source::WebReader).await
+    let (sight, user_id) = writer(state, caller)?;
+    save(state, sight, user_id, create, Source::WebReader).await
 }
 
 /// Records what another user read elsewhere, for a migration: a read as far or further is left alone, and so is the
@@ -218,7 +183,7 @@ pub(crate) async fn record_for(
     create: ReadCreateDto,
 ) -> ApiResult<()> {
     caller.require_owner(state).await?;
-    save(state, caller.visibility, user_id, create, Source::Migration).await
+    save(state, caller.sight(&state.features), user_id, create, Source::Migration).await
 }
 
 /// Where a read to record comes from.
@@ -229,20 +194,13 @@ enum Source {
     Migration,
 }
 
-async fn save(
-    state: &AppState,
-    visibility: Visibility,
-    user_id: i64,
-    create: ReadCreateDto,
-    source: Source,
-) -> ApiResult<()> {
+async fn save(state: &AppState, sight: Sight, user_id: i64, create: ReadCreateDto, source: Source) -> ApiResult<()> {
     let imported = source == Source::Migration;
-    let specials = state.features.specials();
     state
         .change(
             move |connection| {
                 connection.immediate_transaction(|connection| -> ApiResult<Option<Notification>> {
-                    let pages = visible_chapter(connection, visibility, specials, create.chapter_id)?.pages;
+                    let pages = unsigned(existing_chapter(connection, sight, create.chapter_id)?.number_of_pages);
                     if imported && users::table.find(user_id).count().get_result::<i64>(connection)? == 0 {
                         return Err(ApiError::not_found(ErrorCode::UserDoesNotExist));
                     }
@@ -281,16 +239,15 @@ async fn save(
 /// Finishes every chapter of the serie before this one, special ones included. Finished ones keep the date they were read on. 403
 /// without `WriteChapterRead`.
 pub(crate) async fn record_before(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
-    let (visibility, user_id) = writer(caller)?;
-    let specials = state.features.specials();
+    let (sight, user_id) = writer(state, caller)?;
     state
         .change(
             move |connection| {
                 connection.immediate_transaction(|connection| -> ApiResult<Vec<ReadDto>> {
-                    let until = visible_chapter(connection, visibility, specials, id)?;
-                    let chapters: Vec<(i64, Option<i64>, Option<i64>, i64)> = every_chapter::table
+                    let until = existing_chapter(connection, sight, id)?.into_dto();
+                    let chapters: Vec<(i64, Option<i64>, Option<i64>, i64)> = sight
+                        .chapters()
                         .filter(every_chapter::serie_id.eq(until.serie_id))
-                        .filter(every_chapter::special.le(specials))
                         .order((every_chapter::place, every_chapter::position))
                         .select((
                             every_chapter::id,
@@ -303,7 +260,7 @@ pub(crate) async fn record_before(state: &AppState, caller: &Caller, id: i64) ->
                     let now = Utc::now();
                     let mut changed = Vec::new();
                     for (chapter_id, place, position, pages) in chapters {
-                        if place_of(place, position) >= until.place {
+                        if place_of(place, position) >= until.place() {
                             break;
                         }
                         let pages = unsigned(pages);
@@ -328,12 +285,11 @@ pub(crate) async fn record_before(state: &AppState, caller: &Caller, id: i64) ->
 
 /// Forgets how far the user read the chapter. Nothing to do is not an error. 403 without `WriteChapterRead`.
 pub(crate) async fn forget(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
-    let (visibility, user_id) = writer(caller)?;
-    let specials = state.features.specials();
+    let (sight, user_id) = writer(state, caller)?;
     state
         .change(
             move |connection| -> ApiResult<bool> {
-                match visible_chapter(connection, visibility, specials, id) {
+                match existing_chapter(connection, sight, id) {
                     Ok(_) => Ok(remove(connection, user_id, id)?),
                     Err(error) if error.code == ErrorCode::ChapterDoesNotExist => Ok(false),
                     Err(error) => Err(error),
@@ -351,18 +307,17 @@ pub(crate) async fn forget(state: &AppState, caller: &Caller, id: i64) -> ApiRes
 /// Finishes every chapter of the series, finished ones keeping the date they were read on, or forgets how far the
 /// user read any of them. The history is left alone. 403 without `WriteChapterRead`.
 pub(crate) async fn mark_series(state: &AppState, caller: &Caller, mark: SeriesReadDto) -> ApiResult<BatchResultDto> {
-    let (visibility, user_id) = writer(caller)?;
+    let (sight, user_id) = writer(state, caller)?;
     let ids = batch::serie_ids(mark.serie_ids, MAX_BATCH_SERIES)?;
     let read = mark.read;
-    let specials = state.features.specials();
     state
         .change(
             move |connection| {
                 connection.immediate_transaction(|connection| -> ApiResult<_> {
-                    let (found, failed) = batch::visible(connection, visibility, &ids)?;
-                    let chapters: Vec<(i64, i64, i64)> = every_chapter::table
+                    let (found, failed) = batch::visible(connection, sight.series(), &ids)?;
+                    let chapters: Vec<(i64, i64, i64)> = sight
+                        .chapters()
                         .filter(every_chapter::serie_id.eq_any(&found))
-                        .filter(every_chapter::special.le(specials))
                         .select((
                             every_chapter::serie_id,
                             every_chapter::id,
@@ -404,19 +359,16 @@ pub(crate) async fn mark_series(state: &AppState, caller: &Caller, mark: SeriesR
         .await
 }
 
-/// The series the user is reading, last read first, at most `count`, each with the chapter to continue on, which may be
-/// a special one with `specials`.
+/// The series the user is reading, last read first, at most `count`, each with the chapter to continue on.
 pub(crate) fn continue_reading_of(
     connection: &mut SqliteConnection,
-    visibility: Visibility,
-    specials: bool,
+    sight: Sight,
     user_id: i64,
     count: usize,
 ) -> ApiResult<Vec<ContinueReadingDto>> {
-    let read: Vec<(i64, i64, i64, DateTime<Utc>)> = every_read::table
+    let read: Vec<(i64, i64, i64, DateTime<Utc>)> = sight
+        .reads()
         .filter(every_read::user_id.eq(user_id))
-        .filter(every_read::special.le(specials))
-        .filter(every_read::serie_id.eq_any(visible_serie_ids(visibility)))
         .select((
             every_read::serie_id,
             every_read::chapter_id,
@@ -439,9 +391,9 @@ pub(crate) fn continue_reading_of(
     // Only the sizes of the chapters: whole rows are loaded for those returned alone.
     let serie_ids: Vec<i64> = order.iter().map(|&(serie_id, _)| serie_id).collect();
     let mut by_serie: HashMap<i64, Vec<ChapterProgress>> = HashMap::new();
-    for (serie_id, chapter_id, pages) in every_chapter::table
+    for (serie_id, chapter_id, pages) in sight
+        .chapters()
         .filter(every_chapter::serie_id.eq_any(&serie_ids))
-        .filter(every_chapter::special.le(specials))
         .order((every_chapter::serie_id, every_chapter::place, every_chapter::position))
         .select((
             every_chapter::serie_id,
@@ -483,19 +435,17 @@ pub(crate) fn continue_reading_of(
     Ok(items)
 }
 
-/// How far the user is in each visible serie they started, of those in `only` when given: its chapters, and how many of
-/// them are finished, special ones included with `specials`. Series without a read are left out.
+/// How far the user is in each serie they started, of those in `only` when given: its chapters, and how many of them are
+/// finished, among those `sight` shows. Series without a read are left out.
 pub(crate) fn progress_of(
     connection: &mut SqliteConnection,
-    visibility: Visibility,
-    specials: bool,
+    sight: Sight,
     user_id: i64,
     only: Option<&[i64]>,
 ) -> ApiResult<Vec<SerieProgressDto>> {
-    let mut query = every_read::table
+    let mut query = sight
+        .reads()
         .filter(every_read::user_id.eq(user_id))
-        .filter(every_read::special.le(specials))
-        .filter(every_read::serie_id.eq_any(visible_serie_ids(visibility)))
         .select((every_read::serie_id, every_read::page, every_read::number_of_pages))
         .into_boxed();
     if let Some(only) = only {
@@ -506,7 +456,7 @@ pub(crate) fn progress_of(
     for (serie_id, page, pages) in read {
         *finished.entry(serie_id).or_default() += u32::from(is_finished(unsigned(page), unsigned(pages)));
     }
-    let counts = count_chapters(connection, specials, finished.keys().copied().collect())?;
+    let counts = count_chapters(connection, sight, finished.keys().copied().collect())?;
     let mut items: Vec<SerieProgressDto> = counts
         .into_iter()
         .map(|(serie_id, count)| SerieProgressDto {

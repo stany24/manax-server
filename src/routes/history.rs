@@ -52,14 +52,11 @@ async fn list(
         .map(|date| DateTime::parse_from_rfc3339(date).map_err(|_| invalid()))
         .transpose()?
         .map(|date| date.to_utc());
-    let visibility = caller.visibility;
+    let sight = caller.sight(&state.features);
     let user_id = caller.user_id();
-    let specials = state.features.specials();
     let entries = state
         .db
-        .run(move |connection| {
-            history_of(connection, user_id, visibility, specials, count, before).map_err(ApiError::from)
-        })
+        .run(move |connection| history_of(connection, user_id, sight, count, before).map_err(ApiError::from))
         .await?;
     Ok(Json(entries))
 }

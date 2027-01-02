@@ -5,9 +5,8 @@
 
 use std::collections::HashMap;
 
-use diesel::dsl::{count_star, sql};
+use diesel::dsl::count_star;
 use diesel::prelude::*;
-use diesel::sql_types::{BigInt, Bool};
 use diesel::sqlite::Sqlite;
 use manax_library::dto::read::is_finished;
 use manax_library::dto::search::{ReadStatus, Search};
@@ -19,23 +18,22 @@ use crate::schema::{
     user_category_series, user_ranks,
 };
 use crate::serie::count_chapters;
-use crate::visibility::{Visibility, visible_libraries, visible_series, visible_tag_ids};
+use crate::visibility::{Sight, Visibility, visible_libraries, visible_series, visible_tag_ids};
 
 const LIKE_ESCAPE: char = '\\';
 
 /// The ids of the visible series passing every filter, by id.
 pub(crate) fn matching(
     connection: &mut SqliteConnection,
-    visibility: Visibility,
-    specials: bool,
+    sight: Sight,
     search: &Search,
     user_id: i64,
 ) -> QueryResult<Vec<i64>> {
-    let ids: Vec<i64> = filtered(visibility, search, user_id)
+    let ids: Vec<i64> = filtered(sight.series(), search, user_id)
         .select(series::id)
         .order(series::id)
         .load(connection)?;
-    by_chapters(connection, specials, search, user_id, ids)
+    by_chapters(connection, sight, search, user_id, ids)
 }
 
 /// What a list of series is ordered by.
@@ -89,14 +87,13 @@ pub(crate) struct Page {
 /// The visible series passing the search and the credits, the page asked for.
 pub(crate) fn page(
     connection: &mut SqliteConnection,
-    visibility: Visibility,
-    specials: bool,
+    sight: Sight,
     user_id: i64,
     wanted: &Wanted,
 ) -> QueryResult<Page> {
     let search = &wanted.search;
     let by_sql = || {
-        let query = with_credits(filtered(visibility, search, user_id), &wanted.credits);
+        let query = with_credits(filtered(sight.series(), search, user_id), &wanted.credits);
         match wanted.category {
             Some(category) => in_category(query, user_id, category),
             None => query,
@@ -104,17 +101,17 @@ pub(crate) fn page(
     };
     let counted = if counts_chapters(search) {
         let ids = by_sql().select(series::id).load(connection)?;
-        Some(by_chapters(connection, specials, search, user_id, ids)?)
+        Some(by_chapters(connection, sight, search, user_id, ids)?)
     } else {
         None
     };
     let selected = || match &counted {
-        Some(ids) => visible_series(visibility).filter(series::id.eq_any(ids.clone())),
+        Some(ids) => visible_series(sight.series()).filter(series::id.eq_any(ids.clone())),
         None => by_sql(),
     };
     Ok(Page {
         total: selected().count().get_result(connection)?,
-        ids: ordered(selected(), wanted.order, specials)
+        ids: ordered(selected(), wanted.order, sight)
             .select(series::id)
             .offset(wanted.first)
             .limit(wanted.count)
@@ -127,14 +124,9 @@ pub(crate) fn page(
 fn ordered(
     query: series::BoxedQuery<'static, Sqlite>,
     order: Order,
-    specials: bool,
+    sight: Sight,
 ) -> series::BoxedQuery<'static, Sqlite> {
     let title = || lowercase(series::title);
-    let chapters = || {
-        sql::<BigInt>("(SELECT COUNT(*) FROM every_chapter WHERE every_chapter.serie_id = series.id AND special <= ")
-            .bind::<Bool, _>(specials)
-            .sql(")")
-    };
     let query = match (order.key, order.descending) {
         (OrderKey::Title, false) => query.order(title().asc()),
         (OrderKey::Title, true) => query.order(title().desc()),
@@ -142,8 +134,8 @@ fn ordered(
         (OrderKey::Updated, true) => query.order(series::last_modification.desc()),
         (OrderKey::Created, false) => query.order(series::creation.asc()),
         (OrderKey::Created, true) => query.order(series::creation.desc()),
-        (OrderKey::Chapters, false) => query.order(chapters().asc()),
-        (OrderKey::Chapters, true) => query.order(chapters().desc()),
+        (OrderKey::Chapters, false) => query.order(sight.chapter_count().asc()),
+        (OrderKey::Chapters, true) => query.order(sight.chapter_count().desc()),
     };
     if order.descending {
         query.then_order_by(series::id.desc())
@@ -325,7 +317,7 @@ fn filtered(visibility: Visibility, search: &Search, user_id: i64) -> series::Bo
 /// Keeps of `ids` those within the chapter bounds and read statuses of the search.
 fn by_chapters(
     connection: &mut SqliteConnection,
-    specials: bool,
+    sight: Sight,
     search: &Search,
     user_id: i64,
     ids: Vec<i64>,
@@ -335,11 +327,11 @@ fn by_chapters(
     }
 
     // Counted for the series left only, and only when a filter needs it.
-    let counts = per_serie(count_chapters(connection, specials, ids.clone())?);
+    let counts = per_serie(count_chapters(connection, sight, ids.clone())?);
     let started = per_serie(
-        every_read::table
+        sight
+            .reads()
             .filter(every_read::user_id.eq(user_id))
-            .filter(every_read::special.le(specials))
             .filter(every_read::serie_id.eq_any(&ids))
             .group_by(every_read::serie_id)
             .select((every_read::serie_id, count_star()))
@@ -347,9 +339,9 @@ fn by_chapters(
     );
     // A chapter only counts as read once finished (the library's `is_finished`).
     let mut finished: HashMap<i64, i64> = HashMap::new();
-    for (serie_id, page, pages) in every_read::table
+    for (serie_id, page, pages) in sight
+        .reads()
         .filter(every_read::user_id.eq(user_id))
-        .filter(every_read::special.le(specials))
         .filter(every_read::serie_id.eq_any(&ids))
         .select((every_read::serie_id, every_read::page, every_read::number_of_pages))
         .load::<(i64, i64, i64)>(connection)?

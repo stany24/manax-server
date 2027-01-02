@@ -289,8 +289,7 @@ diesel::table! {
     }
 }
 
-// Views over the chapters of both kinds: only read. `special` is compared with whether they are wanted
-// (`every_chapter::special.le(specials)`).
+// Views over the chapters of both kinds: only read, through `visibility::Sight` for what a user is shown.
 diesel::table! {
     every_chapter (id) {
         id -> BigInt,

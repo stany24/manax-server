@@ -21,7 +21,7 @@ mod tags;
 
 pub use changed::{SerieChange, serie_changed};
 pub(crate) use chapter::{
-    Chapter, count_chapters, find_chapter, latest_chapters, latest_series, load_chapters, place_of,
+    Chapter, count_chapters, existing_chapter, find_chapter, latest_chapters, latest_series, load_chapters, place_of,
 };
 pub(crate) use persons::{Person, load_persons, person_name, serie_person_pairs, store_serie_persons};
 pub use rating::{SeriesToRate, refresh_series};
@@ -102,7 +102,7 @@ fn load_links(
     context: &ReadContext,
     ids: &[i64],
 ) -> QueryResult<HashMap<i64, Links>> {
-    let visibility = context.visibility;
+    let visibility = context.sight.series();
     let mut links: HashMap<i64, Links> = HashMap::new();
     let titles: Vec<(i64, i64, String, String)> = alternative_titles::table
         .filter(alternative_titles::serie_id.eq_any(ids))
@@ -196,25 +196,25 @@ fn visible_among(
     Ok(visible.into_iter().collect())
 }
 
-/// The visible series of these ids, with their chapter counts (special chapters with the context's `specials`). Unknown and hidden ids are left out, and so are the
-/// links to hidden series and tags, and a hidden library. Both the routes and the push channel send series as loaded
-/// here: whatever else a serie names that is rated itself is to be cut here too.
+/// The visible series of these ids, with their chapter counts (those of the context's `sight`). Unknown and hidden ids
+/// are left out, and so are the links to hidden series and tags, and a hidden library. Both the routes and the push
+/// channel send series as loaded here: whatever else a serie names that is rated itself is to be cut here too.
 pub(crate) fn load_series(
     connection: &mut SqliteConnection,
     context: &ReadContext,
     ids: &[i64],
 ) -> QueryResult<Vec<SerieDto>> {
-    let found: Vec<Serie> = visible_series(context.visibility)
+    let found: Vec<Serie> = visible_series(context.sight.series())
         .filter(series::id.eq_any(ids))
         .select(Serie::as_select())
         .load(connection)?;
     let found_ids: Vec<i64> = found.iter().map(|serie| serie.id).collect();
-    let counts: HashMap<i64, i64> = count_chapters(connection, context.specials, found_ids.clone())?
+    let counts: HashMap<i64, i64> = count_chapters(connection, context.sight, found_ids.clone())?
         .into_iter()
         .collect();
     let mut links = load_links(connection, context, &found_ids)?;
     let library_ids: HashSet<i64> = found.iter().filter_map(|serie| serie.library_id).collect();
-    let libraries: HashSet<i64> = visible_libraries(context.visibility)
+    let libraries: HashSet<i64> = visible_libraries(context.sight.series())
         .filter(libraries::id.eq_any(library_ids))
         .select(libraries::id)
         .load(connection)?

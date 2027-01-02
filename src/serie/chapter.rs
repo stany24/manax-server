@@ -6,12 +6,14 @@ use chrono::{DateTime, Utc};
 use diesel::dsl::{count_star, sql};
 use diesel::prelude::*;
 use diesel::sql_types::Text;
+use manax_library::ErrorCode;
 use manax_library::dto::chapter::{ChapterDto, ChapterPlace, LatestChapterDto, SpecialPlaceDto};
 
+use crate::error::{ApiError, ApiResult};
 use crate::files::ChapterFile;
 use crate::reads::unsigned;
 use crate::schema::{chapters, every_chapter};
-use crate::visibility::{Visibility, visible_serie_ids};
+use crate::visibility::{Sight, Visibility, visible_serie_ids};
 
 /// A chapter of either kind. For a special one, `position` is there and `place` is the number it comes after.
 #[derive(Queryable, Selectable)]
@@ -72,20 +74,19 @@ pub(crate) fn place_of(place: Option<i64>, position: Option<i64>) -> ChapterPlac
     }
 }
 
-/// The chapter, when the caller may see it: a special one only with `specials`.
-pub(crate) fn find_chapter(
-    connection: &mut SqliteConnection,
-    visibility: Visibility,
-    specials: bool,
-    id: i64,
-) -> QueryResult<Option<Chapter>> {
-    every_chapter::table
+/// The chapter, when `sight` shows it.
+pub(crate) fn find_chapter(connection: &mut SqliteConnection, sight: Sight, id: i64) -> QueryResult<Option<Chapter>> {
+    sight
+        .chapters()
         .filter(every_chapter::id.eq(id))
-        .filter(every_chapter::special.le(specials))
-        .filter(every_chapter::serie_id.eq_any(visible_serie_ids(visibility)))
         .select(Chapter::as_select())
         .first(connection)
         .optional()
+}
+
+/// [`find_chapter`], or 404 `ChapterDoesNotExist`.
+pub(crate) fn existing_chapter(connection: &mut SqliteConnection, sight: Sight, id: i64) -> ApiResult<Chapter> {
+    find_chapter(connection, sight, id)?.ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
 }
 
 /// The chapters of these ids, by id. Asks nothing: whoever has the ids may see them.
@@ -99,15 +100,15 @@ pub(crate) fn load_chapters(connection: &mut SqliteConnection, ids: Vec<i64>) ->
         .collect())
 }
 
-/// How many chapters these series have, special ones counted with `specials`. Series without any are left out.
+/// How many chapters `sight` shows of each of these series. Series without any are left out.
 pub(crate) fn count_chapters(
     connection: &mut SqliteConnection,
-    specials: bool,
+    sight: Sight,
     series: Vec<i64>,
 ) -> QueryResult<Vec<(i64, i64)>> {
-    every_chapter::table
+    sight
+        .chapters()
         .filter(every_chapter::serie_id.eq_any(series))
-        .filter(every_chapter::special.le(specials))
         .group_by(every_chapter::serie_id)
         .select((every_chapter::serie_id, count_star()))
         .load(connection)

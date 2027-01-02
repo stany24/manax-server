@@ -22,7 +22,7 @@ use manax_library::dto::setting::ArchiveFormat;
 use manax_library::logging::LogName;
 use manax_library::notification::Notification;
 
-use super::{Chapter, SerieChange, find_chapter, serie_changed};
+use super::{Chapter, SerieChange, existing_chapter, serie_changed};
 use crate::auth::Caller;
 use crate::db::Connection;
 use crate::error::{ApiError, ApiResult};
@@ -36,7 +36,7 @@ use crate::schema::{chapters, series, special_chapters};
 use crate::state::AppState;
 use crate::storage::serie_files::{HeldSerie, SerieLocation};
 use crate::storage::{SERIE_FOLDER_WAIT, SerieFolder, free_serie_id};
-use crate::visibility::{Visibility, visible_serie_ids, visible_series};
+use crate::visibility::{Sight, Visibility, visible_serie_ids, visible_series};
 
 /// Holds the folder of the serie (503 `ServerBusy` while another does), then runs the change [to its end](AppState::to_the_end).
 async fn change<T, F>(state: &AppState, serie_id: i64, change: impl FnOnce(AppState, SerieFolder) -> F) -> ApiResult<T>
@@ -534,13 +534,10 @@ pub(crate) async fn set_chapter_titles(
 /// The chapter of either kind, or 404 `ChapterDoesNotExist` when there is none for the caller: a special one only while
 /// their feature is on.
 async fn find(state: &AppState, caller: &Caller, id: i64) -> ApiResult<Chapter> {
-    let (visibility, specials) = (caller.visibility, state.features.specials());
+    let sight = caller.sight(&state.features);
     state
         .db
-        .run(move |connection| -> ApiResult<_> {
-            find_chapter(connection, visibility, specials, id)?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
-        })
+        .run(move |connection| existing_chapter(connection, sight, id))
         .await
 }
 
@@ -669,8 +666,7 @@ async fn find_special(state: &AppState, caller: &Caller, id: i64) -> ApiResult<C
 
 /// The chapter of either kind, whoever may see it.
 fn any_chapter(connection: &mut SqliteConnection, id: i64) -> ApiResult<Chapter> {
-    find_chapter(connection, Visibility::Everything, true, id)?
-        .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
+    existing_chapter(connection, Sight::EVERYTHING, id)
 }
 
 /// The chapter just written, as told.

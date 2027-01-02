@@ -17,7 +17,7 @@ use manax_library::dto::stats::{ServerStatsDto, UserStatsDto};
 
 use crate::auth::Caller;
 use crate::error::ApiResult;
-use crate::schema::{every_chapter, every_read, save_points, series, users};
+use crate::schema::{every_read, save_points, series, users};
 use crate::state::AppState;
 use crate::stats::{clamp_i32, self_stats_of};
 use crate::storage::{deletion, disk};
@@ -44,12 +44,11 @@ pub fn routes() -> Router<AppState> {
 )]
 async fn self_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<UserStatsDto>> {
     caller.require(Permission::ReadSelfStats)?;
-    let visibility = caller.visibility;
+    let sight = caller.sight(&state.features);
     let user_id = caller.user_id();
-    let specials = state.features.specials();
     let stats = state
         .db
-        .run(move |connection| self_stats_of(connection, user_id, visibility, specials))
+        .run(move |connection| self_stats_of(connection, user_id, sight))
         .await?;
     Ok(Json(stats))
 }
@@ -65,8 +64,8 @@ async fn self_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<
 )]
 async fn server_stats(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<ServerStatsDto>> {
     caller.require(Permission::ReadServerStats)?;
-    let specials = state.features.specials();
     let visibility = caller.visibility;
+    let whole = caller.sight(&state.features).of_every_serie();
     let (series_count, chapters_count, users_count, active_users, per_library, without_library, never_read, folders) =
         state
             .db
@@ -83,8 +82,8 @@ async fn server_stats(State(state): State<AppState>, caller: Caller) -> ApiResul
                     .group_by(series::library_id)
                     .select((series::library_id, count_star()))
                     .load(connection)?;
-                let read_series = every_read::table
-                    .filter(every_read::special.le(specials))
+                let read_series = whole
+                    .reads()
                     .select(every_read::serie_id)
                     .distinct()
                     .load::<i64>(connection)?;
@@ -111,10 +110,7 @@ async fn server_stats(State(state): State<AppState>, caller: Caller) -> ApiResul
                 }
                 Ok((
                     series_count,
-                    every_chapter::table
-                        .filter(every_chapter::special.le(specials))
-                        .count()
-                        .get_result::<i64>(connection)?,
+                    whole.chapters().count().get_result::<i64>(connection)?,
                     users::table.count().get_result::<i64>(connection)?,
                     users::table
                         .filter(users::last_login.gt(since))

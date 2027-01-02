@@ -15,6 +15,7 @@ use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::reads::{continue_reading_of, forget, mark_series, progress_of, record, record_before, record_for};
 use crate::state::AppState;
+use crate::visibility::Sight;
 
 const MAX_CONTINUE_READING: i64 = 100;
 
@@ -143,12 +144,11 @@ async fn continue_reading(
         None => 20,
     }
     .clamp(1, MAX_CONTINUE_READING) as usize;
-    let visibility = narrowed(&state, &caller, &query)?;
+    let sight = Sight::new(narrowed(&state, &caller, &query)?, &state.features);
     let user_id = caller.user_id();
-    let specials = state.features.specials();
     let items = state
         .db
-        .run(move |connection| continue_reading_of(connection, visibility, specials, user_id, count))
+        .run(move |connection| continue_reading_of(connection, sight, user_id, count))
         .await?;
     Ok(Json(items))
 }
@@ -166,12 +166,11 @@ async fn continue_reading(
 )]
 async fn progress(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Vec<SerieProgressDto>>> {
     caller.allow_action(&state.features, Action::ReadProgress)?;
-    let visibility = caller.visibility;
+    let sight = caller.sight(&state.features);
     let user_id = caller.user_id();
-    let specials = state.features.specials();
     let items = state
         .db
-        .run(move |connection| progress_of(connection, visibility, specials, user_id, None))
+        .run(move |connection| progress_of(connection, sight, user_id, None))
         .await?;
     Ok(Json(items))
 }

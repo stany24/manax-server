@@ -109,7 +109,7 @@ pub async fn update(
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::WriteSeries)?;
     let context = caller.read_context(&state.features);
-    let visibility = context.visibility;
+    let visibility = context.sight.series();
     let update_links = state.features.is_enabled(FeatureType::RelatedSeries);
     let title = update.title.clone();
     state

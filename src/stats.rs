@@ -12,9 +12,9 @@ use manax_library::dto::stats::{RankCountDto, UserStatsDto};
 
 use crate::error::ApiResult;
 use crate::reads::unsigned;
-use crate::schema::{every_chapter, every_history, every_read, ranks, user_ranks};
+use crate::schema::{every_history, every_read, ranks, user_ranks};
 use crate::serie::count_chapters;
-use crate::visibility::{Visibility, visible_serie_ids, visible_series};
+use crate::visibility::{Sight, visible_serie_ids, visible_series};
 
 pub(crate) fn clamp_i32(count: i64) -> i32 {
     count.try_into().unwrap_or(i32::MAX)
@@ -32,24 +32,15 @@ fn time_span(seconds: i64) -> String {
     if days == 0 { clock } else { format!("{days}.{clock}") }
 }
 
-/// The figures of `user_id` over the series `visibility` shows, special chapters counted with `specials`. Asks no permission.
-pub(crate) fn self_stats_of(
-    connection: &mut SqliteConnection,
-    user_id: i64,
-    visibility: Visibility,
-    specials: bool,
-) -> ApiResult<UserStatsDto> {
-    let chapters_total: i64 = every_chapter::table
-        .filter(every_chapter::special.le(specials))
-        .filter(every_chapter::serie_id.eq_any(visible_serie_ids(visibility)))
-        .count()
-        .get_result(connection)?;
+/// The figures of `user_id` over the chapters `sight` shows. Asks no permission.
+pub(crate) fn self_stats_of(connection: &mut SqliteConnection, user_id: i64, sight: Sight) -> ApiResult<UserStatsDto> {
+    let visibility = sight.series();
+    let chapters_total: i64 = sight.chapters().count().get_result(connection)?;
     let series_total: i64 = visible_series(visibility).count().get_result(connection)?;
     // The reads of visible chapters, each with the serie and number of pages of its chapter.
-    let given: Vec<(i64, i64, DateTime<Utc>, i64, i64)> = every_read::table
+    let given: Vec<(i64, i64, DateTime<Utc>, i64, i64)> = sight
+        .reads()
         .filter(every_read::user_id.eq(user_id))
-        .filter(every_read::special.le(specials))
-        .filter(every_read::serie_id.eq_any(visible_serie_ids(visibility)))
         .order(every_read::chapter_id)
         .select((
             every_read::chapter_id,
@@ -71,7 +62,7 @@ pub(crate) fn self_stats_of(
         }
     }
     // Only a started serie can be completed.
-    let series_completed = count_chapters(connection, specials, started.keys().copied().collect())?
+    let series_completed = count_chapters(connection, sight, started.keys().copied().collect())?
         .into_iter()
         .filter(|(serie_id, all)| started.get(serie_id) == Some(all))
         .count() as i64;
@@ -87,10 +78,9 @@ pub(crate) fn self_stats_of(
         .load(connection)?;
 
     // Removed entries included: removing hides them and keeps their time.
-    let seconds: i64 = every_history::table
+    let seconds: i64 = sight
+        .history()
         .filter(every_history::user_id.eq(user_id))
-        .filter(every_history::special.le(specials))
-        .filter(every_history::serie_id.eq_any(visible_serie_ids(visibility)))
         .select(every_history::seconds)
         .load::<i64>(connection)?
         .into_iter()

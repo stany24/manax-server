@@ -13,7 +13,7 @@ use crate::error::ApiResult;
 use crate::schema::{every_history, history, special_history};
 use crate::serie::{load_chapters, place_of};
 use crate::state::AppState;
-use crate::visibility::{Visibility, visible_serie_ids};
+use crate::visibility::{Sight, visible_serie_ids};
 
 /// The most one report adds: the reader reports far more often than this.
 const MAX_REPORT_SECONDS: u32 = 3600;
@@ -51,17 +51,15 @@ pub(super) fn record(
 pub(crate) fn history_of(
     connection: &mut SqliteConnection,
     user_id: i64,
-    visibility: Visibility,
-    specials: bool,
+    sight: Sight,
     count: usize,
     before: Option<DateTime<Utc>>,
 ) -> QueryResult<Vec<HistoryEntryDto>> {
     type Row = (i64, Option<i64>, Option<i64>, i64, DateTime<Utc>);
-    let mut rows: Vec<Row> = every_history::table
+    let mut rows: Vec<Row> = sight
+        .history()
         .filter(every_history::user_id.eq(user_id))
         .filter(every_history::listed.eq(true))
-        .filter(every_history::special.le(specials))
-        .filter(every_history::serie_id.eq_any(visible_serie_ids(visibility)))
         .select((
             every_history::serie_id,
             every_history::place,
@@ -98,14 +96,14 @@ pub(crate) fn history_of(
 
 /// Takes a serie out of the caller's history. Nothing to do is not an error. 403 without `WriteChapterRead`.
 pub(crate) async fn unlist(state: &AppState, caller: &Caller, serie_id: i64) -> ApiResult<()> {
-    let (visibility, user_id) = writer(caller)?;
+    let (sight, user_id) = writer(state, caller)?;
     state
         .db
         .run(move |connection| {
             let listed: Vec<i64> = every_history::table
                 .filter(every_history::user_id.eq(user_id))
                 .filter(every_history::serie_id.eq(serie_id))
-                .filter(every_history::serie_id.eq_any(visible_serie_ids(visibility)))
+                .filter(every_history::serie_id.eq_any(visible_serie_ids(sight.series())))
                 .select(every_history::chapter_id)
                 .load(connection)?;
             for chapter_id in listed {
@@ -122,7 +120,7 @@ pub(crate) async fn unlist(state: &AppState, caller: &Caller, serie_id: i64) -> 
 
 /// Clears the caller's whole history, series hidden from them included. 403 without `WriteChapterRead`.
 pub(crate) async fn unlist_all(state: &AppState, caller: &Caller) -> ApiResult<()> {
-    let (_, user_id) = writer(caller)?;
+    let (_, user_id) = writer(state, caller)?;
     state
         .db
         .run(move |connection| {

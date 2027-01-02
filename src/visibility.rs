@@ -2,14 +2,16 @@
 //! rating's value. Series are read through [`visible_series`], and what hangs off a serie is kept to
 //! [`visible_serie_ids`], so no query can leave the rule out. Libraries are rated themselves, by the same rule:
 //! [`visible_libraries`], and so are tags: [`visible_tags`]. `Visibility::Everything` is for work that must cover
-//! what the caller cannot see. What a user may see is worked out here alone, for a request ([`visibility_of`]) as for
-//! the readers of an event ([`by_visibility`]).
+//! what the caller cannot see. What hangs off a chapter is read through a [`Sight`], which adds the rule of the special
+//! chapters: shown while their feature is on. What a user may see is worked out here alone, for a request
+//! ([`visibility_of`]) as for the readers of an event ([`by_visibility`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use diesel::dsl::sql;
+use diesel::dsl::{AsExprOf, Filter, sql};
+use diesel::expression::{SqlLiteral, UncheckedBind};
 use diesel::prelude::*;
-use diesel::sql_types::Bool;
+use diesel::sql_types::{BigInt, Bool};
 use diesel::sqlite::Sqlite;
 
 use manax_library::dto::feature::FeatureType;
@@ -17,7 +19,7 @@ use manax_library::dto::feature::FeatureType;
 use crate::db::Database;
 use crate::error::ApiResult;
 use crate::features::Features;
-use crate::schema::{age_ratings, libraries, series, tags, users};
+use crate::schema::{age_ratings, every_chapter, every_history, every_read, libraries, series, tags, users};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Visibility {
@@ -82,22 +84,102 @@ fn limits(connection: &mut SqliteConnection, ids: &[i64]) -> QueryResult<HashMap
         .collect())
 }
 
+/// What one reader sees of the chapters, and of the reads and the history of them: those of the series they may see, the
+/// special ones only while their feature is on. The views of the chapters of both kinds are read through it, unless the
+/// chapters at hand were already seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sight {
+    series: Visibility,
+    specials: bool,
+}
+
+/// The rows of `$table`, one of the views over the chapters, that `$sight` shows.
+macro_rules! seen {
+    ($sight:expr, $table:ident) => {{
+        let of_kind = $table::special.le($sight.specials);
+        let filter: SeenFilter<$table::table> = match $sight.series {
+            Visibility::Everything => Box::new(of_kind),
+            limited => Box::new(of_kind.and($table::serie_id.eq_any(visible_serie_ids(limited)))),
+        };
+        $table::table.filter(filter)
+    }};
+}
+
+type SeenFilter<T> = Box<dyn BoxableExpression<T, Sqlite, SqlType = Bool>>;
+type Seen<T> = Filter<T, SeenFilter<T>>;
+type ChapterCount = SqlLiteral<BigInt, UncheckedBind<SqlLiteral<BigInt>, AsExprOf<bool, Bool>>>;
+
+impl Sight {
+    /// For work on a chapter whoever may see it.
+    pub const EVERYTHING: Self = Self {
+        series: Visibility::Everything,
+        specials: true,
+    };
+
+    pub fn new(series: Visibility, features: &Features) -> Self {
+        Self {
+            series,
+            specials: features.is_enabled(FeatureType::SpecialChapters),
+        }
+    }
+
+    /// The series whose chapters are seen.
+    pub fn series(self) -> Visibility {
+        self.series
+    }
+
+    /// As [`Visibility::at_most`].
+    pub fn at_most(self, max: Option<i64>) -> Self {
+        Self {
+            series: self.series.at_most(max),
+            ..self
+        }
+    }
+
+    /// The same chapters of every serie, hidden ones included: for the figures of the whole server.
+    pub fn of_every_serie(self) -> Self {
+        Self {
+            series: Visibility::Everything,
+            ..self
+        }
+    }
+
+    pub fn chapters(self) -> Seen<every_chapter::table> {
+        seen!(self, every_chapter)
+    }
+
+    /// The reads of every user.
+    pub fn reads(self) -> Seen<every_read::table> {
+        seen!(self, every_read)
+    }
+
+    /// The history of every user, what they took out of it included.
+    pub fn history(self) -> Seen<every_history::table> {
+        seen!(self, every_history)
+    }
+
+    /// How many chapters a serie has, to order a query of `series`. Asks nothing of the serie.
+    pub fn chapter_count(self) -> ChapterCount {
+        sql::<BigInt>("(SELECT COUNT(*) FROM every_chapter WHERE every_chapter.serie_id = series.id AND special <= ")
+            .bind::<Bool, _>(self.specials)
+            .sql(")")
+    }
+}
+
 /// What one reader gets of a serie.
 #[derive(Debug, Clone, Copy)]
 pub struct ReadContext {
-    pub visibility: Visibility,
+    /// The chapters counted are those seen.
+    pub sight: Sight,
     /// Whether the `Persons` feature is on; off, series have no credits.
     pub credits: bool,
-    /// Whether the `SpecialChapters` feature is on; off, special chapters are not counted.
-    pub specials: bool,
 }
 
 impl ReadContext {
     pub fn new(visibility: Visibility, features: &Features) -> Self {
         Self {
-            visibility,
+            sight: Sight::new(visibility, features),
             credits: features.is_enabled(FeatureType::Persons),
-            specials: features.specials(),
         }
     }
 }
@@ -188,9 +270,10 @@ mod tests {
     use manax_library::dto::feature::{Feature, FeatureType};
     use tempfile::TempDir;
 
-    use super::{Visibility, by_visibility, visibility_of, visible_serie_ids};
+    use super::{Sight, Visibility, by_visibility, visibility_of, visible_serie_ids};
     use crate::db::{Connection, Database, DbError};
     use crate::features::Features;
+    use crate::schema::{every_chapter, every_history, every_read};
 
     struct Fixture {
         db: Database,
@@ -293,6 +376,69 @@ mod tests {
         assert_eq!(fixture.series(Visibility::UpTo(i64::MIN)).await, HashSet::from([1]));
         assert_eq!(fixture.series(Visibility::UpTo(12)).await, HashSet::from([1, 2]));
         assert_eq!(fixture.series(Visibility::UpTo(18)).await, HashSet::from([1, 2, 3]));
+    }
+
+    /// A chapter, its read and its history are seen or hidden together, by their serie and by their kind.
+    #[tokio::test]
+    async fn a_sight_keeps_to_its_series_and_its_kinds_of_chapter() {
+        let fixture = Fixture::new(true).await;
+        // In each serie a numbered chapter and a special one, both read.
+        fixture
+            .run(|connection| {
+                connection.batch_execute(
+                    "INSERT INTO chapters (id, serie_id, number, number_of_pages, min_page_width, creation, last_modification)
+                         SELECT id, id, 1, 5, 0, creation, creation FROM series;
+                     INSERT INTO special_chapters (serie_id, position, title, number_of_pages, min_page_width, creation,
+                            last_modification)
+                         SELECT id, 0, 'Bonus', 5, 0, creation, creation FROM series;
+                     INSERT INTO reads (chapter_id, user_id, page, date) SELECT id, 1, 2, creation FROM chapters;
+                     INSERT INTO special_reads (chapter_id, user_id, page, date)
+                         SELECT id, 1, 2, creation FROM special_chapters;
+                     INSERT INTO history (chapter_id, user_id, date, seconds, listed)
+                         SELECT id, 1, creation, 1, 1 FROM chapters;
+                     INSERT INTO special_history (chapter_id, user_id, date, seconds, listed)
+                         SELECT id, 1, creation, 1, 1 FROM special_chapters;",
+                )
+            })
+            .await;
+        let sight = |series, specials| Sight { series, specials };
+        let up_to = Visibility::UpTo(12);
+        for (sight, expected) in [
+            (sight(up_to, false), vec![(1, false), (2, false)]),
+            (sight(up_to, true), vec![(1, false), (1, true), (2, false), (2, true)]),
+            (
+                sight(up_to, false).of_every_serie(),
+                vec![(1, false), (2, false), (3, false)],
+            ),
+            (Sight::EVERYTHING.at_most(Some(0)), vec![(1, false), (1, true)]),
+            (
+                Sight::EVERYTHING,
+                vec![(1, false), (1, true), (2, false), (2, true), (3, false), (3, true)],
+            ),
+        ] {
+            let seen: [Vec<(i64, bool)>; 3] = fixture
+                .run(move |connection| {
+                    Ok([
+                        sight
+                            .chapters()
+                            .select((every_chapter::serie_id, every_chapter::special))
+                            .load(connection)?,
+                        sight
+                            .reads()
+                            .select((every_read::serie_id, every_read::special))
+                            .load(connection)?,
+                        sight
+                            .history()
+                            .select((every_history::serie_id, every_history::special))
+                            .load(connection)?,
+                    ])
+                })
+                .await;
+            for mut rows in seen {
+                rows.sort_unstable();
+                assert_eq!(rows, expected, "{sight:?}");
+            }
+        }
     }
 
     #[tokio::test]

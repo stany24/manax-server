@@ -167,17 +167,16 @@ async fn lookup(
 )]
 async fn chapter_ids(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<Vec<i64>>> {
     caller.require(Permission::ReadChapters)?;
-    let specials = state.features.specials();
-    let visibility = caller.visibility;
+    let sight = caller.sight(&state.features);
     let ids = state
         .db
         .run(move |connection| -> ApiResult<Vec<i64>> {
-            if !is_visible(connection, visibility, id)? {
+            if !is_visible(connection, sight.series(), id)? {
                 return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
             }
-            Ok(every_chapter::table
+            Ok(sight
+                .chapters()
                 .filter(every_chapter::serie_id.eq(id))
-                .filter(every_chapter::special.le(specials))
                 .order((every_chapter::place, every_chapter::position))
                 .select(every_chapter::id)
                 .load(connection)?)
@@ -233,19 +232,18 @@ async fn chapter_numbers(
 )]
 async fn reads(State(state): State<AppState>, caller: Caller, Path(id): Path<i64>) -> ApiResult<Json<Vec<ReadDto>>> {
     caller.require(Permission::ReadChapterRead)?;
-    let specials = state.features.specials();
-    let visibility = caller.visibility;
+    let sight = caller.sight(&state.features);
     let user_id = caller.user_id();
     let reads = state
         .db
         .run(move |connection| -> ApiResult<Vec<(i64, i64, DateTime<Utc>)>> {
-            if !is_visible(connection, visibility, id)? {
+            if !is_visible(connection, sight.series(), id)? {
                 return Err(ApiError::not_found(ErrorCode::SerieDoesNotExist));
             }
-            Ok(every_read::table
+            Ok(sight
+                .reads()
                 .filter(every_read::serie_id.eq(id))
                 .filter(every_read::user_id.eq(user_id))
-                .filter(every_read::special.le(specials))
                 .order((every_read::place, every_read::position))
                 .select((every_read::chapter_id, every_read::page, every_read::date))
                 .load(connection)?)

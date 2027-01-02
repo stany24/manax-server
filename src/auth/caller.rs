@@ -16,7 +16,7 @@ use crate::features::Features;
 use crate::logging::sanitize;
 use crate::schema::users;
 use crate::state::AppState;
-use crate::visibility::{ReadContext, Visibility, visibility_of};
+use crate::visibility::{ReadContext, Sight, Visibility, visibility_of};
 
 /// The signed-in caller of a request. Extracting it refuses requests without a valid access token.
 #[derive(Debug, Clone)]
@@ -34,6 +34,11 @@ impl Caller {
     pub fn log_name(&self) -> LogName {
         let id = self.token.user_id;
         LogName::user(id, format!("{} ({id})", sanitize(&self.token.username)))
+    }
+
+    /// What the caller sees of the chapters.
+    pub fn sight(&self, features: &Features) -> Sight {
+        Sight::new(self.visibility, features)
     }
 
     /// What the caller gets of a serie.

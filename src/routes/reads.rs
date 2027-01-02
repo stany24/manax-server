@@ -127,7 +127,7 @@ async fn unread(State(state): State<AppState>, caller: Caller, Path(id): Path<i6
     operation_id = "reads_continue_reading",
     tag = "reads",
     description = "The series the caller is reading, last read first, each with the first unfinished chapter numbered at or after the one read last. Where the caller is in a serie is the chapter read last, even an earlier one read again; of chapters marked together (same date) the furthest. A serie with nothing left to read from there is finished.",
-    params(("maxAgeRating" = Option<i64>, Query, description = "The value of an age rating: series rated above it are left out before the count, unrated ones stay. Ignored while the AgeRating feature is off.")),
+    params(("maxAgeRating" = Option<i64>, Query, description = "The value of an age rating: series rated above it are left out before the count, unrated ones stay. Ignored without the ReadAgeRatings permission or while the AgeRating feature is off.")),
     responses((status = 200, body = Vec<ContinueReadingDto>)),
     security(("bearer" = [])),
 )]

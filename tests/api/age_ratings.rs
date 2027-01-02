@@ -388,6 +388,9 @@ async fn the_home_rows_leave_out_the_series_rated_above_the_maximum_asked_for() 
     ];
     let teen_id = server.add_user("teen", PASSWORD, "Teen", &permissions).await;
     let teen = server.sign_in("teen", PASSWORD).await.access_token;
+    let permissions = [&permissions[..], &[Permission::ReadAgeRatings]].concat();
+    let rater_id = server.add_user("rater", PASSWORD, "Teen", &permissions).await;
+    let rater = server.sign_in("rater", PASSWORD).await.access_token;
     // One per rating, each with a chapter added and read after the one before: the rows list them from the last.
     let mut series = Vec::new();
     let mut chapters = Vec::new();
@@ -400,6 +403,7 @@ async fn the_home_rows_leave_out_the_series_rated_above_the_maximum_asked_for() 
         let date = format!("2020-01-0{}T00:00:00Z", day + 1);
         server.add_read_at(chapter, me, 0, &date).await;
         server.add_read_at(chapter, teen_id, 0, &date).await;
+        server.add_read_at(chapter, rater_id, 0, &date).await;
         series.push(serie);
         chapters.push(chapter);
     }
@@ -432,9 +436,11 @@ async fn the_home_rows_leave_out_the_series_rated_above_the_maximum_asked_for() 
         // Before the count: the row stays full.
         (&token, "?count=1&maxAgeRating=12", &[2]),
         // Never past the limit of the account.
-        (&teen, "", &[2, 1, 0]),
-        (&teen, "?maxAgeRating=18", &[2, 1, 0]),
-        (&teen, "?maxAgeRating=0", &[1, 0]),
+        (&rater, "", &[2, 1, 0]),
+        (&rater, "?maxAgeRating=18", &[2, 1, 0]),
+        (&rater, "?maxAgeRating=0", &[1, 0]),
+        // Ignored from who may not read the ratings: it would tell them.
+        (&teen, "?maxAgeRating=0", &[2, 1, 0]),
     ] {
         assert_eq!(latest(token, query).await, of(&series, places), "{query}");
         assert_eq!(reading(token, query).await, of(&chapters, places), "{query}");

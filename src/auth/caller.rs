@@ -46,6 +46,12 @@ impl Caller {
         ReadContext::new(self.visibility, features)
     }
 
+    /// The maximum age rating the rows of the home page keep to: `asked`, ignored from a caller who may not read the age
+    /// ratings, whom it would tell the rating of a serie.
+    pub fn home_maximum(&self, features: &Features, asked: Option<i64>) -> Option<i64> {
+        asked.filter(|_| self.allow(features, Permission::ReadAgeRatings).is_ok())
+    }
+
     pub fn require(&self, permission: Permission) -> ApiResult<()> {
         if self.token.permissions.contains(&permission) {
             Ok(())

@@ -78,7 +78,7 @@ const MAX_LATEST: i64 = 10_000;
     description = "The visible series that got a chapter last, the newest first, each with the number of that chapter.",
     params(
         ("count" = Option<i64>, Query, description = "How many series, 20 by default, 10000 at most"),
-        ("maxAgeRating" = Option<i64>, Query, description = "The value of an age rating: series rated above it are left out before the count, unrated ones stay. Ignored while the AgeRating feature is off."),
+        ("maxAgeRating" = Option<i64>, Query, description = "The value of an age rating: series rated above it are left out before the count, unrated ones stay. Ignored without the ReadAgeRatings permission or while the AgeRating feature is off."),
     ),
     responses((status = 200, body = Vec<LatestChapterDto>)),
     security(("bearer" = [])),

@@ -5,9 +5,11 @@ use axum::http::StatusCode;
 use axum::http::header;
 use diesel::prelude::*;
 use manax_library::ErrorCode;
+use manax_library::dto::feature::FeatureType;
+use manax_library::dto::permission::Permission;
 use manax_library::dto::setting::ImageFormat;
 use manax_server::db::DbError;
-use manax_server::schema::chapters;
+use manax_server::schema::{chapters, every_chapter, special_chapters};
 use serde_json::Value;
 use std::io::Write;
 use std::time::Duration;
@@ -120,6 +122,64 @@ async fn chapters_are_uploaded_and_replaced() {
     post_chapter(&server, "/api/chapters", &token, &missing[..1], 1)
         .await
         .assert_refused(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
+}
+
+#[tokio::test]
+async fn a_serie_rated_above_the_caller_takes_no_chapter_of_theirs() {
+    let server = Server::start().await;
+    let owner = server.sign_in("owner", PASSWORD).await.access_token;
+    server.set_feature(&owner, FeatureType::SpecialChapters, true).await;
+    server
+        .add_user("teen", PASSWORD, "Teen", &[Permission::UploadChapter])
+        .await;
+    let teen = server.sign_in("teen", PASSWORD).await.access_token;
+    let serie = server.add_serie("Hidden", Some("Adult")).await;
+    std::fs::create_dir_all(server.save_point.join(serie.to_string())).unwrap();
+    let numbered = [("SerieId", serie.to_string()), ("Number", "1".to_owned())];
+    let special = [("SerieId", serie.to_string()), ("Title", "Bonus".to_owned())];
+    for (uri, fields) in [("/api/chapters", &numbered), ("/api/chapters/specials", &special)] {
+        let added = post_chapter(&server, uri, &owner, fields, 2).await;
+        assert_eq!(added.status, StatusCode::CREATED, "{uri}");
+    }
+    let special_id: i64 = server
+        .db
+        .run(|c| {
+            special_chapters::table
+                .select(special_chapters::id)
+                .first(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+
+    // An archive without a page too: a hidden serie is not told from an unknown one. Nor is a number it has.
+    for pages in [0, 3] {
+        for (uri, fields, code) in [
+            ("/api/chapters", &numbered, ErrorCode::SerieDoesNotExist),
+            ("/api/chapters/specials", &special, ErrorCode::SerieDoesNotExist),
+            ("/api/chapters/replacements", &numbered, ErrorCode::ChapterDoesNotExist),
+            (
+                format!("/api/chapters/specials/{special_id}/replacement").as_str(),
+                &special,
+                ErrorCode::ChapterDoesNotExist,
+            ),
+        ] {
+            post_chapter(&server, uri, &teen, fields, pages)
+                .await
+                .assert_refused(StatusCode::NOT_FOUND, code);
+        }
+    }
+    let stored: Vec<i64> = server
+        .db
+        .run(|c| {
+            every_chapter::table
+                .select(every_chapter::number_of_pages)
+                .load(c)
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored, [2, 2]);
 }
 
 /// Files that take long to write, all at once: a pipe nobody reads yet stands where each is written.

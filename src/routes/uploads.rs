@@ -25,11 +25,10 @@ use crate::error::{ApiError, ApiResult};
 use crate::hub::Audience;
 use crate::images;
 use crate::logging::sanitize;
-use crate::schema::{chapters, persons, series};
+use crate::schema::persons;
 use crate::serie::content::{self, Image};
 use crate::state::AppState;
 use crate::storage::serie_files;
-use crate::visibility::{visible_serie_ids, visible_series};
 
 /// What an image's request may hold over the image itself. Past it, 413 rather than the image's own error.
 const FORM_MARGIN_BYTES: usize = 10 * 1024 * 1024;
@@ -164,31 +163,13 @@ async fn upload_chapter(
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::UploadChapter)?;
     let (chapter, archive) = read_chapter(form).await?;
-    let (serie_id, number) = (chapter.serie_id, chapter.number);
-    tracing::info!("{} uploading chapter {number} to serie {serie_id}", caller.log_name());
-    let visibility = caller.visibility;
-    state
-        .db
-        .run(move |connection| -> ApiResult<()> {
-            visible_series(visibility)
-                .filter(series::id.eq(serie_id))
-                .select(series::id)
-                .first::<i64>(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::SerieDoesNotExist))?;
-            let taken = chapters::table
-                .filter(chapters::serie_id.eq(serie_id))
-                .filter(chapters::number.eq(i64::from(number)))
-                .select(chapters::id)
-                .first::<i64>(connection)
-                .optional()?;
-            match taken {
-                Some(_) => Err(ApiError::conflict(ErrorCode::ChapterAlreadyExists)),
-                None => Ok(()),
-            }
-        })
-        .await?;
-    content::add_chapter(&state, caller.user_id(), chapter, archive).await?;
+    tracing::info!(
+        "{} uploading chapter {} to serie {}",
+        caller.log_name(),
+        chapter.number,
+        chapter.serie_id
+    );
+    content::add_chapter(&state, &caller, chapter, archive).await?;
     Ok(StatusCode::CREATED)
 }
 
@@ -210,23 +191,13 @@ async fn replace_chapter(
 ) -> ApiResult<StatusCode> {
     caller.require(Permission::UploadChapter)?;
     let (chapter, archive) = read_chapter(form).await?;
-    let (serie_id, number) = (chapter.serie_id, chapter.number);
-    tracing::info!("{} replacing chapter {number} of serie {serie_id}", caller.log_name());
-    let visibility = caller.visibility;
-    let chapter_id = state
-        .db
-        .run(move |connection| -> ApiResult<i64> {
-            chapters::table
-                .filter(chapters::serie_id.eq(serie_id))
-                .filter(chapters::number.eq(i64::from(number)))
-                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
-                .select(chapters::id)
-                .first(connection)
-                .optional()?
-                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
-        })
-        .await?;
-    content::replace_chapter(&state, chapter_id, chapter, archive).await?;
+    tracing::info!(
+        "{} replacing chapter {} of serie {}",
+        caller.log_name(),
+        chapter.number,
+        chapter.serie_id
+    );
+    content::replace_chapter(&state, &caller, chapter, archive).await?;
     Ok(StatusCode::OK)
 }
 
@@ -249,14 +220,12 @@ async fn upload_special(
     caller.require(Permission::UploadChapter)?;
     state.features.require(FeatureType::SpecialChapters)?;
     let (chapter, archive) = read_special(form).await?;
-    let serie_id = chapter.serie_id;
-    tracing::info!("{} uploading a special chapter to serie {serie_id}", caller.log_name());
-    let visibility = caller.visibility;
-    state
-        .db
-        .run(move |connection| serie_files::locate(connection, visibility, serie_id))
-        .await?;
-    content::add_special(&state, caller.user_id(), chapter, archive).await?;
+    tracing::info!(
+        "{} uploading a special chapter to serie {}",
+        caller.log_name(),
+        chapter.serie_id
+    );
+    content::add_special(&state, &caller, chapter, archive).await?;
     Ok(StatusCode::CREATED)
 }
 

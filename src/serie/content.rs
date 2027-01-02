@@ -34,7 +34,7 @@ use crate::logging::sanitize;
 use crate::reads;
 use crate::schema::{chapters, series, special_chapters};
 use crate::state::AppState;
-use crate::storage::serie_files::{HeldSerie, SerieLocation};
+use crate::storage::serie_files::{HeldSerie, SerieLocation, locate};
 use crate::storage::{SERIE_FOLDER_WAIT, SerieFolder, free_serie_id};
 use crate::visibility::{Sight, Visibility, visible_serie_ids, visible_series};
 
@@ -261,7 +261,7 @@ impl NewRow {
 /// Adds the numbered chapter to its serie.
 pub(crate) async fn add_chapter(
     state: &AppState,
-    uploader_id: i64,
+    caller: &Caller,
     chapter: NewChapterDto,
     archive: Bytes,
 ) -> ApiResult<()> {
@@ -270,13 +270,13 @@ pub(crate) async fn add_chapter(
         title: chapter.title,
     };
     let dates = (chapter.creation, chapter.last_modification);
-    add(state, uploader_id, chapter.serie_id, row, dates, archive).await
+    add(state, caller, chapter.serie_id, row, dates, archive).await
 }
 
 /// Adds the special chapter to its serie, after those already at its place.
 pub(crate) async fn add_special(
     state: &AppState,
-    uploader_id: i64,
+    caller: &Caller,
     chapter: NewSpecialChapterDto,
     archive: Bytes,
 ) -> ApiResult<()> {
@@ -285,18 +285,29 @@ pub(crate) async fn add_special(
         title: special_title(&chapter.title)?,
     };
     let dates = (chapter.creation, chapter.last_modification);
-    add(state, uploader_id, chapter.serie_id, row, dates, archive).await
+    add(state, caller, chapter.serie_id, row, dates, archive).await
 }
 
-/// Adds a chapter of either kind. `creation` and `last_modification` are now when not given.
+/// Adds a chapter of either kind: 404 `SerieDoesNotExist` when the caller may not see the serie. `creation` and
+/// `last_modification` are now when not given.
 async fn add(
     state: &AppState,
-    uploader_id: i64,
+    caller: &Caller,
     serie_id: i64,
     row: NewRow,
     (creation, last_modification): (Option<DateTime<Utc>>, Option<DateTime<Utc>>),
     archive: Bytes,
 ) -> ApiResult<()> {
+    let (uploader_id, visibility) = (caller.user_id(), caller.visibility);
+    // Checked before the archive is read, then again once the folder is held.
+    let row = state
+        .db
+        .run(move |connection| -> ApiResult<_> {
+            locate(connection, visibility, serie_id)?;
+            row.check_free(connection, serie_id)?;
+            Ok(row)
+        })
+        .await?;
     let (checked, archive) = check(state, archive).await?;
     change(state, serie_id, async move |state, held| {
         let format = state.settings.current().archive_format;
@@ -305,7 +316,7 @@ async fn add(
             .db
             .run(move |connection| -> ApiResult<_> {
                 row.check_free(connection, serie_id)?;
-                Ok((held.locate(connection, Visibility::Everything)?, row))
+                Ok((held.locate(connection, visibility)?, row))
             })
             .await?;
         let staged = row.stage(&serie, format, archive).await?;
@@ -394,29 +405,51 @@ impl Replacement {
     }
 }
 
-/// Replaces the file of the numbered chapter, with its title and the dates given.
+/// Replaces the file of the chapter the serie has at this number, with its title and the dates given.
 pub(crate) async fn replace_chapter(
     state: &AppState,
-    chapter_id: i64,
+    caller: &Caller,
     chapter: NewChapterDto,
     archive: Bytes,
 ) -> ApiResult<()> {
+    let (serie_id, number, visibility) = (chapter.serie_id, i64::from(chapter.number), caller.visibility);
+    let id = state
+        .db
+        .run(move |connection| -> ApiResult<i64> {
+            chapters::table
+                .filter(chapters::serie_id.eq(serie_id))
+                .filter(chapters::number.eq(number))
+                .filter(chapters::serie_id.eq_any(visible_serie_ids(visibility)))
+                .select(chapters::id)
+                .first(connection)
+                .optional()?
+                .ok_or_else(|| ApiError::not_found(ErrorCode::ChapterDoesNotExist))
+        })
+        .await?;
     let replacement = Replacement::Numbered {
         title: chapter.title,
         creation: chapter.creation,
         last_modification: chapter.last_modification,
     };
-    replace(state, chapter.serie_id, chapter_id, replacement, archive).await
+    replace(state, caller, serie_id, id, replacement, archive).await
 }
 
 /// Replaces the file of the special chapter, its title and place kept.
 pub(crate) async fn replace_special(state: &AppState, caller: &Caller, id: i64, archive: Bytes) -> ApiResult<()> {
     let serie_id = find_special(state, caller, id).await?.serie_id;
-    replace(state, serie_id, id, Replacement::Special, archive).await
+    replace(state, caller, serie_id, id, Replacement::Special, archive).await
 }
 
-/// Replaces the file of a chapter of either kind, which the caller may see.
-async fn replace(state: &AppState, serie_id: i64, id: i64, replacement: Replacement, archive: Bytes) -> ApiResult<()> {
+/// Replaces the file of a chapter of either kind: 404 `ChapterDoesNotExist` when the caller may not see it.
+async fn replace(
+    state: &AppState,
+    caller: &Caller,
+    serie_id: i64,
+    id: i64,
+    replacement: Replacement,
+    archive: Bytes,
+) -> ApiResult<()> {
+    let sight = caller.sight(&state.features);
     let (checked, archive) = check(state, archive).await?;
     change(state, serie_id, async move |state, held| {
         let format = state.settings.current().archive_format;
@@ -424,9 +457,9 @@ async fn replace(state: &AppState, serie_id: i64, id: i64, replacement: Replacem
         let (serie, file) = state
             .db
             .run(move |connection| -> ApiResult<_> {
-                // Looked up once the folder is held: the chapter may be gone.
-                let file = any_chapter(connection, id)?.file();
-                Ok((held.locate(connection, Visibility::Everything)?, file))
+                // Looked up again once the folder is held: the chapter may be gone, or hidden from the caller.
+                let file = existing_chapter(connection, sight, id)?.file();
+                Ok((held.locate(connection, sight.series())?, file))
             })
             .await?;
         let staged = stage(&serie, file, format, archive).await?;
